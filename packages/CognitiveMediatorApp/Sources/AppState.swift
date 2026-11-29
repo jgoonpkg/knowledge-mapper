@@ -58,6 +58,7 @@ public final class AppState: ObservableObject {
     public var lastScale: CGFloat = 1.0
     public var dragStartPositions: [String: CGPoint] = [:]
     public var canvasSize: CGSize = CGSize(width: 800, height: 600)
+    private var ingestionTask: Task<Void, Never>? = nil
 
     private var autosaveURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -89,6 +90,14 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    public func cancelIngestion() {
+        ingestionTask?.cancel()
+        ingestionTask = nil
+        isIngesting = false
+        ingestionMessage = "Ingestion cancelled."
+    }
+
+    @MainActor
     public func ingestDefaultDocument() {
         let title = self.ingestedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let content = self.ingestedContent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,16 +110,16 @@ public final class AppState: ObservableObject {
         let docId = "doc-\(slug)-\(Int(Date().timeIntervalSince1970))"
 
         if useAIExtract {
+            self.ingestionTask?.cancel()
             self.isIngesting = true
             self.ingestionMessage = "Extracting entities via MLX (:8080)..."
-            Task {
-                let extracted = await self.extractTriplesWithMLX(text: String(content.prefix(6000)))
+            self.ingestionTask = Task {
+                let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(content.prefix(6000)))
+                if Task.isCancelled { return }
                 await MainActor.run {
                     let finalContent = extracted ?? content
-                    self.ingestText(docId: docId, title: finalTitle, content: finalContent)
-                    if extracted == nil {
-                        self.ingestionMessage = (self.ingestionMessage ?? "") + " (MLX offline; used standard parser)"
-                    }
+                    let suffix = tokPerSec != nil ? " (\(tokPerSec!))" : (extracted == nil ? " (MLX offline; used standard parser)" : "")
+                    self.ingestText(docId: docId, title: finalTitle, content: finalContent, noteSuffix: suffix)
                 }
             }
         } else {
@@ -134,9 +143,9 @@ public final class AppState: ObservableObject {
         return "default"
     }
 
-    private func extractTriplesWithMLX(text: String) async -> String? {
+    private func extractTriplesWithMLX(text: String) async -> (String?, String?) {
         let endpoint = ProcessInfo.processInfo.environment["CM_AI_URL"] ?? "http://127.0.0.1:8080/v1/chat/completions"
-        guard let url = URL(string: endpoint) else { return nil }
+        guard let url = URL(string: endpoint) else { return (nil, nil) }
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
         let body: [String: Any] = [
             "model": modelId,
@@ -150,26 +159,34 @@ public final class AppState: ObservableObject {
             "max_tokens": 700,
             "temperature": 0.1
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, nil) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         req.timeoutInterval = 30
 
+        let started = Date()
         do {
             let (respData, _) = try await URLSession.shared.data(for: req)
+            let elapsed = max(Date().timeIntervalSince(started), 0.01)
             if let json = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
                let choices = json["choices"] as? [[String: Any]],
                let msg = choices.first?["message"] as? [String: Any],
                let content = msg["content"] as? String,
                !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return content.trimmingCharacters(in: .whitespacesAndNewlines)
+                var speedNote: String? = nil
+                if let usage = json["usage"] as? [String: Any],
+                   let toks = usage["completion_tokens"] as? Int, toks > 0 {
+                    let rate = Double(toks) / elapsed
+                    speedNote = String(format: "%d tok @ %.1f tok/s", toks, rate)
+                }
+                return (content.trimmingCharacters(in: .whitespacesAndNewlines), speedNote)
             }
         } catch {
-            return nil
+            return (nil, nil)
         }
-        return nil
+        return (nil, nil)
     }
 
     @MainActor
@@ -178,7 +195,8 @@ public final class AppState: ObservableObject {
         self.ingestionMessage = "Reading \(url.lastPathComponent)..."
         self.selectedTab = .graph
 
-        Task.detached(priority: .userInitiated) {
+        self.ingestionTask?.cancel()
+        self.ingestionTask = Task.detached(priority: .userInitiated) {
             let accessing = url.startAccessingSecurityScopedResource()
             defer {
                 if accessing { url.stopAccessingSecurityScopedResource() }
@@ -230,7 +248,8 @@ public final class AppState: ObservableObject {
     private func ingestText(docId: String, title: String, content: String, noteSuffix: String = "") {
         self.isIngesting = true
         let eng = self.engine
-        Task.detached(priority: .userInitiated) {
+        self.ingestionTask?.cancel()
+        self.ingestionTask = Task.detached(priority: .userInitiated) {
             do {
                 let stats = try eng.ingestDocument(
                     docId: docId,

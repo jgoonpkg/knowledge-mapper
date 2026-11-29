@@ -370,14 +370,19 @@ struct DocumentStudioView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
 
-                Button(action: { state.ingestDefaultDocument() }) {
-                    if state.isIngesting {
-                        ProgressView().controlSize(.small)
-                    } else {
+                if state.isIngesting {
+                    ProgressView().controlSize(.small)
+                    Button(action: { state.cancelIngestion() }) {
+                        Label("Stop", systemImage: "stop.circle.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                } else {
+                    Button(action: { state.ingestDefaultDocument() }) {
                         Label("Ingest & Build Graph", systemImage: "arrow.down.doc.fill")
                     }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
             
             TextEditor(text: $state.ingestedContent)
