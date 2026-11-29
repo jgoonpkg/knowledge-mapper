@@ -112,13 +112,34 @@ struct MainSplitView: View {
                         .foregroundStyle(.blue)
                         .font(.title3)
                     
-                    TextField("Ask anything across your knowledge graph...", text: $state.currentQuery)
+                    TextField(state.useAIExtract ? "Chat with your library..." : "Query your knowledge graph...", text: $state.currentQuery)
                         .textFieldStyle(.plain)
                         .font(.system(.body, design: .rounded))
                         .onSubmit {
                             state.executeQuery()
                         }
-                    
+
+                    if let docId = state.selectedDocId,
+                       let doc = state.loadedDocuments.first(where: { $0.id == docId }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.text.fill")
+                                .font(.caption2)
+                            Text(doc.title)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            Button(action: { state.selectedDocId = nil }) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Clear document scope")
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.blue.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.blue)
+                    }
+
                     Toggle("AI", isOn: $state.useAIExtract)
                         .toggleStyle(.switch)
                         .controlSize(.small)
@@ -128,7 +149,7 @@ struct MainSplitView: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Button("Ask Engine") {
+                        Button(state.useAIExtract ? "Send" : "Query") {
                             state.executeQuery()
                         }
                         .buttonStyle(.borderedProminent)
@@ -222,6 +243,37 @@ struct InspectorPaneView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if !state.latestSemanticExcerpts.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Semantic Excerpts (\(state.latestSemanticExcerpts.count))")
+                            .font(.headline)
+
+                        ForEach(state.latestSemanticExcerpts) { excerpt in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(excerpt.docTitle)
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.blue)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if let page = excerpt.page {
+                                        Text("p. \(page)")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Text(excerpt.text)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(6)
+                            }
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                    Divider()
+                }
+
                 if let node = state.selectedNode {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(node.label)
@@ -285,147 +337,121 @@ struct InspectorPaneView: View {
 
 struct QueryTraceDetailView: View {
     @ObservedObject var state: AppState
-    
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if let aiAns = state.aiSynthesizedAnswer {
-                    VStack(alignment: .leading, spacing: 8) {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if !state.chatMessages.isEmpty {
                         HStack {
-                            Label("Local AI Grounded Answer", systemImage: "cpu")
-                                .font(.headline)
-                                .foregroundStyle(.teal)
-                            Spacer()
-                            if let note = state.aiAnswerNote {
-                                Text(note)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(aiAns)
-                            .font(.body)
-                            .padding()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.teal.opacity(0.25), lineWidth: 1))
-                    }
-                }
-
-                if let trace = state.latestTrace {
-                    if state.aiSynthesizedAnswer == nil {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("Verifiable Natural Language Answer")
-                                    .font(.headline)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button(action: { state.copyTraceAsMarkdown() }) {
-                                    Label("Copy Markdown", systemImage: "doc.on.doc")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-
-                            Text(trace.answer)
-                                .font(.system(.title3, design: .serif))
-                                .padding()
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.blue.opacity(0.2), lineWidth: 1))
-                        }
-                    } else {
-                        HStack {
+                            Label(
+                                state.useAIExtract ? "Library Chat" : "Deterministic Graph Trace",
+                                systemImage: state.useAIExtract ? "bubble.left.and.bubble.right" : "point.3.connected.trianglepath.dotted"
+                            ).font(.headline).foregroundStyle(.secondary)
                             Spacer()
                             Button(action: { state.copyTraceAsMarkdown() }) {
                                 Label("Copy Markdown", systemImage: "doc.on.doc")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            }.buttonStyle(.bordered).controlSize(.small)
+                            Button(action: { state.clearChat() }) {
+                                Label("New Chat", systemImage: "plus.bubble")
+                            }.buttonStyle(.bordered).controlSize(.small)
                         }
-                    }
-                    
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Matched Knowledge Graph Triples")
-                            .font(.headline)
-                        
-                        ForEach(Array(trace.matchedTriples.enumerated()), id: \.offset) { _, triple in
-                            HStack {
-                                Text(triple.source)
-                                    .bold()
-                                Image(systemName: "arrow.right")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(triple.relation)
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.purple.opacity(0.15), in: Capsule())
-                                    .foregroundStyle(.purple)
-                                Image(systemName: "arrow.right")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(triple.target)
-                                    .bold()
-                            }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                    
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Deterministic Evidence Trail (\(trace.tracePath.count) Spans)")
-                            .font(.headline)
-                        
-                        ForEach(Array(trace.tracePath.enumerated()), id: \.offset) { idx, span in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Label("Evidence #\(idx + 1)", systemImage: "quote.opening")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.blue)
-                                    Spacer()
-                                    Text("\(span.docId) : Line \(span.line)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(state.chatMessages) { msg in
+                                if msg.isUser {
+                                    HStack {
+                                        Spacer(minLength: 60)
+                                        VStack(alignment: .trailing, spacing: 4) {
+                                            if let scope = msg.scopeTitle {
+                                                Text("Scoped: \(scope)").font(.caption2).foregroundStyle(.secondary)
+                                            }
+                                            Text(msg.text)
+                                                .font(.body)
+                                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                                .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
+                                                .textSelection(.enabled)
+                                        }
+                                    }
+                                } else {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Label(
+                                                msg.note == "Deterministic Graph" ? "Deterministic Answer" : "Local AI Grounded Answer",
+                                                systemImage: msg.note == "Deterministic Graph" ? "point.3.connected.trianglepath.dotted" : "cpu"
+                                            ).font(.caption.weight(.semibold)).foregroundStyle(.teal)
+                                            Spacer()
+                                            if let note = msg.note { Text(note).font(.caption2).foregroundStyle(.secondary) }
+                                        }
+                                        Text(msg.text).font(.body).textSelection(.enabled)
+                                    }
+                                    .padding(14)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.teal.opacity(0.25), lineWidth: 1))
                                 }
-                                Text(span.excerpt)
-                                    .font(.body)
                             }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        }.id("chatBottom")
+                    }
+
+                    if let trace = state.latestTrace {
+                        if state.useAIExtract {
+                            DisclosureGroup("Cognitive Trace (\(trace.matchedTriples.count) Triples · \(trace.tracePath.count) Spans)", isExpanded: $state.showTraceDetails) {
+                                traceDetailsContent(trace: trace).padding(.top, 10)
+                            }.font(.headline).padding(12).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        } else {
+                            traceDetailsContent(trace: trace)
                         }
+                    } else if let error = state.queryError, state.chatMessages.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.orange)
+                            Text("Query Failed").font(.headline)
+                            Text(error).font(.caption).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity).padding(.top, 40)
+                    } else if state.chatMessages.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: state.useAIExtract ? "bubble.left.and.bubble.right" : "magnifyingglass").font(.largeTitle).foregroundStyle(.secondary)
+                            Text(state.useAIExtract ? "Start a Library Chat" : "No Active Query").font(.headline)
+                            Text("Ask a question above to chat across your loaded documents with grounded page citations and graph traces.")
+                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }.frame(maxWidth: .infinity).padding(.top, 40)
                     }
-                } else if let error = state.queryError {
-                    VStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.largeTitle)
-                            .foregroundStyle(.orange)
-                        Text("Query Failed")
-                            .font(.headline)
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 40)
-                } else {
-                    VStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text("No Active Query")
-                            .font(.headline)
-                        Text("Type a question above and hit enter to trace verifiable answers across the graph.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 40)
+                }.padding(24)
+            }
+            .onChange(of: state.chatMessages.count) { _ in
+                withAnimation { proxy.scrollTo("chatBottom", anchor: .bottom) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func traceDetailsContent(trace: QueryTraceBridge) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Matched Knowledge Graph Triples").font(.headline)
+                ForEach(Array(trace.matchedTriples.enumerated()), id: \.offset) { _, triple in
+                    HStack {
+                        Text(triple.source).bold()
+                        Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                        Text(triple.relation).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.purple.opacity(0.15), in: Capsule()).foregroundStyle(.purple)
+                        Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                        Text(triple.target).bold()
+                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
-            .padding(24)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Deterministic Evidence Trail (\(trace.tracePath.count) Spans)").font(.headline)
+                ForEach(Array(trace.tracePath.enumerated()), id: \.offset) { idx, span in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Label("Evidence #\(idx + 1)", systemImage: "quote.opening").font(.caption.bold()).foregroundStyle(.blue)
+                            Spacer()
+                            Text("\(span.docId) : Line \(span.line)").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Text(span.excerpt).font(.body)
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
         }
     }
 }
@@ -488,6 +514,19 @@ struct AISettingsSheet: View {
                 Button("Done") { state.showSettings = false }
                     .buttonStyle(.borderedProminent)
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Query Mode")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Query Mode", selection: $state.useAIExtract) {
+                    Text("Local AI Chat").tag(true)
+                    Text("Deterministic Graph Only").tag(false)
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Divider()
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Appearance & Theme")

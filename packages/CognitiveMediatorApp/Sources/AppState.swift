@@ -20,6 +20,21 @@ public struct DocumentChunk: Codable, Identifiable {
     public var embedding: [Float]?
 }
 
+public struct SemanticExcerpt: Identifiable {
+    public let id: String
+    public let docTitle: String
+    public let page: Int?
+    public let text: String
+}
+
+public struct ChatMessage: Identifiable {
+    public let id: UUID
+    public let isUser: Bool
+    public let text: String
+    public let note: String?
+    public let scopeTitle: String?
+}
+
 public struct StoredPoint: Codable {
     public let x: Double
     public let y: Double
@@ -46,6 +61,9 @@ public final class AppState: ObservableObject {
     @Published public var queryError: String? = nil
     @Published public var aiSynthesizedAnswer: String? = nil
     @Published public var aiAnswerNote: String? = nil
+    @Published public var latestSemanticExcerpts: [SemanticExcerpt] = []
+    @Published public var chatMessages: [ChatMessage] = []
+    @Published public var showTraceDetails: Bool = false
 
     @Published public var ingestedTitle: String = ""
     @Published public var ingestedContent: String = ""
@@ -254,7 +272,7 @@ public final class AppState: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
-        req.timeoutInterval = 30
+        req.timeoutInterval = 120
 
         let started = Date()
         do {
@@ -466,6 +484,8 @@ public final class AppState: ObservableObject {
         self.queryError = nil
         self.aiSynthesizedAnswer = nil
         self.aiAnswerNote = nil
+        self.latestSemanticExcerpts = []
+        self.chatMessages = []
         self.documentsCount = 0
         self.nodesCount = 0
         self.edgesCount = 0
@@ -568,14 +588,31 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    public func clearChat() {
+        self.chatMessages = []
+        self.aiSynthesizedAnswer = nil
+        self.aiAnswerNote = nil
+        self.latestSemanticExcerpts = []
+        self.queryError = nil
+    }
+
+    @MainActor
     public func executeQuery() {
         if self.selectedTab == .ingest { self.selectedTab = .query }
         let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+
+        let prevUserQ = self.chatMessages.last(where: { $0.isUser })?.text
+        let activeDocId = self.selectedDocId
+        let scopeTitle = activeDocId.flatMap { id in self.loadedDocuments.first(where: { $0.id == id })?.title }
+
+        self.chatMessages.append(ChatMessage(id: UUID(), isUser: true, text: q, note: nil, scopeTitle: scopeTitle))
+        self.currentQuery = ""
         self.isQuerying = true
         self.queryError = nil
         self.aiSynthesizedAnswer = nil
         self.aiAnswerNote = nil
+        self.latestSemanticExcerpts = []
 
         var triples: [String] = []
         var spans: [String] = []
@@ -588,26 +625,40 @@ public final class AppState: ObservableObject {
             self.zoomToFitMatchedNodes()
             triples = trace.matchedTriples.map { "\($0.source) -\($0.relation)-> \($0.target)" }
             spans = trace.tracePath.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" }
+            if !useAIExtract {
+                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: trace.answer, note: "Deterministic Graph", scopeTitle: scopeTitle))
+            }
         } catch {
             self.latestTrace = nil
             if !useAIExtract {
                 self.queryError = error.localizedDescription
+                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: "No deterministic graph match found: \(error.localizedDescription)", note: "Deterministic Graph", scopeTitle: scopeTitle))
             }
         }
 
         if useAIExtract {
-            let activeDocId = self.selectedDocId
             let docs = activeDocId != nil ? self.loadedDocuments.filter { $0.id == activeDocId } : self.loadedDocuments
             let tCopy = triples
             let sCopy = activeDocId != nil
                 ? (self.latestTrace?.tracePath.filter { $0.docId == activeDocId }.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" } ?? [])
                 : spans
+            let historyCopy = Array(self.chatMessages.dropLast().suffix(4))
+            let retrievalQ = prevUserQ != nil ? "\(prevUserQ!) \(q)" : q
+
             Task.detached(priority: .userInitiated) {
-                let (ans, note) = await self.synthesizeAnswerWithLocalStack(question: q, triples: tCopy, spans: sCopy, docs: docs, selectedDocId: activeDocId)
+                let (ans, note) = await self.synthesizeAnswerWithLocalStack(
+                    question: q, retrievalQuery: retrievalQ, history: historyCopy,
+                    triples: tCopy, spans: sCopy, docs: docs, selectedDocId: activeDocId
+                )
                 await MainActor.run {
                     self.aiSynthesizedAnswer = ans
                     self.aiAnswerNote = note
-                    if ans != nil { self.queryError = nil }
+                    if let ans = ans {
+                        self.queryError = nil
+                        self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: ans, note: note, scopeTitle: scopeTitle))
+                    } else if let note = note {
+                        self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: note, note: "Offline", scopeTitle: scopeTitle))
+                    }
                     self.isQuerying = false
                 }
             }
@@ -746,7 +797,7 @@ public final class AppState: ObservableObject {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = data
-            req.timeoutInterval = 30
+            req.timeoutInterval = 120
             if let (respData, _) = try? await URLSession.shared.data(for: req),
                let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
                let arr = json["data"] as? [[String: Any]],
@@ -870,8 +921,10 @@ public final class AppState: ObservableObject {
                     if picked.count < maxTotal { picked.insert(j) }
                 }
             }
-            return picked.sorted().map { idx in
-                let chunk = chunks[idx]
+            let selectedChunks = picked.sorted().map { chunks[$0] }
+            let excerpts = selectedChunks.map { SemanticExcerpt(id: $0.id, docTitle: $0.docTitle, page: $0.page, text: $0.text) }
+            Task { @MainActor in self.latestSemanticExcerpts = excerpts }
+            return selectedChunks.map { chunk in
                 let label = chunk.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
                 return "\(label) \(chunk.text)"
             }
@@ -907,10 +960,15 @@ public final class AppState: ObservableObject {
                 scored.append((cosineSim(qVec, cVec), "\(label) \(chunk.text)"))
             }
         }
-        return scored.sorted { $0.0 > $1.0 }.prefix(8).map(\.1)
+        let topFallback = scored.sorted { $0.0 > $1.0 }.prefix(8)
+        let excerpts = topFallback.enumerated().map { idx, item in
+            SemanticExcerpt(id: "fb-\(idx)", docTitle: "Excerpt", page: nil, text: item.1)
+        }
+        Task { @MainActor in self.latestSemanticExcerpts = excerpts }
+        return topFallback.map(\.1)
     }
 
-    private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil) async -> (String?, String?) {
+    private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil) async -> (String?, String?) {
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, nil) }
 
@@ -922,7 +980,7 @@ public final class AppState: ObservableObject {
 
         var usedSemanticFallback = false
         if !docs.isEmpty {
-            let semantic = await topSemanticChunks(question: question, docs: docs, selectedDocId: selectedDocId)
+            let semantic = await topSemanticChunks(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId)
             if !semantic.isEmpty {
                 usedSemanticFallback = true
                 contextParts.append("Semantic Excerpts:\n" + semantic.joined(separator: "\n---\n"))
@@ -934,25 +992,24 @@ public final class AppState: ObservableObject {
         }
 
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
-        let prompt = "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"
+        var msgs: [[String: String]] = [[
+            "role": "system",
+            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation, citing page numbers (e.g. [p. 123]) when present in the excerpts. If the context does not contain enough information to answer, clearly say what is missing instead of guessing."
+        ]]
+        for msg in history {
+            msgs.append(["role": msg.isUser ? "user" : "assistant", "content": msg.text])
+        }
+        msgs.append(["role": "user", "content": "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"])
+
         let body: [String: Any] = [
-            "model": modelId,
-            "messages": [
-                [
-                    "role": "system",
-                    "content": "Answer the user's question concisely using ONLY the provided context, citing page numbers (e.g. [p. 123]) when present in the excerpts. If the context does not contain enough information to answer, clearly say what is missing instead of guessing."
-                ],
-                ["role": "user", "content": prompt]
-            ],
-            "max_tokens": 1000,
-            "temperature": 0.2
+            "model": modelId, "messages": msgs, "max_tokens": 1000, "temperature": 0.2
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, nil) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
-        req.timeoutInterval = 30
+        req.timeoutInterval = 120
 
         let started = Date()
         do {
