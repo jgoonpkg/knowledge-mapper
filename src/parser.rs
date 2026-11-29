@@ -835,8 +835,24 @@ pub fn extract_graph_data_diagnosed(
         warnings.push("Extracted entities, but no explicit or implied relationships were found.".to_string());
     }
 
-    entities.retain(|e| !is_noisy_entity(&e.name));
-    relationships.retain(|r| !is_noisy_entity(&r.source) && !is_noisy_entity(&r.target));
+    let mut dedup_entities: Vec<Entity> = Vec::with_capacity(entities.len());
+    for mut e in entities {
+        e.name = normalize_entity_name(&e.name);
+        if !is_noisy_entity(&e.name) && !entities_contains(&dedup_entities, &e.name) {
+            dedup_entities.push(e);
+        }
+    }
+    let entities = dedup_entities;
+
+    let mut dedup_rels: Vec<Relationship> = Vec::with_capacity(relationships.len());
+    for mut r in relationships {
+        r.source = normalize_entity_name(&r.source);
+        r.target = normalize_entity_name(&r.target);
+        if !is_noisy_entity(&r.source) && !is_noisy_entity(&r.target) {
+            push_relationship_unique(&mut dedup_rels, r);
+        }
+    }
+    let relationships = dedup_rels;
 
     ExtractionReport {
         graph_data: GraphData {
@@ -2292,9 +2308,10 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
         "inc", "corp", "llc", "ltd", "labs", "lab", "university", "institute", "foundation",
         "company", "group", "team", "center", "association", "org",
     ];
-    if lower
-        .split_whitespace()
-        .any(|w| ORG_MARKERS.contains(&w.trim_matches('.')))
+    if !lower.contains("group track")
+        && lower
+            .split_whitespace()
+            .any(|w| ORG_MARKERS.contains(&w.trim_matches('.')))
     {
         return "Organization";
     }
@@ -2304,7 +2321,7 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
         "python", "database", "engine", "system", "service", "application", "mapper",
         "protocol", "framework", "model", "transformer", "graph", "search",
         "audio", "midi", "synth", "synthesizer", "plugin", "units", "editor", "player",
-        "chooser", "surface", "fx", "logic", "mac", "macos", "siri", "track", "mixer",
+        "chooser", "surface", "fx", "logic", "mac", "macos", "siri", "track", "tracks", "mixer",
     ];
     if lower
         .split(|c: char| !c.is_alphanumeric())
@@ -2530,6 +2547,13 @@ fn extract_implied_relations(
     }
 
     out
+}
+
+fn normalize_entity_name(raw: &str) -> String {
+    raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '-' | '•' | '`' | '#' | '"' | '\''))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn is_noisy_entity(name: &str) -> bool {

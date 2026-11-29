@@ -20,6 +20,23 @@ public enum AppTab: String, CaseIterable, Identifiable {
 struct MainSplitView: View {
     @ObservedObject var state: AppState
     
+    private var colorSchemeOverride: ColorScheme? {
+        switch state.appearanceMode {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+
+    private var themeAccentColor: Color {
+        switch state.accentTheme {
+        case "teal": return .teal
+        case "purple": return .purple
+        case "orange": return .orange
+        default: return .blue
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
             // Primary Sidebar
@@ -75,9 +92,9 @@ struct MainSplitView: View {
                         Image(systemName: "cpu.fill")
                             .foregroundStyle(.green)
                         VStack(alignment: .leading) {
-                            Text("Apple Silicon MLX")
+                            Text("Native Rust + SwiftUI")
                                 .font(.subheadline.weight(.medium))
-                            Text("Metal Unified Memory Active")
+                            Text("OpenAI-Compatible AI Ready")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -102,7 +119,7 @@ struct MainSplitView: View {
                             state.executeQuery()
                         }
                     
-                    Toggle("MLX", isOn: $state.useAIExtract)
+                    Toggle("AI", isOn: $state.useAIExtract)
                         .toggleStyle(.switch)
                         .controlSize(.small)
                         .help("Use local MLX (:8080) + Embedder for extraction and grounded answers")
@@ -159,16 +176,26 @@ struct MainSplitView: View {
             }
             return !providers.isEmpty
         }
+        .preferredColorScheme(colorSchemeOverride)
+        .tint(themeAccentColor)
+        .sheet(isPresented: $state.showSettings) {
+            AISettingsSheet(state: state)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(action: { state.openWorkspace() }) {
                     Label("Open", systemImage: "folder")
                 }
+                .keyboardShortcut("o", modifiers: .command)
                 Button(action: { state.saveWorkspaceAs() }) {
                     Label("Save As", systemImage: "square.and.arrow.down")
                 }
+                .keyboardShortcut("s", modifiers: .command)
                 Button(action: { state.clearGraph() }) {
                     Label("Clear", systemImage: "trash")
+                }
+                Button(action: { state.showSettings = true }) {
+                    Label("AI Settings", systemImage: "gearshape")
                 }
                 Picker("View", selection: $state.selectedTab) {
                     ForEach(AppTab.allCases) { tab in
@@ -286,9 +313,17 @@ struct QueryTraceDetailView: View {
 
                 if let trace = state.latestTrace {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Verifiable Natural Language Answer")
-                            .font(.headline)
-                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("Verifiable Natural Language Answer")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(action: { state.copyTraceAsMarkdown() }) {
+                                Label("Copy Markdown", systemImage: "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                         
                         Text(trace.answer)
                             .font(.system(.title3, design: .serif))
@@ -393,7 +428,7 @@ struct DocumentStudioView: View {
                 TextField("Document Title", text: $state.ingestedTitle)
                     .textFieldStyle(.roundedBorder)
                 
-                Toggle("AI Extract (MLX)", isOn: $state.useAIExtract)
+                Toggle("AI Extract", isOn: $state.useAIExtract)
                     .toggleStyle(.switch)
                     .controlSize(.small)
 
@@ -426,5 +461,131 @@ struct DocumentStudioView: View {
             }
         }
         .padding(20)
+    }
+}
+
+
+struct AISettingsSheet: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label("Local AI Endpoint Settings", systemImage: "gearshape.2.fill")
+                    .font(.headline)
+                Spacer()
+                Button("Done") { state.showSettings = false }
+                    .buttonStyle(.borderedProminent)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Appearance & Theme")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Picker("Appearance", selection: $state.appearanceMode) {
+                        Text("Auto").tag("auto")
+                        Text("Light").tag("light")
+                        Text("Dark").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 200)
+
+                    Picker("Theme", selection: $state.accentTheme) {
+                        Text("Blue").tag("blue")
+                        Text("Teal").tag("teal")
+                        Text("Purple").tag("purple")
+                        Text("Orange").tag("orange")
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Quick Presets")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button("MLX (:8080)") {
+                        state.aiEndpointURL = "http://127.0.0.1:8080/v1/chat/completions"
+                        state.embedEndpointURL = "http://127.0.0.1:8080/v1/embeddings"
+                        state.aiModelID = ""
+                        state.embedModelID = ""
+                    }
+                    Button("Ollama (:11434)") {
+                        state.aiEndpointURL = "http://127.0.0.1:11434/v1/chat/completions"
+                        state.embedEndpointURL = "http://127.0.0.1:11434/v1/embeddings"
+                        state.aiModelID = ""
+                        state.embedModelID = ""
+                    }
+                    Button("LM Studio (:1234)") {
+                        state.aiEndpointURL = "http://127.0.0.1:1234/v1/chat/completions"
+                        state.embedEndpointURL = "http://127.0.0.1:1234/v1/embeddings"
+                        state.aiModelID = ""
+                        state.embedModelID = ""
+                    }
+                    Button("llama.cpp (:8082)") {
+                        state.aiEndpointURL = "http://127.0.0.1:8082/v1/chat/completions"
+                        state.embedEndpointURL = "http://127.0.0.1:8082/v1/embeddings"
+                        state.aiModelID = ""
+                        state.embedModelID = ""
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("OpenAI-Compatible Chat Endpoint")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("http://127.0.0.1:8080/v1/chat/completions", text: $state.aiEndpointURL)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Chat Model ID (blank = auto-detect)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("Auto-detect", text: $state.aiModelID)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Embedding Endpoint")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("http://127.0.0.1:8080/v1/embeddings", text: $state.embedEndpointURL)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Embedding Model ID (blank = auto-detect)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("Auto-detect", text: $state.embedModelID)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack(spacing: 12) {
+                Button("Test Connection") {
+                    state.testAIConnection()
+                }
+                .buttonStyle(.bordered)
+
+                if !state.aiConnectionStatus.isEmpty {
+                    Text(state.aiConnectionStatus)
+                        .font(.caption)
+                        .foregroundStyle(state.aiConnectionStatus.hasPrefix("Connected") ? .green : .secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
     }
 }

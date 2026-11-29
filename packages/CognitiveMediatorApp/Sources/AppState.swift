@@ -53,6 +53,34 @@ public final class AppState: ObservableObject {
     @Published public var canvasOffset: CGSize = .zero
     @Published public var nodePositions: [String: CGPoint] = [:]
     @Published public var selectedTab: AppTab = .graph
+    @Published public var showSettings: Bool = false
+    @Published public var appearanceMode: String = UserDefaults.standard.string(forKey: "cm_appearance") ?? "auto" {
+        didSet { UserDefaults.standard.set(appearanceMode, forKey: "cm_appearance") }
+    }
+    @Published public var accentTheme: String = UserDefaults.standard.string(forKey: "cm_accent_theme") ?? "blue" {
+        didSet { UserDefaults.standard.set(accentTheme, forKey: "cm_accent_theme") }
+    }
+    @Published public var aiConnectionStatus: String = ""
+    @Published public var aiEndpointURL: String = UserDefaults.standard.string(forKey: "cm_ai_endpoint")
+        ?? ProcessInfo.processInfo.environment["CM_AI_URL"]
+        ?? "http://127.0.0.1:8080/v1/chat/completions" {
+        didSet { UserDefaults.standard.set(aiEndpointURL, forKey: "cm_ai_endpoint") }
+    }
+    @Published public var aiModelID: String = UserDefaults.standard.string(forKey: "cm_ai_model")
+        ?? ProcessInfo.processInfo.environment["CM_AI_MODEL"]
+        ?? "" {
+        didSet { UserDefaults.standard.set(aiModelID, forKey: "cm_ai_model") }
+    }
+    @Published public var embedEndpointURL: String = UserDefaults.standard.string(forKey: "cm_embed_endpoint")
+        ?? ProcessInfo.processInfo.environment["CM_EMBED_URL"]
+        ?? "http://127.0.0.1:8080/v1/embeddings" {
+        didSet { UserDefaults.standard.set(embedEndpointURL, forKey: "cm_embed_endpoint") }
+    }
+    @Published public var embedModelID: String = UserDefaults.standard.string(forKey: "cm_embed_model")
+        ?? ProcessInfo.processInfo.environment["CM_EMBED_MODEL"]
+        ?? "" {
+        didSet { UserDefaults.standard.set(embedModelID, forKey: "cm_embed_model") }
+    }
     @Published public var nodeFilter: String = ""
     @Published public var selectedDocId: String? = nil
 
@@ -134,9 +162,38 @@ public final class AppState: ObservableObject {
         }
     }
 
+    @MainActor
+    public func testAIConnection() {
+        let endpoint = aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        aiConnectionStatus = "Testing..."
+        Task.detached(priority: .userInitiated) {
+            let modelsURLStr = endpoint.replacingOccurrences(of: "/chat/completions", with: "/models")
+            guard let url = URL(string: modelsURLStr) else {
+                await MainActor.run { self.aiConnectionStatus = "Invalid URL" }
+                return
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 5
+            do {
+                let (data, _) = try await URLSession.shared.data(for: req)
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let list = json["data"] as? [[String: Any]] {
+                    let names = list.compactMap { $0["id"] as? String }.prefix(3)
+                    let msg = names.isEmpty ? "Connected (0 models listed)" : "Connected: " + names.joined(separator: ", ")
+                    await MainActor.run { self.aiConnectionStatus = msg }
+                    return
+                }
+                await MainActor.run { self.aiConnectionStatus = "Connected (non-standard /models response)" }
+            } catch {
+                await MainActor.run { self.aiConnectionStatus = "Offline / unreachable" }
+            }
+        }
+    }
+
     private func resolveOpenAIModel(baseEndpoint: String) async -> String {
-        if let envModel = ProcessInfo.processInfo.environment["CM_AI_MODEL"], !envModel.isEmpty {
-            return envModel
+        let custom = await MainActor.run { self.aiModelID.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if !custom.isEmpty {
+            return custom
         }
         let modelsURLStr = baseEndpoint.replacingOccurrences(of: "/chat/completions", with: "/models")
         if let modelsURL = URL(string: modelsURLStr),
@@ -151,7 +208,7 @@ public final class AppState: ObservableObject {
     }
 
     private func extractTriplesWithMLX(text: String) async -> (String?, String?) {
-        let endpoint = ProcessInfo.processInfo.environment["CM_AI_URL"] ?? "http://127.0.0.1:8080/v1/chat/completions"
+        let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, nil) }
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
         let body: [String: Any] = [
@@ -459,7 +516,28 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    public func copyTraceAsMarkdown() {
+        var md = "## Query: \(currentQuery)\n\n"
+        if let ai = aiSynthesizedAnswer {
+            md += "### Local AI Answer\n\(ai)\n\n"
+        }
+        if let trace = latestTrace {
+            md += "### Deterministic Answer\n\(trace.answer)\n\n"
+            if !trace.matchedTriples.isEmpty {
+                md += "### Triples\n" + trace.matchedTriples.map { "- \($0.source) -> \($0.relation) -> \($0.target)" }.joined(separator: "\n") + "\n\n"
+            }
+            if !trace.tracePath.isEmpty {
+                md += "### Evidence\n" + trace.tracePath.map { "- [\($0.docId):L\($0.line)] \($0.excerpt)" }.joined(separator: "\n") + "\n"
+            }
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        ingestionMessage = "Copied trace to clipboard as Markdown."
+    }
+
+    @MainActor
     public func executeQuery() {
+        if self.selectedTab == .ingest { self.selectedTab = .query }
         let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         self.isQuerying = true
@@ -503,8 +581,12 @@ public final class AppState: ObservableObject {
         self.isQuerying = false
     }
 
-    private func resolveEmbeddingModel(chatEndpoint: String) async -> String? {
-        let modelsURLStr = chatEndpoint.replacingOccurrences(of: "/chat/completions", with: "/models")
+    private func resolveEmbeddingModel(embedEndpoint: String) async -> String? {
+        let custom = await MainActor.run { self.embedModelID.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if !custom.isEmpty {
+            return custom
+        }
+        let modelsURLStr = embedEndpoint.replacingOccurrences(of: "/embeddings", with: "/models")
         guard let url = URL(string: modelsURLStr),
               let (data, _) = try? await URLSession.shared.data(from: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -541,10 +623,11 @@ public final class AppState: ObservableObject {
         return denom > 0 ? dot / denom : -1
     }
 
-    private func topSemanticChunks(question: String, docs: [StoredDocument], chatEndpoint: String) async -> [String] {
+    private func topSemanticChunks(question: String, docs: [StoredDocument]) async -> [String] {
+        let embedEndpoint = await MainActor.run { self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !docs.isEmpty,
-              let embedModel = await resolveEmbeddingModel(chatEndpoint: chatEndpoint),
-              let embedURL = URL(string: chatEndpoint.replacingOccurrences(of: "/chat/completions", with: "/embeddings")),
+              let embedModel = await resolveEmbeddingModel(embedEndpoint: embedEndpoint),
+              let embedURL = URL(string: embedEndpoint),
               let qVec = await fetchEmbedding(text: question, embedURL: embedURL, model: embedModel) else {
             return []
         }
@@ -566,7 +649,7 @@ public final class AppState: ObservableObject {
     }
 
     private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument]) async -> (String?, String?) {
-        let endpoint = ProcessInfo.processInfo.environment["CM_AI_URL"] ?? "http://127.0.0.1:8080/v1/chat/completions"
+        let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, nil) }
 
         var contextParts: [String] = []
@@ -574,8 +657,8 @@ public final class AppState: ObservableObject {
         if !spans.isEmpty { contextParts.append("Evidence Spans:\n" + spans.prefix(6).joined(separator: "\n")) }
 
         var usedSemanticFallback = false
-        if spans.count < 2 && !docs.isEmpty {
-            let semantic = await topSemanticChunks(question: question, docs: docs, chatEndpoint: endpoint)
+        if (triples.isEmpty || spans.count < 2) && !docs.isEmpty {
+            let semantic = await topSemanticChunks(question: question, docs: docs)
             if !semantic.isEmpty {
                 usedSemanticFallback = true
                 contextParts.append("Semantic Excerpts:\n" + semantic.joined(separator: "\n---\n"))
@@ -615,7 +698,7 @@ public final class AppState: ObservableObject {
                let choices = json["choices"] as? [[String: Any]],
                let msg = choices.first?["message"] as? [String: Any],
                let content = msg["content"] as? String {
-                var note = usedSemanticFallback ? "Graph + Embedder + MLX" : "Graph + MLX"
+                var note = usedSemanticFallback ? "Graph + Embedder + AI" : "Graph + AI"
                 if let usage = json["usage"] as? [String: Any],
                    let toks = usage["completion_tokens"] as? Int, toks > 0 {
                     note += String(format: " (%d tok @ %.1f tok/s)", toks, Double(toks) / elapsed)
@@ -623,7 +706,7 @@ public final class AppState: ObservableObject {
                 return (content.trimmingCharacters(in: .whitespacesAndNewlines), note)
             }
         } catch {
-            return (nil, "MLX (:8080) offline — showing deterministic trace only")
+            return (nil, "Local AI offline — showing deterministic trace only")
         }
         return (nil, nil)
     }

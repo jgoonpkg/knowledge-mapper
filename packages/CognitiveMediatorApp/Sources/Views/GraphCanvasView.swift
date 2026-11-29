@@ -29,7 +29,7 @@ struct GraphCanvasView: View {
                     .fill(.ultraThinMaterial)
                     .overlay(
                         RadialGradient(
-                            colors: [Color.blue.opacity(0.06), Color.clear],
+                            colors: [Color.accentColor.opacity(0.08), Color.clear],
                             center: .center,
                             startRadius: 50,
                             endRadius: 500
