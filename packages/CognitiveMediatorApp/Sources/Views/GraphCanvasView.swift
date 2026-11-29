@@ -37,6 +37,7 @@ struct GraphCanvasView: View {
                     .onTapGesture {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                             state.selectedNode = nil
+                            state.selectedDocId = nil
                             state.showInspector = false
                         }
                     }
@@ -166,6 +167,10 @@ struct GraphCanvasView: View {
                             Label("Reset View", systemImage: "arrow.counterclockwise")
                         }
                         .buttonStyle(.bordered)
+
+                        TextField("Filter nodes...", text: $state.nodeFilter)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 140)
 
                         Text("\(state.nodes.count) nodes • \(state.edges.count) edges")
                             .font(.caption)

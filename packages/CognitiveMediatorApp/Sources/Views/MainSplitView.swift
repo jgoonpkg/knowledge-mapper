@@ -44,9 +44,22 @@ struct MainSplitView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(state.loadedDocuments) { doc in
-                            Label(doc.title, systemImage: "doc.text")
-                                .font(.caption)
-                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Button(action: { state.selectDocument(docId: doc.id) }) {
+                                    Label(doc.title, systemImage: "doc.text")
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                        .foregroundColor(state.selectedDocId == doc.id ? .blue : .primary)
+                                }
+                                .buttonStyle(.plain)
+                                Spacer()
+                                Button(action: { state.removeDocument(docId: doc.id) }) {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }
@@ -353,6 +366,10 @@ struct DocumentStudioView: View {
                 TextField("Document Title", text: $state.ingestedTitle)
                     .textFieldStyle(.roundedBorder)
                 
+                Toggle("AI Extract (MLX)", isOn: $state.useAIExtract)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
                 Button(action: { state.ingestDefaultDocument() }) {
                     if state.isIngesting {
                         ProgressView().controlSize(.small)

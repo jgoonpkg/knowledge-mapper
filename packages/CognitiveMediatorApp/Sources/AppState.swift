@@ -39,6 +39,7 @@ public final class AppState: ObservableObject {
     @Published public var ingestedTitle: String = ""
     @Published public var ingestedContent: String = ""
     @Published public var isIngesting: Bool = false
+    @Published public var useAIExtract: Bool = false
     @Published public var ingestionMessage: String? = nil
 
     @Published public var documentsCount: UInt64 = 0
@@ -50,6 +51,8 @@ public final class AppState: ObservableObject {
     @Published public var canvasOffset: CGSize = .zero
     @Published public var nodePositions: [String: CGPoint] = [:]
     @Published public var selectedTab: AppTab = .graph
+    @Published public var nodeFilter: String = ""
+    @Published public var selectedDocId: String? = nil
 
     public var lastPanOffset: CGSize = .zero
     public var lastScale: CGFloat = 1.0
@@ -95,7 +98,60 @@ public final class AppState: ObservableObject {
         }
         let finalTitle = title.isEmpty ? "Untitled Note" : title
         let slug = finalTitle.lowercased().replacingOccurrences(of: " ", with: "-")
-        ingestText(docId: "doc-\(slug)-\(Int(Date().timeIntervalSince1970))", title: finalTitle, content: content)
+        let docId = "doc-\(slug)-\(Int(Date().timeIntervalSince1970))"
+
+        if useAIExtract {
+            self.isIngesting = true
+            self.ingestionMessage = "Extracting entities via MLX (:8080)..."
+            Task {
+                let extracted = await self.extractTriplesWithMLX(text: String(content.prefix(6000)))
+                await MainActor.run {
+                    let finalContent = extracted ?? content
+                    self.ingestText(docId: docId, title: finalTitle, content: finalContent)
+                    if extracted == nil {
+                        self.ingestionMessage = (self.ingestionMessage ?? "") + " (MLX offline; used standard parser)"
+                    }
+                }
+            }
+        } else {
+            ingestText(docId: docId, title: finalTitle, content: content)
+        }
+    }
+
+    private func extractTriplesWithMLX(text: String) async -> String? {
+        guard let url = URL(string: "http://127.0.0.1:8080/v1/chat/completions") else { return nil }
+        let body: [String: Any] = [
+            "model": "/Users/admin/local-ai/models/main-vlm",
+            "messages": [
+                [
+                    "role": "system",
+                    "content": "Extract key entities and relationships from the text as short, clear Subject-Verb-Object sentences, one per line (e.g., 'Alice created ProjectX.'). Output ONLY the sentences."
+                ],
+                ["role": "user", "content": text]
+            ],
+            "max_tokens": 700,
+            "temperature": 0.1
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        req.timeoutInterval = 30
+
+        do {
+            let (respData, _) = try await URLSession.shared.data(for: req)
+            if let json = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
+               let choices = json["choices"] as? [[String: Any]],
+               let msg = choices.first?["message"] as? [String: Any],
+               let content = msg["content"] as? String,
+               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return content.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } catch {
+            return nil
+        }
+        return nil
     }
 
     @MainActor
@@ -152,6 +208,31 @@ public final class AppState: ObservableObject {
         } catch {
             self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
         }
+    }
+
+    @MainActor
+    public func selectDocument(docId: String) {
+        self.selectedNode = nil
+        self.selectedDocId = (self.selectedDocId == docId) ? nil : docId
+    }
+
+    @MainActor
+    public func removeDocument(docId: String) {
+        let remaining = loadedDocuments.filter { $0.id != docId }
+        let savedPositions = nodePositions
+        self.engine = KnowledgeGraphEngine()
+        self.loadedDocuments = remaining
+        if self.selectedDocId == docId { self.selectedDocId = nil }
+        self.selectedNode = nil
+        self.latestTrace = nil
+        for doc in remaining {
+            _ = try? engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.content, config: nil)
+        }
+        self.refreshGraph()
+        let validIds = Set(self.nodes.map(\.id))
+        self.nodePositions = savedPositions.filter { validIds.contains($0.key) }
+        self.ingestionMessage = "Removed document."
+        self.autoSave()
     }
 
     @MainActor
