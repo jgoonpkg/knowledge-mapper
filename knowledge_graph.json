@@ -1,0 +1,389 @@
+{
+  "documents": {
+    "architecture_overview": {
+      "id": "architecture_overview",
+      "title": "Architecture Overview",
+      "content": "The Knowledge Mapper was conceived by Jane Doe on Nov 1st, and it addresses the limitation of black-box LLMs."
+    },
+    "doc-1": {
+      "id": "doc-1",
+      "title": "Architecture Overview",
+      "content": "The Knowledge Mapper was conceived by Jane Doe on Nov 1st, and it addresses the limitation of black-box LLMs."
+    },
+    "doc-2": {
+      "id": "doc-2",
+      "title": "Organization & Origins",
+      "content": "Jane Doe founded Meridian Labs in Boston.\nMeridian Labs develops local reasoning engines for verifiable AI."
+    },
+    "doc-3": {
+      "id": "doc-3",
+      "title": "Storage & Indexing",
+      "content": "Meridian Labs relies on Knowledge Mapper.\nKnowledge Mapper connects source spans to structured graph nodes."
+    }
+  },
+  "nodes": [
+    {
+      "id": "jane_doe",
+      "label": "Jane Doe",
+      "kind": "Person",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 38,
+          "end": 46,
+          "excerpt": "Jane Doe"
+        },
+        {
+          "doc_id": "doc-2",
+          "line": 1,
+          "start": 0,
+          "end": 8,
+          "excerpt": "Jane Doe"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 38,
+          "end": 46,
+          "excerpt": "Jane Doe"
+        }
+      ]
+    },
+    {
+      "id": "knowledge_mapper",
+      "label": "Knowledge Mapper",
+      "kind": "Technology",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 4,
+          "end": 20,
+          "excerpt": "Knowledge Mapper"
+        },
+        {
+          "doc_id": "doc-3",
+          "line": 1,
+          "start": 24,
+          "end": 40,
+          "excerpt": "Knowledge Mapper"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 4,
+          "end": 20,
+          "excerpt": "Knowledge Mapper"
+        }
+      ]
+    },
+    {
+      "id": "nov_1st",
+      "label": "Nov 1st",
+      "kind": "Date",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 50,
+          "end": 57,
+          "excerpt": "Nov 1st"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 50,
+          "end": 57,
+          "excerpt": "Nov 1st"
+        }
+      ]
+    },
+    {
+      "id": "limitation_of_black_box_llms",
+      "label": "limitation of black-box LLMs",
+      "kind": "Technology",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 80,
+          "end": 108,
+          "excerpt": "limitation of black-box LLMs"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 80,
+          "end": 108,
+          "excerpt": "limitation of black-box LLMs"
+        }
+      ]
+    },
+    {
+      "id": "black_box_llms",
+      "label": "black-box LLMs",
+      "kind": "Technology",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 94,
+          "end": 108,
+          "excerpt": "black-box LLMs"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 94,
+          "end": 108,
+          "excerpt": "black-box LLMs"
+        }
+      ]
+    },
+    {
+      "id": "llms",
+      "label": "LLMs",
+      "kind": "Technology",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 104,
+          "end": 108,
+          "excerpt": "LLMs"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 104,
+          "end": 108,
+          "excerpt": "LLMs"
+        }
+      ]
+    },
+    {
+      "id": "meridian_labs",
+      "label": "Meridian Labs",
+      "kind": "Organization",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-2",
+          "line": 1,
+          "start": 17,
+          "end": 30,
+          "excerpt": "Meridian Labs"
+        },
+        {
+          "doc_id": "doc-3",
+          "line": 1,
+          "start": 0,
+          "end": 13,
+          "excerpt": "Meridian Labs"
+        }
+      ]
+    },
+    {
+      "id": "boston",
+      "label": "Boston",
+      "kind": "Location",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-2",
+          "line": 1,
+          "start": 34,
+          "end": 40,
+          "excerpt": "Boston"
+        }
+      ]
+    },
+    {
+      "id": "local_reasoning_engines_for_verifiable_ai",
+      "label": "local reasoning engines for verifiable AI",
+      "kind": "Technology",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-2",
+          "line": 2,
+          "start": 65,
+          "end": 106,
+          "excerpt": "local reasoning engines for verifiable AI"
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "label": "AI",
+      "kind": "Concept",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-2",
+          "line": 2,
+          "start": 104,
+          "end": 106,
+          "excerpt": "AI"
+        }
+      ]
+    },
+    {
+      "id": "source_spans_to_structured_graph_nodes",
+      "label": "source spans to structured graph nodes",
+      "kind": "Technology",
+      "aliases": [],
+      "attributions": [
+        {
+          "doc_id": "doc-3",
+          "line": 2,
+          "start": 68,
+          "end": 106,
+          "excerpt": "source spans to structured graph nodes"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "jane_doe",
+      "to": "knowledge_mapper",
+      "relation": "CONCEIVED",
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 21,
+          "end": 46,
+          "excerpt": "was conceived by Jane Doe"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 21,
+          "end": 46,
+          "excerpt": "was conceived by Jane Doe"
+        }
+      ]
+    },
+    {
+      "from": "knowledge_mapper",
+      "to": "nov_1st",
+      "relation": "CONCEIVED_ON",
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 47,
+          "end": 57,
+          "excerpt": "on Nov 1st"
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 47,
+          "end": 57,
+          "excerpt": "on Nov 1st"
+        }
+      ]
+    },
+    {
+      "from": "knowledge_mapper",
+      "to": "limitation_of_black_box_llms",
+      "relation": "ADDRESSES",
+      "attributions": [
+        {
+          "doc_id": "doc-1",
+          "line": 1,
+          "start": 66,
+          "end": 109,
+          "excerpt": "addresses the limitation of black-box LLMs."
+        },
+        {
+          "doc_id": "architecture_overview",
+          "line": 1,
+          "start": 66,
+          "end": 109,
+          "excerpt": "addresses the limitation of black-box LLMs."
+        }
+      ]
+    },
+    {
+      "from": "jane_doe",
+      "to": "meridian_labs",
+      "relation": "FOUNDED",
+      "attributions": [
+        {
+          "doc_id": "doc-2",
+          "line": 1,
+          "start": 9,
+          "end": 30,
+          "excerpt": "founded Meridian Labs"
+        }
+      ]
+    },
+    {
+      "from": "meridian_labs",
+      "to": "boston",
+      "relation": "LOCATED_IN",
+      "attributions": [
+        {
+          "doc_id": "doc-2",
+          "line": 1,
+          "start": 31,
+          "end": 41,
+          "excerpt": "in Boston."
+        }
+      ]
+    },
+    {
+      "from": "meridian_labs",
+      "to": "local_reasoning_engines_for_verifiable_ai",
+      "relation": "DEVELOPS",
+      "attributions": [
+        {
+          "doc_id": "doc-2",
+          "line": 2,
+          "start": 56,
+          "end": 107,
+          "excerpt": "develops local reasoning engines for verifiable AI."
+        }
+      ]
+    },
+    {
+      "from": "meridian_labs",
+      "to": "knowledge_mapper",
+      "relation": "RELIES_ON",
+      "attributions": [
+        {
+          "doc_id": "doc-3",
+          "line": 1,
+          "start": 14,
+          "end": 41,
+          "excerpt": "relies on Knowledge Mapper."
+        }
+      ]
+    },
+    {
+      "from": "knowledge_mapper",
+      "to": "source_spans_to_structured_graph_nodes",
+      "relation": "CONNECTS",
+      "attributions": [
+        {
+          "doc_id": "doc-3",
+          "line": 2,
+          "start": 59,
+          "end": 107,
+          "excerpt": "connects source spans to structured graph nodes."
+        }
+      ]
+    }
+  ]
+}

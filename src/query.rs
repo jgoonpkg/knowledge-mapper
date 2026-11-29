@@ -1,0 +1,898 @@
+use crate::graph::{normalize_id, Edge, Graph, GraphData, Node, SourceSpan};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// A concrete graph triple matched during query resolution along with its source spans.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MatchedTriple {
+    pub source: String,
+    pub relation: String,
+    pub target: String,
+    pub attributions: Vec<SourceSpan>,
+}
+
+/// Answer and full attribution trace produced by querying the knowledge graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueryTrace {
+    pub answer: String,
+    pub trace_path: Vec<SourceSpan>,
+    #[serde(default)]
+    pub matched_nodes: Vec<String>,
+    #[serde(default)]
+    pub matched_triples: Vec<MatchedTriple>,
+}
+
+/// Errors produced when querying the knowledge graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum QueryError {
+    EmptyQuery,
+    NotFound(String),
+    MissingEntity {
+        entity: String,
+        suggestion: String,
+    },
+    AmbiguousRelationship {
+        query: String,
+        candidates: Vec<String>,
+    },
+    SerializationError(String),
+}
+
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QueryError::EmptyQuery => write!(f, "Query cannot be empty"),
+            QueryError::NotFound(q) => write!(f, "No traversal path found for query: '{}'", q),
+            QueryError::MissingEntity { entity, suggestion } => write!(
+                f,
+                "Query failed: entity '{}' was not extracted into the graph. {}",
+                entity, suggestion
+            ),
+            QueryError::AmbiguousRelationship { query, candidates } => write!(
+                f,
+                "Query '{}' is ambiguous across relationships: {}",
+                query,
+                candidates.join(", ")
+            ),
+            QueryError::SerializationError(e) => write!(f, "Serialization error: {}", e),
+        }
+    }
+}
+
+impl std::error::Error for QueryError {}
+
+/// Ranked search hit for a node in the knowledge graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeSearchHit {
+    pub node_id: String,
+    pub label: String,
+    pub kind: Option<String>,
+    pub score: usize,
+}
+
+/// Ranked search hit for an edge in the knowledge graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeSearchHit {
+    pub source_id: String,
+    pub target_id: String,
+    pub relation: String,
+    pub score: usize,
+}
+
+/// Combined entity and relationship search results.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchResults {
+    pub nodes: Vec<NodeSearchHit>,
+    pub edges: Vec<EdgeSearchHit>,
+}
+
+/// Performs ranked keyword and fuzzy token search across nodes and edges in `graph`.
+pub fn search_graph(graph: &Graph, query: &str) -> SearchResults {
+    let q = query.trim();
+    if q.is_empty() {
+        return SearchResults::default();
+    }
+
+    let q_lower = q.to_ascii_lowercase();
+    let tokens = query_tokens(q);
+
+    let mut nodes: Vec<NodeSearchHit> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let score = score_node(node, &q_lower, &tokens);
+            if score > 0 {
+                Some(NodeSearchHit {
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    kind: node.kind.clone(),
+                    score,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    nodes.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
+
+    let mut edges: Vec<EdgeSearchHit> = graph
+        .edges
+        .iter()
+        .filter_map(|edge| {
+            let score = score_edge(graph, edge, &q_lower, &tokens);
+            if score > 0 {
+                Some(EdgeSearchHit {
+                    source_id: edge.from.clone(),
+                    target_id: edge.to.clone(),
+                    relation: edge.relation.clone(),
+                    score,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    edges.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.relation.cmp(&b.relation)));
+
+    SearchResults { nodes, edges }
+}
+
+/// Executes a natural language query against a standalone [`GraphData`] snapshot.
+pub async fn query_graph(graph: &GraphData, question: &str) -> Result<QueryTrace, QueryError> {
+    let unified = Graph::from_graph_data(graph.clone(), None);
+    query_knowledge_graph(&unified, question)
+}
+
+/// Executes search, intent detection, and multi-hop BFS traversal over a [`Graph`].
+pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace, QueryError> {
+    let q = question.trim();
+    if q.is_empty() {
+        return Err(QueryError::EmptyQuery);
+    }
+
+    let q_lower = q.to_ascii_lowercase();
+    let tokens = query_tokens(q);
+    let intent = detect_intent(&q_lower);
+
+    // 1. Check if two distinct entities from the graph appear in the query -> find shortest path.
+    let mentioned_nodes = find_mentioned_nodes(graph, &q_lower);
+    if (intent.asks_connection || mentioned_nodes.len() >= 2) && mentioned_nodes.len() >= 2 {
+        let start_id = &mentioned_nodes[0].id;
+        let goal_id = &mentioned_nodes[1].id;
+        if let Some(path_edges) = shortest_path_edges(graph, start_id, goal_id, 6) {
+            return Ok(build_path_trace(graph, start_id, goal_id, &path_edges));
+        }
+    }
+
+    // 2. Gather candidate seed nodes from explicit mentions or ranked token search.
+    let mut seed_ids: Vec<String> = mentioned_nodes.iter().map(|n| n.id.clone()).collect();
+    if seed_ids.is_empty() {
+        let hits = search_graph(graph, q);
+        for hit in hits.nodes.into_iter().take(4) {
+            if !seed_ids.contains(&hit.node_id) {
+                seed_ids.push(hit.node_id);
+            }
+        }
+    }
+
+    // 3. Collect 1-hop and 2-hop candidate edges around seed nodes (or search-matched edges).
+    let mut candidate_edges: Vec<(&Edge, usize)> = Vec::new();
+    if !seed_ids.is_empty() {
+        let mut visited_edges: HashSet<(String, String, String)> = HashSet::new();
+        let mut frontier: VecDeque<(String, usize)> =
+            seed_ids.iter().cloned().map(|id| (id, 0)).collect();
+        let mut seen_nodes: HashSet<String> = seed_ids.iter().cloned().collect();
+
+        while let Some((node_id, depth)) = frontier.pop_front() {
+            if depth >= 2 {
+                continue;
+            }
+            for edge in graph.incident_edges(&node_id) {
+                let key = (edge.from.clone(), edge.relation.clone(), edge.to.clone());
+                if visited_edges.insert(key) {
+                    let score = score_candidate_edge(graph, edge, &seed_ids, &tokens, &intent, depth);
+                    candidate_edges.push((edge, score));
+                }
+                let other = if edge.from == node_id { &edge.to } else { &edge.from };
+                if depth + 1 < 2 && seen_nodes.insert(other.clone()) {
+                    frontier.push_back((other.clone(), depth + 1));
+                }
+            }
+        }
+    }
+
+    // Only fall back to global edge scanning if no specific seed entities were explicitly mentioned in the query
+    if candidate_edges.is_empty() && mentioned_nodes.is_empty() {
+        for edge in &graph.edges {
+            let s = score_edge(graph, edge, &q_lower, &tokens);
+            if s > 0 {
+                candidate_edges.push((edge, s));
+            }
+        }
+    }
+
+    candidate_edges.sort_by(|a, b| b.1.cmp(&a.1));
+
+    // 4. Build trace from top-ranked edges if available, else fall back to matching nodes.
+    if !candidate_edges.is_empty() {
+        let top_score = candidate_edges[0].1;
+        let selected: Vec<&Edge> = candidate_edges
+            .iter()
+            .filter(|(_, s)| *s >= top_score.saturating_sub(8) || *s >= 10)
+            .take(5)
+            .map(|(e, _)| *e)
+            .collect();
+
+        let selected = if selected.is_empty() {
+            vec![candidate_edges[0].0]
+        } else {
+            selected
+        };
+
+        return Ok(build_facts_trace(graph, &selected, q));
+    }
+
+    if !seed_ids.is_empty() {
+        let mut trace_path = Vec::new();
+        let mut matched_nodes = Vec::new();
+        let mut labels = Vec::new();
+
+        for id in seed_ids.iter().take(4) {
+            if let Some(node) = graph.find_node(id) {
+                matched_nodes.push(node.id.clone());
+                let kind_suffix = node
+                    .kind
+                    .as_deref()
+                    .map(|k| format!(" ({})", k))
+                    .unwrap_or_default();
+                labels.push(format!("{}{}", node.label, kind_suffix));
+                for span in &node.attributions {
+                    push_span_unique(&mut trace_path, span.clone());
+                }
+            }
+        }
+
+        let answer = if intent.asks_connection && !labels.is_empty() {
+            format!(
+                "{} is documented in the knowledge graph, but no connecting relationships were documented for it in this text.",
+                labels[0]
+            )
+        } else {
+            format!("Found matching graph entities: {}.", labels.join(", "))
+        };
+
+        return Ok(QueryTrace {
+            answer,
+            trace_path,
+            matched_nodes,
+            matched_triples: Vec::new(),
+        });
+    }
+
+    Err(QueryError::NotFound(q.to_string()))
+}
+
+struct QueryIntent {
+    asks_who: bool,
+    asks_when: bool,
+    asks_where: bool,
+    asks_connection: bool,
+    relation_keywords: Vec<&'static str>,
+}
+
+fn detect_intent(q_lower: &str) -> QueryIntent {
+    let mut relation_keywords = Vec::new();
+    const REL_HINTS: &[(&str, &str)] = &[
+        ("conceived", "CONCEIVED"),
+        ("conceive", "CONCEIVED"),
+        ("created", "CREATED"),
+        ("create", "CREATED"),
+        ("made", "CREATED"),
+        ("developed", "DEVELOPED"),
+        ("develop", "DEVELOPED"),
+        ("built", "BUILT"),
+        ("founded", "FOUNDED"),
+        ("authored", "AUTHORED"),
+        ("wrote", "WROTE"),
+        ("address", "ADDRESSES"),
+        ("solve", "SOLVES"),
+        ("use", "USES"),
+        ("depend", "DEPENDS_ON"),
+        ("rely", "RELIES_ON"),
+        ("connect", "CONNECTS"),
+        ("locate", "LOCATED_IN"),
+        ("base", "BASED_IN"),
+        ("work", "WORKS"),
+        ("lead", "LEADS"),
+        ("manage", "MANAGES"),
+        ("store", "STORES"),
+        ("index", "INDEXES"),
+        ("support", "SUPPORTS"),
+        ("enable", "ENABLES"),
+        ("power", "POWERS"),
+    ];
+
+    for (word, rel) in REL_HINTS {
+        if q_lower.contains(word) {
+            relation_keywords.push(*rel);
+        }
+    }
+
+    QueryIntent {
+        asks_who: q_lower.starts_with("who ") || q_lower.contains(" who "),
+        asks_when: q_lower.starts_with("when ") || q_lower.contains(" what date"),
+        asks_where: q_lower.starts_with("where ") || q_lower.contains(" located"),
+        asks_connection: q_lower.contains("connected")
+            || q_lower.contains("connection")
+            || q_lower.contains("connects to")
+            || q_lower.contains("connect to")
+            || q_lower.contains("relationship between")
+            || q_lower.contains("path between")
+            || q_lower.contains("relate to"),
+        relation_keywords,
+    }
+}
+
+fn strip_query_framing(q_lower: &str) -> String {
+    let mut s = q_lower.trim();
+    const PREFIXES: &[&str] = &[
+        "what connects to ", "what is connected to ", "what relates to ",
+        "how does ", "how is ", "how are ", "what does ", "what is ", "what are ",
+        "tell me about ", "show me ", "find ", "explain ", "who is ", "where is ",
+    ];
+    for p in PREFIXES {
+        if s.starts_with(p) {
+            s = &s[p.len()..];
+            break;
+        }
+    }
+    s.trim_matches(|c: char| c == '?' || c == '.' || c == '!' || c == ',').trim().to_string()
+}
+
+fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
+    const BANNED_QUERY_WORDS: &[&str] = &[
+        "what", "whats", "what's", "who", "where", "when", "why", "how", "which",
+        "to", "on", "in", "at", "by", "for", "with", "from", "of", "as", "is", "are", "connected", "connects",
+    ];
+
+    let clean_query = strip_query_framing(q_lower);
+    let mut matches: Vec<(&Node, usize)> = Vec::new();
+
+    for node in &graph.nodes {
+        let label_lower = node.label.to_ascii_lowercase();
+        if label_lower.len() < 2 || BANNED_QUERY_WORDS.contains(&label_lower.as_str()) {
+            continue;
+        }
+
+        // Exact match with clean stripped target gets highest priority
+        if label_lower == clean_query {
+            matches.push((node, 1000 + label_lower.len()));
+            continue;
+        }
+
+        // Substring mention within the stripped target
+        if clean_query.contains(&label_lower) {
+            matches.push((node, 200 + label_lower.len()));
+            continue;
+        }
+
+        // Fallback: substring within full query (only if label is at least 3 characters)
+        if label_lower.len() >= 3 && q_lower.contains(&label_lower) {
+            matches.push((node, 50 + label_lower.len()));
+            continue;
+        }
+
+        if let Some(alias) = node
+            .aliases
+            .iter()
+            .find(|a| clean_query.contains(&a.to_ascii_lowercase()) || q_lower.contains(&a.to_ascii_lowercase()))
+        {
+            matches.push((node, alias.len() + 30));
+        }
+    }
+    matches.sort_by(|a, b| b.1.cmp(&a.1));
+    matches.into_iter().map(|(n, _)| n).collect()
+}
+
+fn shortest_path_edges<'a>(
+    graph: &'a Graph,
+    start_id: &str,
+    goal_id: &str,
+    max_depth: usize,
+) -> Option<Vec<&'a Edge>> {
+    if start_id == goal_id {
+        return Some(Vec::new());
+    }
+
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut parent: HashMap<String, (String, &'a Edge)> = HashMap::new();
+    let mut depth_map: HashMap<String, usize> = HashMap::new();
+
+    queue.push_back(start_id.to_string());
+    visited.insert(start_id.to_string());
+    depth_map.insert(start_id.to_string(), 0);
+
+    while let Some(curr) = queue.pop_front() {
+        let d = depth_map[&curr];
+        if d >= max_depth {
+            continue;
+        }
+        for edge in graph.incident_edges(&curr) {
+            let next = if edge.from == curr { &edge.to } else { &edge.from };
+            if visited.insert(next.clone()) {
+                parent.insert(next.clone(), (curr.clone(), edge));
+                depth_map.insert(next.clone(), d + 1);
+                if next == goal_id {
+                    let mut path = Vec::new();
+                    let mut trace = goal_id.to_string();
+                    while let Some((prev, e)) = parent.get(&trace) {
+                        path.push(*e);
+                        if prev == start_id {
+                            break;
+                        }
+                        trace = prev.clone();
+                    }
+                    path.reverse();
+                    return Some(path);
+                }
+                queue.push_back(next.clone());
+            }
+        }
+    }
+    None
+}
+
+fn build_path_trace(
+    graph: &Graph,
+    start_id: &str,
+    goal_id: &str,
+    path_edges: &[&Edge],
+) -> QueryTrace {
+    let mut trace_path = Vec::new();
+    let mut matched_nodes = Vec::new();
+    let mut matched_triples = Vec::new();
+    let mut sentences_out = Vec::new();
+
+    let start_label = node_label(graph, start_id);
+    let goal_label = node_label(graph, goal_id);
+    push_unique_id(&mut matched_nodes, start_id);
+
+    for edge in path_edges {
+        let src_label = node_label(graph, &edge.from);
+        let tgt_label = node_label(graph, &edge.to);
+        push_unique_id(&mut matched_nodes, &edge.from);
+        push_unique_id(&mut matched_nodes, &edge.to);
+
+        for id in [&edge.from, &edge.to] {
+            if let Some(n) = graph.find_node(id) {
+                for sp in &n.attributions {
+                    push_span_unique(&mut trace_path, sp.clone());
+                }
+            }
+        }
+        for sp in &edge.attributions {
+            push_span_unique(&mut trace_path, sp.clone());
+        }
+
+        matched_triples.push(MatchedTriple {
+            source: src_label.clone(),
+            relation: edge.relation.clone(),
+            target: tgt_label.clone(),
+            attributions: edge.attributions.clone(),
+        });
+        sentences_out.push(format_triple_sentence(
+            &src_label,
+            &edge.relation,
+            &tgt_label,
+        ));
+    }
+
+    let answer = if sentences_out.is_empty() {
+        format!("{} and {} refer to the same entity.", start_label, goal_label)
+    } else {
+        format!(
+            "To connect {} to {}: {}",
+            start_label,
+            goal_label,
+            sentences_out.join(" ")
+        )
+    };
+
+    QueryTrace {
+        answer,
+        trace_path,
+        matched_nodes,
+        matched_triples,
+    }
+}
+
+fn build_facts_trace(graph: &Graph, edges: &[&Edge], raw_query: &str) -> QueryTrace {
+    let mut trace_path = Vec::new();
+    let mut matched_nodes = Vec::new();
+    let mut matched_triples = Vec::new();
+    let mut statements = Vec::new();
+
+    let is_keyword_query = raw_query.split_whitespace().count() <= 2
+        && !raw_query.contains('?')
+        && !raw_query.to_ascii_lowercase().starts_with("who")
+        && !raw_query.to_ascii_lowercase().starts_with("what")
+        && !raw_query.to_ascii_lowercase().starts_with("where")
+        && !raw_query.to_ascii_lowercase().starts_with("when")
+        && !raw_query.to_ascii_lowercase().starts_with("how");
+
+    for edge in edges {
+        let src_label = node_label(graph, &edge.from);
+        let tgt_label = node_label(graph, &edge.to);
+        push_unique_id(&mut matched_nodes, &edge.from);
+        push_unique_id(&mut matched_nodes, &edge.to);
+
+        if let Some(src_node) = graph.find_node(&edge.from) {
+            for sp in &src_node.attributions {
+                push_span_unique(&mut trace_path, sp.clone());
+            }
+        }
+        for sp in &edge.attributions {
+            push_span_unique(&mut trace_path, sp.clone());
+        }
+        if let Some(tgt_node) = graph.find_node(&edge.to) {
+            for sp in &tgt_node.attributions {
+                push_span_unique(&mut trace_path, sp.clone());
+            }
+        }
+
+        matched_triples.push(MatchedTriple {
+            source: src_label.clone(),
+            relation: edge.relation.clone(),
+            target: tgt_label.clone(),
+            attributions: edge.attributions.clone(),
+        });
+
+        if is_keyword_query {
+            let rel_display = humanize_relation(&edge.relation);
+            statements.push(format!("• {} [{}]: {}", src_label, rel_display, tgt_label));
+        } else {
+            statements.push(format_triple_sentence(
+                &src_label,
+                &edge.relation,
+                &tgt_label,
+            ));
+        }
+    }
+
+    let answer = if is_keyword_query {
+        format!("Summary for \"{}\":
+{}", raw_query.trim(), statements.join("
+"))
+    } else {
+        statements.join(" ")
+    };
+
+    QueryTrace {
+        answer,
+        trace_path,
+        matched_nodes,
+        matched_triples,
+    }
+}
+
+fn format_triple_sentence(source: &str, relation: &str, target: &str) -> String {
+    let rel_phrase = match relation {
+        "IS_A" => "is a".to_string(),
+        "PART_OF" => "is part of".to_string(),
+        "LOCATED_IN" => "is located in".to_string(),
+        "BASED_IN" => "is based in".to_string(),
+        "AT" => "is at".to_string(),
+        "CONCEIVED_ON" => "was conceived on".to_string(),
+        "CREATED_ON" => "was created on".to_string(),
+        "CREATED_IN" => "was created in".to_string(),
+        _ => humanize_relation(relation),
+    };
+    format!("{} {} {}.", source, rel_phrase, target)
+}
+
+fn score_node(node: &Node, q_lower: &str, tokens: &[String]) -> usize {
+    let label_lower = node.label.to_ascii_lowercase();
+    let mut score = 0usize;
+
+    if label_lower == q_lower {
+        score += 100;
+    } else if q_lower.contains(&label_lower) || label_lower.contains(q_lower) {
+        score += 40;
+    }
+
+    for alias in &node.aliases {
+        let a_lower = alias.to_ascii_lowercase();
+        if a_lower == q_lower {
+            score += 80;
+        } else if q_lower.contains(&a_lower) || a_lower.contains(q_lower) {
+            score += 30;
+        }
+    }
+
+    let label_tokens: Vec<String> = label_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    for tok in tokens {
+        if label_tokens.iter().any(|lt| lt == tok) {
+            score += 15;
+        } else if label_tokens.iter().any(|lt| lt.starts_with(tok) || lt.contains(tok)) {
+            score += 8;
+        } else if node
+            .kind
+            .as_deref()
+            .is_some_and(|k| k.to_ascii_lowercase().contains(tok))
+        {
+            score += 5;
+        }
+    }
+    score
+}
+
+fn score_edge(graph: &Graph, edge: &Edge, q_lower: &str, tokens: &[String]) -> usize {
+    const BANNED: &[&str] = &["what", "who", "where", "when", "why", "how", "which", "to", "on", "in", "for", "with"];
+    let rel_lower = edge.relation.to_ascii_lowercase().replace('_', " ");
+    let src_label = node_label(graph, &edge.from).to_ascii_lowercase();
+    let tgt_label = node_label(graph, &edge.to).to_ascii_lowercase();
+
+    let mut score = 0usize;
+    if !BANNED.contains(&src_label.as_str()) && q_lower.contains(&src_label) {
+        score += 20;
+    }
+    if !BANNED.contains(&tgt_label.as_str()) && q_lower.contains(&tgt_label) {
+        score += 20;
+    }
+    if q_lower.contains(&rel_lower) {
+        score += 25;
+    }
+
+    for tok in tokens {
+        if rel_lower.contains(tok) {
+            score += 12;
+        }
+        if src_label.contains(tok) || tgt_label.contains(tok) {
+            score += 10;
+        }
+        if edge
+            .attributions
+            .iter()
+            .any(|sp| sp.excerpt.to_ascii_lowercase().contains(tok))
+        {
+            score += 6;
+        }
+    }
+    score
+}
+
+fn score_candidate_edge(
+    graph: &Graph,
+    edge: &Edge,
+    seed_ids: &[String],
+    tokens: &[String],
+    intent: &QueryIntent,
+    hop_depth: usize,
+) -> usize {
+    let mut score = if hop_depth == 0 { 15 } else { 5 };
+
+    if seed_ids.contains(&edge.from) || seed_ids.contains(&edge.to) {
+        score += 12;
+    }
+
+    for hint in &intent.relation_keywords {
+        if edge.relation == *hint || edge.relation.starts_with(hint) {
+            score += 35;
+        }
+    }
+
+    if intent.asks_who {
+        if let Some(src) = graph.find_node(&edge.from) {
+            if src.kind.as_deref() == Some("Person") {
+                score += 18;
+            }
+        }
+        if matches!(
+            edge.relation.as_str(),
+            "CONCEIVED" | "CREATED" | "FOUNDED" | "BUILT" | "DESIGNED" | "DEVELOPED" | "AUTHORED" | "WROTE"
+        ) {
+            score += 12;
+        }
+    }
+
+    if intent.asks_when {
+        if edge.relation.ends_with("_ON")
+            || edge.relation.ends_with("_IN")
+            || edge.relation.ends_with("_SINCE")
+        {
+            score += 25;
+        }
+        if let Some(tgt) = graph.find_node(&edge.to) {
+            if tgt.kind.as_deref() == Some("Date") {
+                score += 25;
+            }
+        }
+    }
+
+    if intent.asks_where {
+        if matches!(edge.relation.as_str(), "LOCATED_IN" | "BASED_IN" | "LIVES_IN") {
+            score += 25;
+        }
+        if let Some(tgt) = graph.find_node(&edge.to) {
+            if tgt.kind.as_deref() == Some("Location") {
+                score += 25;
+            }
+        }
+    }
+
+    let rel_lower = edge.relation.to_ascii_lowercase();
+    let src_lower = node_label(graph, &edge.from).to_ascii_lowercase();
+    let tgt_lower = node_label(graph, &edge.to).to_ascii_lowercase();
+    for tok in tokens {
+        if rel_lower.contains(tok) {
+            score += 10;
+        }
+        if src_lower.contains(tok) || tgt_lower.contains(tok) {
+            score += 8;
+        }
+    }
+
+    score
+}
+
+fn query_tokens(q: &str) -> Vec<String> {
+    const STOPWORDS: &[&str] = &[
+        "who", "what", "where", "when", "why", "how", "is", "are", "was", "were", "do", "does",
+        "did", "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "by", "for", "with",
+        "between", "tell", "me", "about", "find", "show", "explain", "relate", "connected",
+    ];
+    let base: Vec<String> = q
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 2 && !STOPWORDS.contains(s))
+        .map(str::to_string)
+        .collect();
+
+    const SYNONYM_GROUPS: &[&[&str]] = &[
+        &["conceived", "created", "built", "invented", "designed", "authored", "founded", "made"],
+        &["engine", "system", "tool", "application", "mapper", "prototype", "service"],
+        &["limitation", "problem", "issue", "challenge", "weakness"],
+        &["company", "organization", "labs", "firm", "team", "enterprise"],
+        &["located", "based", "lives", "city", "headquartered"],
+    ];
+
+    let mut expanded = base.clone();
+    for tok in &base {
+        for group in SYNONYM_GROUPS {
+            if group.contains(&tok.as_str()) {
+                for &syn in *group {
+                    if !expanded.iter().any(|t| t == syn) {
+                        expanded.push(syn.to_string());
+                    }
+                }
+            }
+        }
+    }
+    expanded
+}
+
+fn node_label(graph: &Graph, id: &str) -> String {
+    let norm = normalize_id(id);
+    graph
+        .nodes
+        .iter()
+        .find(|n| n.id == norm)
+        .map(|n| n.label.clone())
+        .unwrap_or_else(|| id.to_string())
+}
+
+fn humanize_relation(rel: &str) -> String {
+    rel.to_ascii_lowercase().replace('_', " ")
+}
+
+fn push_span_unique(spans: &mut Vec<SourceSpan>, span: SourceSpan) {
+    if !spans.contains(&span) {
+        spans.push(span);
+    }
+}
+
+fn push_unique_id(ids: &mut Vec<String>, id: &str) {
+    let s = id.to_string();
+    if !ids.contains(&s) {
+        ids.push(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::extract_graph_data_with_doc;
+
+    #[tokio::test]
+    async fn test_query_graph_traversal() {
+        let text = "The Knowledge Mapper was conceived by Jane Doe on Nov 1st";
+        let graph_data = extract_graph_data_with_doc(text, "doc-1", 1);
+
+        let query_result = query_graph(&graph_data, "Who conceived Knowledge Mapper?").await;
+        assert!(query_result.is_ok());
+        let trace = query_result.unwrap();
+        assert!(trace.answer.contains("Jane Doe"));
+        assert!(trace.answer.contains("conceived"));
+        assert!(trace.answer.contains("Knowledge Mapper"));
+        assert!(!trace.trace_path.is_empty());
+    }
+
+    #[test]
+    fn test_multi_document_multi_hop_path_query() {
+        let mut graph = Graph::new();
+        let doc1 = "The Knowledge Mapper was conceived by Jane Doe on Nov 1st.";
+        let doc2 = "Jane Doe founded Meridian Labs in Boston.";
+        let doc3 = "Meridian Labs builds local reasoning engines.";
+
+        graph.upsert_document_data("doc-1", "Origins", doc1, extract_graph_data_with_doc(doc1, "doc-1", 1));
+        graph.upsert_document_data("doc-2", "Team", doc2, extract_graph_data_with_doc(doc2, "doc-2", 1));
+        graph.upsert_document_data("doc-3", "Products", doc3, extract_graph_data_with_doc(doc3, "doc-3", 1));
+
+        let trace = query_knowledge_graph(&graph, "How is Knowledge Mapper connected to Boston?")
+            .expect("path should be found across docs");
+        assert!(trace.answer.contains("Jane Doe"));
+        assert!(trace.answer.contains("Meridian Labs"));
+        assert!(trace.answer.contains("Boston"));
+        assert!(trace.trace_path.iter().any(|s| s.doc_id == "doc-1"));
+        assert!(trace.trace_path.iter().any(|s| s.doc_id == "doc-2"));
+
+        let when_trace = query_knowledge_graph(&graph, "When was Knowledge Mapper conceived?")
+            .expect("when query succeeds");
+        assert!(when_trace.answer.contains("Nov 1st"));
+
+        let empty_err = query_knowledge_graph(&graph, "   ");
+        assert_eq!(empty_err, Err(QueryError::EmptyQuery));
+    }
+
+    #[test]
+    fn test_search_graph_ranking() {
+        let mut graph = Graph::new();
+        let doc = "Dr. Alice Chen founded GraphCore Labs in Zurich.";
+        graph.upsert_document_data("d1", "Bio", doc, extract_graph_data_with_doc(doc, "d1", 1));
+
+        let hits = search_graph(&graph, "GraphCore");
+        assert!(!hits.nodes.is_empty());
+        assert_eq!(hits.nodes[0].label, "GraphCore Labs");
+        assert!(!hits.edges.is_empty());
+    }
+
+    #[test]
+    fn test_query_framing_and_zero_hit_clarity() {
+        let mut graph = Graph::new();
+        // Add an isolated node with 0 edges
+        graph.nodes.push(Node {
+            id: "mac_os".to_string(),
+            label: "Mac OS".to_string(),
+            kind: Some("Technology".to_string()),
+            aliases: vec![],
+            attributions: vec![],
+        });
+
+        // Add a node with an interrogative label (simulate legacy/unfiltered store)
+        graph.nodes.push(Node {
+            id: "what".to_string(),
+            label: "What".to_string(),
+            kind: Some("Concept".to_string()),
+            aliases: vec![],
+            attributions: vec![],
+        });
+        graph.edges.push(Edge {
+            from: "what".to_string(),
+            to: "live".to_string(),
+            relation: "OWNS".to_string(),
+            attributions: vec![],
+        });
+
+        // Query asking about Mac OS must target Mac OS, ignoring 'What', and report zero relations truthfully
+        let res = query_knowledge_graph(&graph, "What connects to Mac OS?").expect("query should succeed");
+        assert!(res.answer.contains("Mac OS"));
+        assert!(res.answer.contains("no connecting relationships were documented"));
+        assert!(!res.answer.contains("What owns"));
+    }
+
+}

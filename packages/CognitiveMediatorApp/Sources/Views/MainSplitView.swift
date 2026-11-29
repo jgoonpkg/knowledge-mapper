@@ -1,0 +1,345 @@
+import SwiftUI
+import CognitiveMediatorCore
+
+public enum AppTab: String, CaseIterable, Identifiable {
+    case graph = "Graph Explorer"
+    case query = "Cognitive Trace"
+    case ingest = "Document Studio"
+    
+    public var id: String { rawValue }
+    public var icon: String {
+        switch self {
+        case .graph: return "circle.hexagongrid.fill"
+        case .query: return "sparkle.magnifyingglass"
+        case .ingest: return "doc.text.fill"
+        }
+    }
+}
+
+struct MainSplitView: View {
+    @ObservedObject var state: AppState
+    
+    var body: some View {
+        NavigationSplitView {
+            // Primary Sidebar
+            List {
+                Section("Navigation") {
+                    ForEach(AppTab.allCases) { tab in
+                        Button(action: { state.selectedTab = tab }) {
+                            HStack {
+                                Image(systemName: tab.icon)
+                                Text(tab.rawValue)
+                            }
+                            .foregroundColor(state.selectedTab == tab ? .blue : .primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                
+                Section("Knowledge Metrics") {
+                    LabeledContent("Documents", value: "\(state.documentsCount)")
+                    LabeledContent("Entities", value: "\(state.nodesCount)")
+                    LabeledContent("Relations", value: "\(state.edgesCount)")
+                }
+                
+                Section("Hardware Acceleration") {
+                    HStack {
+                        Image(systemName: "cpu.fill")
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading) {
+                            Text("Apple Silicon MLX")
+                                .font(.subheadline.weight(.medium))
+                            Text("Metal Unified Memory Active")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .navigationTitle("Cognitive Mediator")
+            .listStyle(.sidebar)
+        } detail: {
+            VStack(spacing: 0) {
+                // Top Search & Natural Language Query Bar
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkle.magnifyingglass")
+                        .foregroundStyle(.blue)
+                        .font(.title3)
+                    
+                    TextField("Ask anything across your knowledge graph...", text: $state.currentQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(.body, design: .rounded))
+                        .onSubmit {
+                            state.executeQuery()
+                        }
+                    
+                    if state.isQuerying {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Button("Ask Engine") {
+                            state.executeQuery()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(.regularMaterial)
+                .overlay(Divider(), alignment: .bottom)
+                
+                // Tab Content
+                HStack(spacing: 0) {
+                    Group {
+                        switch state.selectedTab {
+                        case .graph:
+                            GraphCanvasView(state: state)
+                        case .query:
+                            QueryTraceDetailView(state: state)
+                        case .ingest:
+                            DocumentStudioView(state: state)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    
+                    if state.showInspector {
+                        Divider()
+                        InspectorPaneView(state: state)
+                            .frame(width: 320)
+                            .background(.regularMaterial)
+                            .transition(.move(edge: .trailing))
+                    }
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Picker("View", selection: $state.selectedTab) {
+                    ForEach(AppTab.allCases) { tab in
+                        Image(systemName: tab.icon).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                
+                Button(action: { 
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        state.showInspector.toggle()
+                    }
+                }) {
+                    Label("Toggle Inspector", systemImage: "sidebar.trailing")
+                }
+            }
+        }
+    }
+}
+
+struct InspectorPaneView: View {
+    @ObservedObject var state: AppState
+    
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let node = state.selectedNode {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(node.label)
+                            .font(.title2.weight(.bold))
+                        
+                        if let kind = node.kind {
+                            Text(kind)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.blue.opacity(0.15), in: Capsule())
+                                .foregroundStyle(.blue)
+                        }
+                    }
+                    
+                    Divider()
+                    
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Source Attributions (\(node.attributions.count))")
+                            .font(.headline)
+                        
+                        ForEach(Array(node.attributions.enumerated()), id: \.offset) { _, span in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(span.docId)
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("Line \(span.line)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text("\"\(span.excerpt)\"")
+                                    .font(.subheadline)
+                                    .italic()
+                            }
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "circle.dotted")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("No Node Selected")
+                            .font(.headline)
+                        Text("Click any node on the graph canvas to inspect its source attributions.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+                }
+            }
+            .padding()
+        }
+    }
+}
+
+struct QueryTraceDetailView: View {
+    @ObservedObject var state: AppState
+    
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if let trace = state.latestTrace {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Verifiable Natural Language Answer")
+                            .font(.headline)
+                            .foregroundStyle(.secondary)
+                        
+                        Text(trace.answer)
+                            .font(.system(.title3, design: .serif))
+                            .padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.blue.opacity(0.2), lineWidth: 1))
+                    }
+                    
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Matched Knowledge Graph Triples")
+                            .font(.headline)
+                        
+                        ForEach(Array(trace.matchedTriples.enumerated()), id: \.offset) { _, triple in
+                            HStack {
+                                Text(triple.source)
+                                    .bold()
+                                Image(systemName: "arrow.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(triple.relation)
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(.purple.opacity(0.15), in: Capsule())
+                                    .foregroundStyle(.purple)
+                                Image(systemName: "arrow.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(triple.target)
+                                    .bold()
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                    
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Deterministic Evidence Trail (\(trace.tracePath.count) Spans)")
+                            .font(.headline)
+                        
+                        ForEach(Array(trace.tracePath.enumerated()), id: \.offset) { idx, span in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Label("Evidence #\(idx + 1)", systemImage: "quote.opening")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.blue)
+                                    Spacer()
+                                    Text("\(span.docId) : Line \(span.line)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(span.excerpt)
+                                    .font(.body)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                } else if let error = state.queryError {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.largeTitle)
+                            .foregroundStyle(.orange)
+                        Text("Query Failed")
+                            .font(.headline)
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("No Active Query")
+                            .font(.headline)
+                        Text("Type a question above and hit enter to trace verifiable answers across the graph.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+                }
+            }
+            .padding(24)
+        }
+    }
+}
+
+struct DocumentStudioView: View {
+    @ObservedObject var state: AppState
+    
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack {
+                TextField("Document Title", text: $state.ingestedTitle)
+                    .textFieldStyle(.roundedBorder)
+                
+                Button(action: { state.ingestDefaultDocument() }) {
+                    if state.isIngesting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Ingest & Build Graph", systemImage: "arrow.down.doc.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            
+            TextEditor(text: $state.ingestedContent)
+                .font(.system(.body, design: .monospaced))
+                .padding(8)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2), lineWidth: 1))
+            
+            if let msg = state.ingestionMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(20)
+    }
+}

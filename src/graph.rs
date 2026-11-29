@@ -1,0 +1,740 @@
+use crate::error::Error;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+/// Links an extracted entity or relationship back to its exact origin in a source document.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct SourceSpan {
+    #[serde(default)]
+    pub doc_id: String,
+    pub line: usize,
+    pub start: usize,
+    pub end: usize,
+    pub excerpt: String,
+}
+
+impl SourceSpan {
+    /// Creates a new [`SourceSpan`] with an empty `doc_id` (suitable for standalone chunks).
+    pub fn new(line: usize, start: usize, end: usize, excerpt: impl Into<String>) -> Self {
+        Self {
+            doc_id: String::new(),
+            line,
+            start,
+            end,
+            excerpt: excerpt.into(),
+        }
+    }
+
+    /// Attaches a document identifier to this span.
+    pub fn with_doc_id(mut self, doc_id: impl Into<String>) -> Self {
+        self.doc_id = doc_id.into();
+        self
+    }
+}
+
+/// An entity extracted from a single text chunk before graph-level deduplication.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Entity {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub entity_type: String,
+    pub attribution: SourceSpan,
+}
+
+/// A relationship extracted from a single text chunk before graph-level deduplication.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Relationship {
+    pub source: String,
+    pub target: String,
+    #[serde(rename = "type")]
+    pub rel_type: String,
+    pub attribution: SourceSpan,
+}
+
+/// Per-chunk extraction result containing attributed entities and relationships.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GraphData {
+    pub entities: Vec<Entity>,
+    pub relationships: Vec<Relationship>,
+}
+
+/// Stores an ingested source document so attributions can be inspected and highlighted.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentRecord {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+}
+
+/// A canonicalized node in the attributed knowledge graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Node {
+    pub id: String,
+    pub label: String,
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub attributions: Vec<SourceSpan>,
+}
+
+impl Node {
+    /// Constructs a new node with a normalized identifier derived from `label`.
+    pub fn new(label: impl Into<String>) -> Self {
+        let label = label.into();
+        let id = normalize_id(&label);
+        Self {
+            id,
+            label,
+            kind: None,
+            aliases: Vec::new(),
+            attributions: Vec::new(),
+        }
+    }
+
+    /// Sets the semantic kind/type for this node.
+    pub fn with_kind(mut self, kind: impl Into<String>) -> Self {
+        let kind = kind.into();
+        if !kind.is_empty() {
+            self.kind = Some(kind);
+        }
+        self
+    }
+
+    /// Adds a deduplicated source attribution span to this node.
+    pub fn add_attribution(&mut self, span: SourceSpan) {
+        if !self.attributions.contains(&span) {
+            self.attributions.push(span);
+        }
+    }
+
+    /// Adds an alternative surface form if it differs from the canonical label.
+    pub fn add_alias(&mut self, alias: impl Into<String>) {
+        let alias = alias.into();
+        let trimmed = alias.trim();
+        if !trimmed.is_empty()
+            && !self.label.eq_ignore_ascii_case(trimmed)
+            && !self.aliases.iter().any(|a| a.eq_ignore_ascii_case(trimmed))
+        {
+            self.aliases.push(trimmed.to_string());
+        }
+    }
+}
+
+/// A canonicalized directed edge between two nodes in the knowledge graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    #[serde(default)]
+    pub attributions: Vec<SourceSpan>,
+}
+
+impl Edge {
+    /// Constructs a new directed edge using normalized endpoint IDs and an uppercase relation type.
+    pub fn new(from: impl Into<String>, relation: impl Into<String>, to: impl Into<String>) -> Self {
+        Self {
+            from: normalize_id(&from.into()),
+            to: normalize_id(&to.into()),
+            relation: normalize_relation(&relation.into()),
+            attributions: Vec::new(),
+        }
+    }
+
+    /// Adds a deduplicated source attribution span to this edge.
+    pub fn add_attribution(&mut self, span: SourceSpan) {
+        if !self.attributions.contains(&span) {
+            self.attributions.push(span);
+        }
+    }
+}
+
+/// Persistent, multi-document attributed knowledge graph.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Graph {
+    #[serde(default)]
+    pub documents: BTreeMap<String, DocumentRecord>,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+}
+
+impl Graph {
+    /// Creates an empty knowledge graph.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inserts or merges a node by normalized ID, preserving aliases, kind, and attributions.
+    pub fn add_node(&mut self, node: Node) {
+        if node.id.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.nodes.iter_mut().find(|n| n.id == node.id) {
+            if should_replace_kind(existing.kind.as_deref(), node.kind.as_deref()) {
+                existing.kind = node.kind.clone();
+            }
+            existing.add_alias(&node.label);
+            for alias in &node.aliases {
+                existing.add_alias(alias);
+            }
+            for span in node.attributions {
+                existing.add_attribution(span);
+            }
+        } else {
+            self.nodes.push(node);
+        }
+    }
+
+    /// Inserts or merges a directed edge by `(from, relation, to)`, accumulating attributions.
+    pub fn add_edge(&mut self, edge: Edge) {
+        if edge.from.is_empty() || edge.to.is_empty() || edge.relation.is_empty() {
+            return;
+        }
+        if let Some(existing) = self
+            .edges
+            .iter_mut()
+            .find(|e| e.from == edge.from && e.to == edge.to && e.relation == edge.relation)
+        {
+            for span in edge.attributions {
+                existing.add_attribution(span);
+            }
+        } else {
+            self.edges.push(edge);
+        }
+    }
+
+    /// Merges another [`Graph`] into `self`, including documents, nodes, and edges.
+    pub fn merge(&mut self, other: Graph) {
+        for (doc_id, doc) in other.documents {
+            self.documents.insert(doc_id, doc);
+        }
+        for node in other.nodes {
+            self.add_node(node);
+        }
+        for edge in other.edges {
+            self.add_edge(edge);
+        }
+    }
+
+    /// Merges a chunk-level [`GraphData`] extraction into `self`, attaching `doc_id` to spans
+    /// whose `doc_id` is currently empty.
+    pub fn merge_graph_data(&mut self, data: GraphData, doc_id: Option<&str>) {
+        for entity in data.entities {
+            let mut span = entity.attribution;
+            if span.doc_id.is_empty() {
+                if let Some(id) = doc_id {
+                    span.doc_id = id.to_string();
+                }
+            }
+            let mut node = Node::new(&entity.name).with_kind(&entity.entity_type);
+            node.add_attribution(span);
+            self.add_node(node);
+        }
+
+        for rel in data.relationships {
+            let mut span = rel.attribution;
+            if span.doc_id.is_empty() {
+                if let Some(id) = doc_id {
+                    span.doc_id = id.to_string();
+                }
+            }
+
+            // Ensure both endpoint nodes exist even if an extractor emitted a bare relationship.
+            if self.find_node(&rel.source).is_none() {
+                let mut src_node = Node::new(&rel.source).with_kind("Entity");
+                src_node.add_attribution(span.clone());
+                self.add_node(src_node);
+            }
+            if self.find_node(&rel.target).is_none() {
+                let mut tgt_node = Node::new(&rel.target).with_kind("Entity");
+                tgt_node.add_attribution(span.clone());
+                self.add_node(tgt_node);
+            }
+
+            let mut edge = Edge::new(&rel.source, &rel.rel_type, &rel.target);
+            edge.add_attribution(span);
+            self.add_edge(edge);
+        }
+    }
+
+    /// Registers a document and merges extracted [`GraphData`] under its `doc_id`.
+    /// If `doc_id` already existed, previous attributions from that document are replaced cleanly.
+    pub fn upsert_document_data(
+        &mut self,
+        doc_id: impl Into<String>,
+        title: impl Into<String>,
+        content: impl Into<String>,
+        data: GraphData,
+    ) {
+        let doc_id = doc_id.into();
+        let title = title.into();
+        let content = content.into();
+
+        if self.documents.contains_key(&doc_id) {
+            self.remove_document(&doc_id);
+        }
+
+        self.documents.insert(
+            doc_id.clone(),
+            DocumentRecord {
+                id: doc_id.clone(),
+                title,
+                content,
+            },
+        );
+        self.merge_graph_data(data, Some(&doc_id));
+    }
+
+    /// Removes a document and prunes any attributions, nodes, or edges sourced solely from it.
+    pub fn remove_document(&mut self, doc_id: &str) -> bool {
+        let existed = self.documents.remove(doc_id).is_some();
+        if !existed {
+            return false;
+        }
+
+        for node in &mut self.nodes {
+            node.attributions.retain(|s| s.doc_id != doc_id);
+        }
+        for edge in &mut self.edges {
+            edge.attributions.retain(|s| s.doc_id != doc_id);
+        }
+
+        // Remove edges whose only support came from the removed document.
+        self.edges.retain(|e| !e.attributions.is_empty());
+
+        // Keep nodes that still have attributions or participate in remaining edges.
+        let active_ids: HashSet<String> = self
+            .edges
+            .iter()
+            .flat_map(|e| [e.from.clone(), e.to.clone()])
+            .collect();
+        self.nodes
+            .retain(|n| !n.attributions.is_empty() || active_ids.contains(&n.id));
+
+        true
+    }
+
+    /// Finds a node by normalized ID, label, or alias.
+    pub fn find_node(&self, label_or_id: &str) -> Option<&Node> {
+        let id = normalize_id(label_or_id);
+        self.nodes.iter().find(|n| {
+            n.id == id
+                || n.label.eq_ignore_ascii_case(label_or_id)
+                || n.aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(label_or_id) || normalize_id(a) == id)
+        })
+    }
+
+    /// Returns all edges connected to `node_id` (both outgoing and incoming).
+    pub fn incident_edges(&self, node_id: &str) -> Vec<&Edge> {
+        let id = normalize_id(node_id);
+        self.edges
+            .iter()
+            .filter(|e| e.from == id || e.to == id)
+            .collect()
+    }
+
+    /// Renames a node's display label while keeping its canonical ID and adding the old label as an alias.
+    pub fn rename_node(&mut self, node_id: &str, new_label: &str) -> bool {
+        let new_trimmed = new_label.trim();
+        if new_trimmed.is_empty() {
+            return false;
+        }
+        let norm = normalize_id(node_id);
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == norm) {
+            let old_label = node.label.clone();
+            node.add_alias(old_label);
+            node.label = new_trimmed.to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Merges `source_id` into `target_id`, combining aliases, attributions, and rewiring edges.
+    pub fn merge_nodes(&mut self, source_id: &str, target_id: &str) -> bool {
+        let src_norm = normalize_id(source_id);
+        let tgt_norm = normalize_id(target_id);
+        if src_norm == tgt_norm {
+            return false;
+        }
+        let Some(src_idx) = self.nodes.iter().position(|n| n.id == src_norm) else {
+            return false;
+        };
+        if !self.nodes.iter().any(|n| n.id == tgt_norm) {
+            return false;
+        }
+        let src_node = self.nodes.remove(src_idx);
+        if let Some(tgt_node) = self.nodes.iter_mut().find(|n| n.id == tgt_norm) {
+            tgt_node.add_alias(&src_node.label);
+            for alias in src_node.aliases {
+                tgt_node.add_alias(alias);
+            }
+            for span in src_node.attributions {
+                tgt_node.add_attribution(span);
+            }
+        }
+
+        let old_edges = std::mem::take(&mut self.edges);
+        for mut edge in old_edges {
+            if edge.from == src_norm {
+                edge.from = tgt_norm.clone();
+            }
+            if edge.to == src_norm {
+                edge.to = tgt_norm.clone();
+            }
+            if edge.from != edge.to {
+                self.add_edge(edge);
+            }
+        }
+        true
+    }
+
+    /// Deletes a node and all incident edges.
+    pub fn delete_node(&mut self, node_id: &str) -> bool {
+        let norm = normalize_id(node_id);
+        let before = self.nodes.len();
+        self.nodes.retain(|n| n.id != norm);
+        self.edges.retain(|e| e.from != norm && e.to != norm);
+        self.nodes.len() < before
+    }
+
+    /// Deletes a specific directed edge.
+    pub fn delete_edge(&mut self, from: &str, relation: &str, to: &str) -> bool {
+        let f = normalize_id(from);
+        let t = normalize_id(to);
+        let r = normalize_relation(relation);
+        let before = self.edges.len();
+        self.edges
+            .retain(|e| !(e.from == f && e.to == t && e.relation == r));
+        self.edges.len() < before
+    }
+
+    /// Exports the graph as a Mermaid `flowchart LR` diagram.
+    pub fn to_mermaid(&self) -> String {
+        let mut out = String::from("flowchart LR\n");
+        for node in &self.nodes {
+            let safe_label = node.label.replace('"', "'");
+            out.push_str(&format!("    {}[\"{}\"]\n", node.id, safe_label));
+        }
+        for edge in &self.edges {
+            out.push_str(&format!(
+                "    {} -->|{}| {}\n",
+                edge.from, edge.relation, edge.to
+            ));
+        }
+        out
+    }
+
+    /// Exports the graph as a Markdown report with attributed source citations.
+    pub fn to_markdown_report(&self) -> String {
+        let mut out = String::from("# Knowledge Graph Report\n\n## Entities\n");
+        for node in &self.nodes {
+            let kind = node.kind.as_deref().unwrap_or("Entity");
+            out.push_str(&format!("- **{}** (`{}`)\n", node.label, kind));
+        }
+        out.push_str("\n## Relationships & Attributions\n");
+        for edge in &self.edges {
+            let src = self
+                .find_node(&edge.from)
+                .map(|n| n.label.as_str())
+                .unwrap_or(&edge.from);
+            let tgt = self
+                .find_node(&edge.to)
+                .map(|n| n.label.as_str())
+                .unwrap_or(&edge.to);
+            out.push_str(&format!("- **{}** —[{}]--> **{}**\n", src, edge.relation, tgt));
+            for sp in &edge.attributions {
+                out.push_str(&format!(
+                    "  - Citation (`{}` L{}): \"{}\"\n",
+                    if sp.doc_id.is_empty() { "chunk" } else { &sp.doc_id },
+                    sp.line,
+                    sp.excerpt
+                ));
+            }
+        }
+        out
+    }
+
+    /// Exports all relationships as CSV (`source,relation,target,doc_id,line,excerpt`).
+    pub fn to_csv(&self) -> String {
+        let mut out = String::from("source,relation,target,doc_id,line,excerpt\n");
+        for edge in &self.edges {
+            let src = self
+                .find_node(&edge.from)
+                .map(|n| n.label.as_str())
+                .unwrap_or(&edge.from);
+            let tgt = self
+                .find_node(&edge.to)
+                .map(|n| n.label.as_str())
+                .unwrap_or(&edge.to);
+            if let Some(sp) = edge.attributions.first() {
+                out.push_str(&format!(
+                    "\"{}\",\"{}\",\"{}\",\"{}\",{},\"{}\"\n",
+                    src.replace('"', "\"\""),
+                    edge.relation.replace('"', "\"\""),
+                    tgt.replace('"', "\"\""),
+                    sp.doc_id.replace('"', "\"\""),
+                    sp.line,
+                    sp.excerpt.replace('"', "\"\"")
+                ));
+            } else {
+                out.push_str(&format!(
+                    "\"{}\",\"{}\",\"{}\",\"\",0,\"\"\n",
+                    src.replace('"', "\"\""),
+                    edge.relation.replace('"', "\"\""),
+                    tgt.replace('"', "\"\"")
+                ));
+            }
+        }
+        out
+    }
+
+    /// Converts the unified graph back into a flat [`GraphData`] snapshot.
+    pub fn to_graph_data(&self) -> GraphData {
+        let entities = self
+            .nodes
+            .iter()
+            .map(|n| Entity {
+                name: n.label.clone(),
+                entity_type: n.kind.clone().unwrap_or_else(|| "Entity".to_string()),
+                attribution: n
+                    .attributions
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| SourceSpan::new(1, 0, 0, &n.label)),
+            })
+            .collect();
+
+        let relationships = self
+            .edges
+            .iter()
+            .map(|e| Relationship {
+                source: self
+                    .find_node(&e.from)
+                    .map(|n| n.label.clone())
+                    .unwrap_or_else(|| e.from.clone()),
+                target: self
+                    .find_node(&e.to)
+                    .map(|n| n.label.clone())
+                    .unwrap_or_else(|| e.to.clone()),
+                rel_type: e.relation.clone(),
+                attribution: e
+                    .attributions
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| SourceSpan::new(1, 0, 0, &e.relation)),
+            })
+            .collect();
+
+        GraphData {
+            entities,
+            relationships,
+        }
+    }
+
+    /// Builds a [`Graph`] from a standalone [`GraphData`] extraction.
+    pub fn from_graph_data(data: GraphData, doc_id: Option<&str>) -> Self {
+        let mut graph = Self::new();
+        graph.merge_graph_data(data, doc_id);
+        graph
+    }
+
+    /// Serializes the graph to pretty-printed JSON.
+    pub fn to_json(&self) -> Result<String, Error> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    /// Deserializes a graph from JSON.
+    pub fn from_json(input: &str) -> Result<Self, Error> {
+        let mut graph: Graph = serde_json::from_str(input)?;
+        // Ensure node IDs and edge endpoints are normalized even for hand-edited JSON.
+        for node in &mut graph.nodes {
+            if node.id.is_empty() {
+                node.id = normalize_id(&node.label);
+            }
+        }
+        for edge in &mut graph.edges {
+            edge.from = normalize_id(&edge.from);
+            edge.to = normalize_id(&edge.to);
+            edge.relation = normalize_relation(&edge.relation);
+        }
+        Ok(graph)
+    }
+
+    /// Returns the default persistent storage path (`~/.knowledge_mapper/graph.json`).
+    pub fn default_storage_path() -> std::path::PathBuf {
+        Self::workspace_path("default")
+    }
+
+    /// Returns the storage path for a named workspace (`~/.knowledge_mapper/workspaces/<name>.json`).
+    pub fn workspace_path(name: &str) -> std::path::PathBuf {
+        let safe_name = normalize_id(name);
+        let file_name = if safe_name.is_empty() {
+            "default.json".to_string()
+        } else {
+            format!("{}.json", safe_name)
+        };
+        if let Some(home) = std::env::var_os("HOME") {
+            std::path::PathBuf::from(home)
+                .join(".knowledge_mapper")
+                .join("workspaces")
+                .join(file_name)
+        } else {
+            std::path::PathBuf::from(file_name)
+        }
+    }
+
+    /// Lists available saved workspace names.
+    pub fn list_workspaces() -> Vec<String> {
+        let Some(home) = std::env::var_os("HOME") else {
+            return vec!["default".to_string()];
+        };
+        let dir = std::path::PathBuf::from(home)
+            .join(".knowledge_mapper")
+            .join("workspaces");
+        let mut names = Vec::new();
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        names.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        if names.is_empty() {
+            names.push("default".to_string());
+        } else {
+            names.sort();
+        }
+        names
+    }
+
+    /// Persists the graph as JSON to `path`, creating parent directories and writing atomically.
+    pub fn save_to_file(&self, path: impl AsRef<Path>) -> Result<(), Error> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let json = self.to_json()?;
+        let tmp_path = path.with_extension("json.tmp");
+        fs::write(&tmp_path, &json)?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+
+    /// Loads a JSON-serialized graph from `path`.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let content = fs::read_to_string(path)?;
+        Self::from_json(&content)
+    }
+}
+
+/// Normalizes an entity label into a canonical snake_case identifier.
+pub fn normalize_id(label: &str) -> String {
+    label
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// Normalizes a relationship type into canonical SCREAMING_SNAKE_CASE.
+pub fn normalize_relation(rel: &str) -> String {
+    rel.trim()
+        .to_uppercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn should_replace_kind(existing: Option<&str>, incoming: Option<&str>) -> bool {
+    let Some(inc) = incoming else {
+        return false;
+    };
+    match existing {
+        None => true,
+        Some(cur) => {
+            let generic = ["Entity", "Concept", "Artifact"];
+            generic.contains(&cur) && !generic.contains(&inc)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_graph_roundtrip_and_deduplication() {
+        let mut graph = Graph::new();
+        let data1 = GraphData {
+            entities: vec![
+                Entity {
+                    name: "Knowledge Mapper".to_string(),
+                    entity_type: "Artifact".to_string(),
+                    attribution: SourceSpan::new(1, 4, 20, "Knowledge Mapper"),
+                },
+                Entity {
+                    name: "Jane Doe".to_string(),
+                    entity_type: "Person".to_string(),
+                    attribution: SourceSpan::new(1, 38, 46, "Jane Doe"),
+                },
+            ],
+            relationships: vec![Relationship {
+                source: "Jane Doe".to_string(),
+                target: "Knowledge Mapper".to_string(),
+                rel_type: "CONCEIVED".to_string(),
+                attribution: SourceSpan::new(1, 25, 46, "conceived by Jane Doe"),
+            }],
+        };
+
+        graph.upsert_document_data("doc-1", "Intro", "The Knowledge Mapper was conceived by Jane Doe.", data1);
+
+        let data2 = GraphData {
+            entities: vec![Entity {
+                name: "Knowledge Mapper".to_string(),
+                entity_type: "Application".to_string(),
+                attribution: SourceSpan::new(1, 0, 16, "Knowledge Mapper"),
+            }],
+            relationships: vec![],
+        };
+        graph.upsert_document_data("doc-2", "Details", "Knowledge Mapper runs locally.", data2);
+
+        let km = graph.find_node("knowledge mapper").expect("node exists");
+        assert_eq!(km.kind.as_deref(), Some("Application"));
+        assert_eq!(km.attributions.len(), 2);
+
+        let json = graph.to_json().expect("serialize");
+        let restored = Graph::from_json(&json).expect("deserialize");
+        assert_eq!(graph, restored);
+
+        assert!(graph.remove_document("doc-2"));
+        let km_after = graph.find_node("knowledge mapper").expect("still in doc-1");
+        assert_eq!(km_after.attributions.len(), 1);
+        assert_eq!(km_after.attributions[0].doc_id, "doc-1");
+
+        let tmp_path = std::env::temp_dir().join("knowledge_mapper_test_graph.json");
+        graph.save_to_file(&tmp_path).expect("save to file");
+        let loaded = Graph::load_from_file(&tmp_path).expect("load from file");
+        let _ = std::fs::remove_file(&tmp_path);
+        assert_eq!(graph, loaded);
+    }
+}

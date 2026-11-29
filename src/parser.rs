@@ -1,0 +1,2691 @@
+use crate::graph::{Entity, GraphData, Relationship, SourceSpan};
+use std::ops::Range;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Resolves a substring `needle` inside `chunk` (starting from byte 0) into a [`SourceSpan`].
+pub fn resolve_span(chunk: &str, needle: &str, base_line: usize) -> SourceSpan {
+    resolve_span_in_range(chunk, 0..chunk.len(), needle, "", base_line)
+}
+
+/// Resolves `needle` inside `chunk[range]` so repeated phrases map to the exact clause occurrence.
+pub fn resolve_span_in_range(
+    chunk: &str,
+    range: Range<usize>,
+    needle: &str,
+    doc_id: &str,
+    base_line: usize,
+) -> SourceSpan {
+    let slice = &chunk[range.clone()];
+    if !needle.is_empty() {
+        if let Some(rel_start) = slice.find(needle) {
+            let abs_start = range.start + rel_start;
+            let abs_end = abs_start + needle.len();
+            let line = base_line + chunk[..abs_start].matches('\n').count();
+            return SourceSpan {
+                doc_id: doc_id.to_string(),
+                line,
+                start: abs_start,
+                end: abs_end,
+                excerpt: chunk[abs_start..abs_end].to_string(),
+            };
+        }
+
+        // Fallback: case-insensitive ASCII search inside the same range.
+        let slice_lower = slice.to_ascii_lowercase();
+        let needle_lower = needle.to_ascii_lowercase();
+        if let Some(rel_start) = slice_lower.find(&needle_lower) {
+            let abs_start = range.start + rel_start;
+            let abs_end = (abs_start + needle.len()).min(range.end);
+            if chunk.is_char_boundary(abs_start) && chunk.is_char_boundary(abs_end) {
+                let line = base_line + chunk[..abs_start].matches('\n').count();
+                return SourceSpan {
+                    doc_id: doc_id.to_string(),
+                    line,
+                    start: abs_start,
+                    end: abs_end,
+                    excerpt: chunk[abs_start..abs_end].to_string(),
+                };
+            }
+        }
+    }
+
+    // Last resort: span of the trimmed range itself so offsets stay valid.
+    let trimmed = slice.trim();
+    let trim_offset = slice.find(trimmed).unwrap_or(0);
+    let abs_start = range.start + trim_offset;
+    let abs_end = abs_start + trimmed.len();
+    let line = base_line + chunk[..abs_start].matches('\n').count();
+    SourceSpan {
+        doc_id: doc_id.to_string(),
+        line,
+        start: abs_start,
+        end: abs_end,
+        excerpt: trimmed.to_string(),
+    }
+}
+
+use serde::{Deserialize, Serialize};
+use std::process::{Command, Stdio};
+
+/// Extractor backends supported by CognitiveMediator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExtractorBackend {
+    Deterministic,
+    PureMlx,
+    Ollama,
+}
+
+impl Default for ExtractorBackend {
+    fn default() -> Self {
+        Self::Deterministic
+    }
+}
+
+/// Configuration for CognitiveMediator's multi-tier extraction pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractorConfig {
+    pub backend: ExtractorBackend,
+    pub use_ollama: bool, // backwards compatibility
+    pub endpoint: String,
+    pub model: String,
+    pub mlx_model_path: String,
+}
+
+impl ExtractorConfig {
+    /// Auto-detects standard local MLX model directories on macOS
+    pub fn auto_detect_mlx_path() -> Option<String> {
+        let candidates = [
+            std::env::var("HOME").map(|h| format!("{}/Documents/mlxmodel", h)).ok(),
+            std::env::var("HOME").map(|h| format!("{}/models/mlx", h)).ok(),
+            std::env::var("HOME").map(|h| format!("{}/.cache/mlx_models", h)).ok(),
+        ];
+        for cand in candidates.into_iter().flatten() {
+            let p = std::path::Path::new(&cand);
+            if p.is_dir() && p.join("config.json").exists() {
+                return Some(cand);
+            }
+        }
+        None
+    }
+}
+
+impl Default for ExtractorConfig {
+    fn default() -> Self {
+        let detected = Self::auto_detect_mlx_path();
+        let (backend, mlx_path) = if let Some(ref path) = detected {
+            (ExtractorBackend::PureMlx, path.clone())
+        } else {
+            (ExtractorBackend::PureMlx, String::new())
+        };
+
+        Self {
+            backend,
+            use_ollama: false,
+            endpoint: "http://localhost:11434/api/generate".to_string(),
+            model: "llama3.2".to_string(),
+            mlx_model_path: mlx_path,
+        }
+    }
+}
+
+/// Attempts extraction via the active backend (Pure MLX on Apple Silicon Metal, Ollama, or Deterministic),
+/// falling back cleanly to the deterministic local extractor if LLMs are unavailable.
+pub fn extract_with_config(
+    chunk: &str,
+    doc_id: &str,
+    base_line: usize,
+    config: &ExtractorConfig,
+) -> ExtractionReport {
+    let active_backend = if config.backend == ExtractorBackend::Deterministic && config.use_ollama {
+        ExtractorBackend::Ollama
+    } else {
+        config.backend
+    };
+
+    if chunk.trim().is_empty() {
+        return extract_graph_data_diagnosed(chunk, doc_id, base_line);
+    }
+
+    match active_backend {
+        ExtractorBackend::PureMlx => {
+            let model_path = config.mlx_model_path.trim();
+            if !model_path.is_empty() {
+                // Try the persistent sidecar first (model stays hot in memory)
+                match ensure_sidecar(model_path) {
+                    Ok(socket_path) => {
+                        match call_sidecar(&socket_path, chunk) {
+                            Ok(parsed) => {
+                                if let Some(report) = parse_structured_json_to_report(parsed, chunk, doc_id, base_line) {
+                                    return report;
+                                }
+                            }
+                            Err(e) => {
+                                // Sidecar may have crashed — reset it and fall through
+                                shutdown_sidecar();
+                                eprintln!("Sidecar call failed: {e}");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Sidecar startup failed: {e}");
+                    }
+                }
+            }
+            let mut fallback = extract_graph_data_diagnosed(chunk, doc_id, base_line);
+            fallback.warnings.push(
+                "Pure MLX model not configured or failed to initialize; used local deterministic extractor."
+                    .to_string(),
+            );
+            fallback
+        }
+        ExtractorBackend::Ollama => {
+            let prompt = format!(
+                "Extract entities and relationships as JSON {{\"entities\":[{{\"name\":\"...\",\"type\":\"...\"}}],\"relationships\":[{{\"source\":\"...\",\"target\":\"...\",\"type\":\"...\"}}]}} from:\n{}",
+                chunk
+            );
+            let body = serde_json::json!({
+                "model": config.model,
+                "prompt": prompt,
+                "stream": false,
+                "format": "json"
+            });
+
+            let output = Command::new("curl")
+                .args(["-s", "-m", "15", "-X", "POST", &config.endpoint, "-d", &body.to_string()])
+                .output();
+
+            if let Ok(out) = output {
+                if out.status.success() {
+                    if let Ok(resp) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                        if let Some(raw_json) = resp.get("response").and_then(|v| v.as_str()) {
+                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_json) {
+                                if let Some(report) = parse_structured_json_to_report(parsed, chunk, doc_id, base_line) {
+                                    return report;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut fallback = extract_graph_data_diagnosed(chunk, doc_id, base_line);
+            fallback
+                .warnings
+                .push("Ollama unavailable; used local deterministic extractor.".to_string());
+            fallback
+        }
+        ExtractorBackend::Deterministic => extract_graph_data_diagnosed(chunk, doc_id, base_line),
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Persistent MLX Sidecar — keeps the model hot in Unified Memory
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// State tracked for the persistent Python sidecar process.
+struct SidecarProcess {
+    child: std::process::Child,
+    socket_path: String,
+    model_path: String,
+}
+
+impl Drop for SidecarProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+/// Global sidecar handle — initialised lazily on first ingest, lives until app exits.
+static SIDECAR: std::sync::OnceLock<Mutex<Option<SidecarProcess>>> = std::sync::OnceLock::new();
+
+fn sidecar_mutex() -> &'static Mutex<Option<SidecarProcess>> {
+    SIDECAR.get_or_init(|| Mutex::new(None))
+}
+
+/// Returns a unique socket path for this process.
+fn sidecar_socket_path() -> String {
+    format!("/tmp/cognitive_mediator_mlx_{}.sock", std::process::id())
+}
+
+/// Returns the absolute path to `scripts/mlx_sidecar.py`.
+fn find_sidecar_script() -> Option<String> {
+    let candidates: Vec<std::path::PathBuf> = {
+        let mut v = vec![
+            std::path::PathBuf::from("scripts/mlx_sidecar.py"),
+        ];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+                v.push(contents.join("Resources/scripts/mlx_sidecar.py"));
+            }
+        }
+        v.push(std::path::PathBuf::from("/Users/admin/knowledge-mapper/scripts/mlx_sidecar.py"));
+        v
+    };
+    candidates.into_iter().find(|p| p.exists())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+/// Ensures the sidecar is running for `model_path`. Spawns it if needed.
+/// Returns `Ok(socket_path)` when the sidecar is ready, `Err(msg)` on failure.
+fn ensure_sidecar(model_path: &str) -> Result<String, String> {
+    let mut guard = sidecar_mutex().lock().map_err(|e| format!("Sidecar lock poisoned: {e}"))?;
+
+    // If we already have a live sidecar for the same model, return immediately
+    if let Some(ref mut proc) = *guard {
+        if proc.model_path == model_path {
+            // Quick health check: can we connect?
+            if UnixStream::connect(&proc.socket_path).is_ok() {
+                return Ok(proc.socket_path.clone());
+            }
+        }
+        // Model changed or sidecar died — kill old one
+        let _ = proc.child.kill();
+        *guard = None;
+    }
+
+    // Locate scripts
+    let sidecar_script = find_sidecar_script()
+        .ok_or_else(|| "Could not locate scripts/mlx_sidecar.py".to_string())?;
+
+    let socket_path = sidecar_socket_path();
+
+    // Build command
+    let uv_bin = std::env::var("HOME")
+        .map(|h| format!("{}/Library/Python/3.9/bin/uv", h))
+        .unwrap_or_else(|_| "uv".to_string());
+
+    let mut cmd = if std::path::Path::new(&uv_bin).exists() {
+        let mut c = std::process::Command::new(&uv_bin);
+        c.args(["run", "--with", "mlx-lm", "python", &sidecar_script,
+                "--model", model_path, "--socket", &socket_path]);
+        c
+    } else {
+        let mut c = std::process::Command::new("python3");
+        c.args([&sidecar_script, "--model", model_path, "--socket", &socket_path]);
+        c
+    };
+
+    cmd.stdout(std::process::Stdio::piped())
+       .stderr(std::process::Stdio::null());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn MLX sidecar: {e}"))?;
+
+    // Read stdout until we see SIDECAR_READY or SIDECAR_ERROR
+    let stdout = child.stdout.take()
+        .ok_or_else(|| "No stdout from sidecar".to_string())?;
+    let mut reader = BufReader::new(stdout);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            return Err("Sidecar startup timed out after 90 s. Is the model path correct?".to_string());
+        }
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                return Err("Sidecar exited before signalling ready".to_string());
+            }
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed == "SIDECAR_READY" {
+                    break;
+                } else if let Some(err) = trimmed.strip_prefix("SIDECAR_ERROR:") {
+                    let _ = child.kill();
+                    return Err(format!("Sidecar startup error: {err}"));
+                }
+                // SIDECAR_LOADING or other messages — keep waiting
+            }
+            Err(e) => {
+                return Err(format!("Error reading sidecar stdout: {e}"));
+            }
+        }
+    }
+
+    // Verify socket is accepting connections
+    let mut connected = false;
+    for _ in 0..20 {
+        if UnixStream::connect(&socket_path).is_ok() {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !connected {
+        let _ = child.kill();
+        return Err("Sidecar started but socket not accepting connections".to_string());
+    }
+
+    *guard = Some(SidecarProcess {
+        child,
+        socket_path: socket_path.clone(),
+        model_path: model_path.to_string(),
+    });
+
+    Ok(socket_path)
+}
+
+/// Sends one extraction request to the running sidecar and returns parsed JSON.
+fn call_sidecar(socket_path: &str, text: &str) -> Result<serde_json::Value, String> {
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|e| format!("Could not connect to sidecar socket: {e}"))?;
+
+    stream.set_read_timeout(Some(Duration::from_secs(120))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
+
+    let request = serde_json::json!({ "text": text });
+    let mut payload = serde_json::to_string(&request)
+        .map_err(|e| format!("Serialization error: {e}"))?;
+    payload.push('\n');
+
+    stream.write_all(payload.as_bytes())
+        .map_err(|e| format!("Write to sidecar failed: {e}"))?;
+
+    let reader = BufReader::new(stream);
+    let line = reader.lines().next()
+        .ok_or_else(|| "Sidecar returned no response".to_string())?
+        .map_err(|e| format!("Read from sidecar failed: {e}"))?;
+
+    serde_json::from_str(&line).map_err(|e| format!("Invalid JSON from sidecar: {e} — raw: {line}"))
+}
+
+/// Kills the sidecar if running. Called when model path changes or app exits.
+pub fn shutdown_sidecar() {
+    if let Ok(mut guard) = sidecar_mutex().lock() {
+        *guard = None; // Drop triggers child.kill()
+    }
+}
+
+
+/// Invokes the native Apple Silicon MLX runner script via uv or python (fallback, test-only).
+#[allow(dead_code)]
+fn extract_with_mlx_runner(
+    chunk: &str,
+    doc_id: &str,
+    base_line: usize,
+    model_path: &str,
+) -> Option<ExtractionReport> {
+    let script_path = find_mlx_runner_script()?;
+
+    // Try `uv run python scripts/mlx_runner.py` first, then direct python
+    let uv_bin = std::env::var("HOME")
+        .map(|h| format!("{}/Library/Python/3.9/bin/uv", h))
+        .unwrap_or_else(|_| "uv".to_string());
+
+    let mut cmd = if std::path::Path::new(&uv_bin).exists() {
+        let mut c = Command::new(&uv_bin);
+        c.args(["run", "--with", "mlx-lm", "python", &script_path, "--model", model_path]);
+        c
+    } else {
+        let mut c = Command::new("python3");
+        c.args([&script_path, "--model", model_path]);
+        c
+    };
+
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(chunk.as_bytes());
+    }
+
+    let output = child.wait_with_output().ok()?;
+    if output.status.success() {
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+            return parse_structured_json_to_report(parsed, chunk, doc_id, base_line);
+        }
+    }
+    None
+}
+
+/// Helper to parse standard structured JSON entity/relationship output into an [`ExtractionReport`].
+fn parse_structured_json_to_report(
+    parsed: serde_json::Value,
+    chunk: &str,
+    doc_id: &str,
+    base_line: usize,
+) -> Option<ExtractionReport> {
+    let mut entities = Vec::new();
+    let mut relationships = Vec::new();
+
+    if let Some(arr) = parsed.get("entities").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                if is_invalid_entity_fragment(name) {
+                    continue;
+                }
+                let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("Entity");
+                entities.push(Entity {
+                    name: name.to_string(),
+                    entity_type: kind.to_string(),
+                    attribution: resolve_span_in_range(chunk, 0..chunk.len(), name, doc_id, base_line),
+                });
+            }
+        }
+    }
+
+    if let Some(arr) = parsed.get("relationships").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let (Some(s), Some(t), Some(r)) = (
+                item.get("source").and_then(|v| v.as_str()),
+                item.get("target").and_then(|v| v.as_str()),
+                item.get("type").and_then(|v| v.as_str()),
+            ) {
+                if is_invalid_entity_fragment(s) || is_invalid_entity_fragment(t) {
+                    continue;
+                }
+                relationships.push(Relationship {
+                    source: s.to_string(),
+                    target: t.to_string(),
+                    rel_type: r.to_ascii_uppercase().replace(' ', "_"),
+                    attribution: resolve_span_in_range(chunk, 0..chunk.len(), s, doc_id, base_line),
+                });
+            }
+        }
+    }
+
+    if !entities.is_empty() {
+        Some(ExtractionReport {
+            graph_data: GraphData { entities, relationships },
+            warnings: Vec::new(),
+            sentence_count: split_sentences(chunk).len(),
+            clause_count: 1,
+        })
+    } else {
+        None
+    }
+}
+
+/// Resolves the absolute path to `scripts/mlx_runner.py` from app bundle or local directory.
+pub fn find_mlx_runner_script() -> Option<String> {
+    // 1. Current working directory / relative
+    let candidate = std::path::Path::new("scripts/mlx_runner.py");
+    if candidate.exists() {
+        return candidate.canonicalize().ok().map(|p| p.to_string_lossy().to_string());
+    }
+
+    // 2. Relative to current executable (inside .app/Contents/MacOS/ -> ../Resources/)
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(app_contents) = exe_path.parent().and_then(|p| p.parent()) {
+            let res_script = app_contents.join("Resources/scripts/mlx_runner.py");
+            if res_script.exists() {
+                return Some(res_script.to_string_lossy().to_string());
+            }
+            let direct_script = app_contents.join("Resources/mlx_runner.py");
+            if direct_script.exists() {
+                return Some(direct_script.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    // 3. Fallback absolute project path
+    let project_fallback = std::path::Path::new("/Users/admin/knowledge-mapper/scripts/mlx_runner.py");
+    if project_fallback.exists() {
+        return Some(project_fallback.to_string_lossy().to_string());
+    }
+
+    None
+}
+
+/// Tests whether an Apple Silicon MLX model can be loaded by `scripts/mlx_runner.py`.
+pub fn test_mlx_model(model_path: &str) -> Result<String, String> {
+    let script_path = find_mlx_runner_script()
+        .ok_or_else(|| "Could not locate scripts/mlx_runner.py".to_string())?;
+
+    let uv_bin = std::env::var("HOME")
+        .map(|h| format!("{}/Library/Python/3.9/bin/uv", h))
+        .unwrap_or_else(|_| "uv".to_string());
+
+    let mut cmd = if std::path::Path::new(&uv_bin).exists() {
+        let mut c = Command::new(&uv_bin);
+        c.args(["run", "--with", "mlx-lm", "python", &script_path, "--model", model_path, "--test"]);
+        c
+    } else {
+        let mut c = Command::new("python3");
+        c.args([&script_path, "--model", model_path, "--test"]);
+        c
+    };
+
+    let output = cmd.output().map_err(|e| format!("Failed to spawn MLX test runner: {}", e))?;
+    if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok(if stdout.is_empty() {
+            "MLX model loaded successfully onto Apple Silicon Metal GPU.".to_string()
+        } else {
+            stdout
+        })
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "Failed to load MLX model.".to_string()
+        } else {
+            stderr
+        })
+    }
+}
+
+/// Detailed extraction result including stage diagnostics for the Cognitive Mediator loop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtractionReport {
+    pub graph_data: GraphData,
+    pub warnings: Vec<String>,
+    pub sentence_count: usize,
+    pub clause_count: usize,
+}
+
+/// Tests whether an Ollama endpoint is reachable and returns available model tags if any.
+pub fn test_ollama_endpoint(endpoint: &str) -> Result<Vec<String>, String> {
+    let base_url = if let Some(stripped) = endpoint.strip_suffix("/api/generate") {
+        stripped
+    } else {
+        endpoint.trim_end_matches('/')
+    };
+    let tags_url = format!("{}/api/tags", base_url);
+
+    let output = std::process::Command::new("curl")
+        .args(["-s", "-m", "3", &tags_url])
+        .output()
+        .map_err(|e| format!("Failed to run curl: {}", e))?;
+
+    if !output.status.success() {
+        return Err("Ollama connection failed (non-zero exit). Is Ollama running?".to_string());
+    }
+
+    let resp = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|_| "Ollama responded with invalid JSON".to_string())?;
+
+    let mut models = Vec::new();
+    if let Some(arr) = resp.get("models").and_then(|v| v.as_array()) {
+        for m in arr {
+            if let Some(name) = m.get("name").and_then(|v| v.as_str()) {
+                models.push(name.to_string());
+            }
+        }
+    }
+    Ok(models)
+}
+
+/// Extracts structured [`GraphData`] from a raw text chunk with exact source attribution spans.
+pub fn extract_graph_data(chunk: &str, base_line: usize) -> GraphData {
+    extract_graph_data_with_doc(chunk, "", base_line)
+}
+
+/// Extracts structured [`GraphData`] from `chunk`, tagging every [`SourceSpan`] with `doc_id`.
+pub fn extract_graph_data_with_doc(chunk: &str, doc_id: &str, base_line: usize) -> GraphData {
+    extract_graph_data_diagnosed(chunk, doc_id, base_line).graph_data
+}
+
+/// Extracts [`GraphData`] along with sentence/clause counts and ingestion warnings.
+
+/// Splits a large document into coherent chunks (approx 2,000 to 3,500 characters each)
+/// along paragraph boundaries (\n\n) or sentence boundaries, so each chunk fits comfortably
+/// within local LLM context limits and can be extracted incrementally.
+pub fn chunk_text_for_ingestion(text: &str, target_chars: usize) -> Vec<(String, usize)> {
+    let target = if target_chars == 0 { 3000 } else { target_chars };
+    let mut chunks = Vec::new();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return chunks;
+    }
+
+    if trimmed.len() <= target {
+        return vec![(trimmed.to_string(), 1)];
+    }
+
+    // Split primarily by double newline (paragraphs)
+    let paragraphs: Vec<&str> = text.split("\n\n").collect();
+    let mut current_chunk = String::new();
+    let mut current_base_line = 1usize;
+    let mut current_line_tracker = 1usize;
+
+    for para in paragraphs {
+        let p_trimmed = para.trim();
+        if p_trimmed.is_empty() {
+            current_line_tracker += 2;
+            continue;
+        }
+
+        let para_lines = para.lines().count();
+
+        // If a single paragraph is longer than 1.5 * target, split it by sentences
+        if p_trimmed.len() > target * 3 / 2 {
+            if !current_chunk.is_empty() {
+                chunks.push((current_chunk.trim().to_string(), current_base_line));
+                current_chunk.clear();
+            }
+            let sents = split_sentences(para);
+            let mut sub_chunk = String::new();
+            let mut sub_base_line = current_line_tracker;
+            for s_range in sents {
+                let sent = &para[s_range];
+                if sub_chunk.len() + sent.len() > target && !sub_chunk.is_empty() {
+                    chunks.push((sub_chunk.trim().to_string(), sub_base_line));
+                    sub_chunk.clear();
+                    sub_base_line = current_line_tracker;
+                }
+                sub_chunk.push_str(sent);
+                sub_chunk.push_str(" ");
+            }
+            if !sub_chunk.trim().is_empty() {
+                chunks.push((sub_chunk.trim().to_string(), sub_base_line));
+            }
+            current_line_tracker += para_lines.max(1) + 1;
+            current_base_line = current_line_tracker;
+            continue;
+        }
+
+        if current_chunk.is_empty() {
+            current_base_line = current_line_tracker;
+        }
+
+        if current_chunk.len() + p_trimmed.len() + 2 > target && !current_chunk.is_empty() {
+            chunks.push((current_chunk.trim().to_string(), current_base_line));
+            current_chunk.clear();
+            current_base_line = current_line_tracker;
+        }
+
+        if !current_chunk.is_empty() {
+            current_chunk.push_str("\n\n");
+        }
+        current_chunk.push_str(p_trimmed);
+        current_line_tracker += para_lines.max(1) + 1;
+    }
+
+    if !current_chunk.trim().is_empty() {
+        chunks.push((current_chunk.trim().to_string(), current_base_line));
+    }
+
+    if chunks.is_empty() {
+        vec![(trimmed.to_string(), 1)]
+    } else {
+        chunks
+    }
+}
+
+pub fn extract_graph_data_diagnosed(
+    chunk: &str,
+    doc_id: &str,
+    base_line: usize,
+) -> ExtractionReport {
+    let mut entities: Vec<Entity> = Vec::new();
+    let mut relationships: Vec<Relationship> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    if chunk.trim().is_empty() {
+        warnings.push("Ingestion received empty source text.".to_string());
+        return ExtractionReport {
+            graph_data: GraphData::default(),
+            warnings,
+            sentence_count: 0,
+            clause_count: 0,
+        };
+    }
+
+    let sentences = split_sentences(chunk);
+    let sentence_count = sentences.len();
+    let mut clause_count = 0usize;
+    let mut last_subject: Option<String> = None;
+    let mut last_person: Option<String> = None;
+
+    for sent_range in sentences {
+        let sent_text = chunk[sent_range.clone()].trim();
+        if sent_text.is_empty() {
+            continue;
+        }
+        // Reset antecedents across paragraph breaks (blank line before sentence).
+        if sent_range.start > 1 && chunk[..sent_range.start].ends_with("\n\n") {
+            last_subject = None;
+            last_person = None;
+        }
+
+        // Extract implied relationships (parentheticals, appositives, possessives) at sentence level.
+        let implied = extract_implied_relations(chunk, sent_range.clone(), doc_id, base_line);
+        for ent in implied.entities {
+            if ent.entity_type == "Person" {
+                last_person = Some(ent.name.clone());
+            }
+            push_entity_unique(&mut entities, ent);
+        }
+        for rel in implied.relationships {
+            push_relationship_unique(&mut relationships, rel);
+        }
+
+        let clauses = split_clauses(chunk, sent_range.clone());
+        clause_count += clauses.len();
+        for clause_range in clauses {
+            let clause_raw = chunk[clause_range.clone()].trim();
+            if clause_raw.is_empty() {
+                continue;
+            }
+
+            let antecedent = select_antecedent(
+                clause_raw,
+                last_person.as_deref(),
+                last_subject.as_deref(),
+            );
+            let extracted = extract_clause_relations(
+                chunk,
+                clause_range.clone(),
+                doc_id,
+                base_line,
+                antecedent,
+            );
+
+            if let Some(subj) = extracted.primary_subject {
+                if infer_entity_type(&subj, None) == "Person" {
+                    last_person = Some(subj.clone());
+                }
+                last_subject = Some(subj);
+            }
+
+            for ent in extracted.entities {
+                if ent.entity_type == "Person" {
+                    last_person = Some(ent.name.clone());
+                }
+                push_entity_unique(&mut entities, ent);
+            }
+            for rel in extracted.relationships {
+                push_relationship_unique(&mut relationships, rel);
+            }
+        }
+
+        // Also capture any salient proper-noun phrases or technical acronyms in the sentence
+        // that weren't already emitted by relation patterns.
+        for (phrase, kind) in extract_salient_entities(sent_text) {
+            if kind == "Person" && last_person.is_none() {
+                last_person = Some(phrase.clone());
+            }
+            if !entities_contains(&entities, &phrase) {
+                entities.push(Entity {
+                    name: phrase.clone(),
+                    entity_type: kind.to_string(),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        sent_range.clone(),
+                        &phrase,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+            }
+        }
+    }
+
+    // Fallback for short fragments with no extracted relations or proper nouns.
+    if entities.is_empty() && !chunk.trim().is_empty() {
+        let name = chunk
+            .trim()
+            .split_whitespace()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ");
+        warnings.push(format!(
+            "No explicit entities or relations matched; fell back to concept '{}'.",
+            name
+        ));
+        entities.push(Entity {
+            name: name.clone(),
+            entity_type: infer_entity_type(&name, None).to_string(),
+            attribution: resolve_span_in_range(chunk, 0..chunk.len(), &name, doc_id, base_line),
+        });
+    } else if relationships.is_empty() {
+        warnings.push("Extracted entities, but no explicit or implied relationships were found.".to_string());
+    }
+
+    ExtractionReport {
+        graph_data: GraphData {
+            entities,
+            relationships,
+        },
+        warnings,
+        sentence_count,
+        clause_count,
+    }
+}
+
+struct ClauseExtraction {
+    primary_subject: Option<String>,
+    entities: Vec<Entity>,
+    relationships: Vec<Relationship>,
+}
+
+#[derive(Clone, Copy)]
+enum PatternDirection {
+    /// Left phrase is source, right phrase is target.
+    Active,
+    /// Left phrase is target, right phrase is source (e.g., "X was conceived by Y" -> Y CONCEIVED X).
+    PassiveAgentAsSource,
+}
+
+struct RelationPattern {
+    phrase: &'static str,
+    rel_type: &'static str,
+    direction: PatternDirection,
+    source_hint: Option<&'static str>,
+    target_hint: Option<&'static str>,
+}
+
+const RELATION_PATTERNS: &[RelationPattern] = &[
+    // Passive patterns (longest first)
+    RelationPattern {
+        phrase: "was conceived by",
+        rel_type: "CONCEIVED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "were conceived by",
+        rel_type: "CONCEIVED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "conceived by",
+        rel_type: "CONCEIVED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "was created by",
+        rel_type: "CREATED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "were created by",
+        rel_type: "CREATED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "created by",
+        rel_type: "CREATED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "was developed by",
+        rel_type: "DEVELOPED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: None,
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "developed by",
+        rel_type: "DEVELOPED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: None,
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "was built by",
+        rel_type: "BUILT",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: None,
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "built by",
+        rel_type: "BUILT",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: None,
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "was designed by",
+        rel_type: "DESIGNED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "designed by",
+        rel_type: "DESIGNED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "was founded by",
+        rel_type: "FOUNDED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Organization"),
+    },
+    RelationPattern {
+        phrase: "founded by",
+        rel_type: "FOUNDED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Organization"),
+    },
+    RelationPattern {
+        phrase: "was authored by",
+        rel_type: "AUTHORED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "authored by",
+        rel_type: "AUTHORED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "was written by",
+        rel_type: "WROTE",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "written by",
+        rel_type: "WROTE",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "was invented by",
+        rel_type: "INVENTED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "is maintained by",
+        rel_type: "MAINTAINS",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "is powered by",
+        rel_type: "POWERS",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Technology"),
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "is used by",
+        rel_type: "USES",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: None,
+        target_hint: None,
+    },
+    // Multi-word active / prepositional patterns
+    RelationPattern {
+        phrase: "is located in",
+        rel_type: "LOCATED_IN",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Location"),
+    },
+    RelationPattern {
+        phrase: "located in",
+        rel_type: "LOCATED_IN",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Location"),
+    },
+    RelationPattern {
+        phrase: "is based in",
+        rel_type: "BASED_IN",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Location"),
+    },
+    RelationPattern {
+        phrase: "based in",
+        rel_type: "BASED_IN",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Location"),
+    },
+    RelationPattern {
+        phrase: "is part of",
+        rel_type: "PART_OF",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "belongs to",
+        rel_type: "BELONGS_TO",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "integrates with",
+        rel_type: "INTEGRATES_WITH",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "communicates with",
+        rel_type: "COMMUNICATES_WITH",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "connects to",
+        rel_type: "CONNECTS_TO",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "depends on",
+        rel_type: "DEPENDS_ON",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "relies on",
+        rel_type: "RELIES_ON",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "works for",
+        rel_type: "WORKS_FOR",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: Some("Organization"),
+    },
+    RelationPattern {
+        phrase: "works at",
+        rel_type: "WORKS_AT",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: Some("Organization"),
+    },
+    RelationPattern {
+        phrase: "works on",
+        rel_type: "WORKS_ON",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "is an",
+        rel_type: "IS_A",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Concept"),
+    },
+    RelationPattern {
+        phrase: "is a",
+        rel_type: "IS_A",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Concept"),
+    },
+    // Single-verb active patterns
+    RelationPattern {
+        phrase: "conceived",
+        rel_type: "CONCEIVED",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "created",
+        rel_type: "CREATED",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "developed",
+        rel_type: "DEVELOPED",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "develops",
+        rel_type: "DEVELOPS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "founded",
+        rel_type: "FOUNDED",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: Some("Organization"),
+    },
+    RelationPattern {
+        phrase: "built",
+        rel_type: "BUILT",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "builds",
+        rel_type: "BUILDS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "designed",
+        rel_type: "DESIGNED",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "authored",
+        rel_type: "AUTHORED",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "wrote",
+        rel_type: "WROTE",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "invented",
+        rel_type: "INVENTED",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "addresses",
+        rel_type: "ADDRESSES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Concept"),
+    },
+    RelationPattern {
+        phrase: "solves",
+        rel_type: "SOLVES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Concept"),
+    },
+    RelationPattern {
+        phrase: "mitigates",
+        rel_type: "MITIGATES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Concept"),
+    },
+    RelationPattern {
+        phrase: "prevents",
+        rel_type: "PREVENTS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Concept"),
+    },
+    RelationPattern {
+        phrase: "supports",
+        rel_type: "SUPPORTS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "enables",
+        rel_type: "ENABLES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "powers",
+        rel_type: "POWERS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "uses",
+        rel_type: "USES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "utilizes",
+        rel_type: "UTILIZES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "connects",
+        rel_type: "CONNECTS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "generates",
+        rel_type: "GENERATES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "produces",
+        rel_type: "PRODUCES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "transforms",
+        rel_type: "TRANSFORMS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "extracts",
+        rel_type: "EXTRACTS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "stores",
+        rel_type: "STORES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "indexes",
+        rel_type: "INDEXES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "queries",
+        rel_type: "QUERIES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "maintains",
+        rel_type: "MAINTAINS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "manages",
+        rel_type: "MANAGES",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "leads",
+        rel_type: "LEADS",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "owns",
+        rel_type: "OWNS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "contains",
+        rel_type: "CONTAINS",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "includes",
+        rel_type: "INCLUDES",
+        direction: PatternDirection::Active,
+        source_hint: None,
+        target_hint: None,
+    },
+    RelationPattern {
+        phrase: "lives in",
+        rel_type: "LIVES_IN",
+        direction: PatternDirection::Active,
+        source_hint: Some("Person"),
+        target_hint: Some("Location"),
+    },
+];
+
+fn extract_clause_relations(
+    chunk: &str,
+    clause_range: Range<usize>,
+    doc_id: &str,
+    base_line: usize,
+    antecedent: Option<&str>,
+) -> ClauseExtraction {
+    let mut out = ClauseExtraction {
+        primary_subject: None,
+        entities: Vec::new(),
+        relationships: Vec::new(),
+    };
+
+    let clause_raw = chunk[clause_range.clone()].trim();
+    let clause = strip_leading_connectors(clause_raw);
+    if clause.is_empty() {
+        return out;
+    }
+
+    // 1. Try known relation patterns on word boundaries.
+    for pat in RELATION_PATTERNS {
+        if let Some((left_raw, match_start, match_end, right_raw)) =
+            find_phrase_boundary(clause, pat.phrase)
+        {
+            let mut left_clean = clean_noun_phrase(left_raw);
+            let mut used_pronoun = false;
+            if is_pronoun(&left_clean) {
+                if let Some(ant) = antecedent {
+                    left_clean = ant.to_string();
+                    used_pronoun = true;
+                } else {
+                    continue;
+                }
+            }
+
+            let (right_core, modifiers) = split_trailing_modifiers(right_raw);
+            let right_clean = clean_noun_phrase(right_core);
+            if left_clean.is_empty() || right_clean.is_empty() {
+                continue;
+            }
+
+            let (src_name, tgt_name, src_hint, tgt_hint) = match pat.direction {
+                PatternDirection::Active => {
+                    (left_clean.clone(), right_clean.clone(), pat.source_hint, pat.target_hint)
+                }
+                PatternDirection::PassiveAgentAsSource => {
+                    (right_clean.clone(), left_clean.clone(), pat.source_hint, pat.target_hint)
+                }
+            };
+
+            if is_invalid_entity_fragment(&src_name) || is_invalid_entity_fragment(&tgt_name) {
+                continue;
+            }
+
+            let src_type = infer_entity_type(&src_name, src_hint);
+            let tgt_type = infer_entity_type(&tgt_name, tgt_hint);
+
+            if !used_pronoun || matches!(pat.direction, PatternDirection::PassiveAgentAsSource) {
+                let src_needle = match pat.direction {
+                    PatternDirection::Active => left_clean.as_str(),
+                    PatternDirection::PassiveAgentAsSource => right_clean.as_str(),
+                };
+                out.entities.push(Entity {
+                    name: src_name.clone(),
+                    entity_type: src_type.to_string(),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        src_needle,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+            }
+
+            if !used_pronoun || matches!(pat.direction, PatternDirection::Active) {
+                let tgt_needle = match pat.direction {
+                    PatternDirection::Active => right_clean.as_str(),
+                    PatternDirection::PassiveAgentAsSource => left_clean.as_str(),
+                };
+                out.entities.push(Entity {
+                    name: tgt_name.clone(),
+                    entity_type: tgt_type.to_string(),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        tgt_needle,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+            }
+
+            let rel_snippet = build_relation_snippet(clause, match_start, match_end, right_core);
+            out.relationships.push(Relationship {
+                source: src_name.clone(),
+                target: tgt_name.clone(),
+                rel_type: pat.rel_type.to_string(),
+                attribution: resolve_span_in_range(
+                    chunk,
+                    clause_range.clone(),
+                    rel_snippet,
+                    doc_id,
+                    base_line,
+                ),
+            });
+
+            // Subject for downstream pronoun coreference is the grammatical subject (left_clean).
+            out.primary_subject = Some(left_clean.clone());
+
+            // Attach temporal/spatial trailing modifiers (e.g. "on Nov 1st", "in Zurich").
+            for (prep, mod_val, mod_raw) in modifiers {
+                let mod_clean = clean_noun_phrase(&mod_val);
+                if mod_clean.is_empty() {
+                    continue;
+                }
+                let mod_kind = infer_entity_type(
+                    &mod_clean,
+                    if prep == "in" && !looks_like_date(&mod_clean) {
+                        Some("Location")
+                    } else if prep == "on" || prep == "since" {
+                        Some("Date")
+                    } else {
+                        None
+                    },
+                );
+                out.entities.push(Entity {
+                    name: mod_clean.clone(),
+                    entity_type: mod_kind.to_string(),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        &mod_clean,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+
+                let mod_rel = match prep {
+                    "on" => format!("{}_ON", pat.rel_type),
+                    "since" => format!("{}_SINCE", pat.rel_type),
+                    "in" if mod_kind == "Date" => format!("{}_IN", pat.rel_type),
+                    "in" => "LOCATED_IN".to_string(),
+                    "at" => "AT".to_string(),
+                    _ => "ASSOCIATED_WITH".to_string(),
+                };
+                let mod_subject = if mod_rel == "LOCATED_IN"
+                    && matches!(
+                        pat.rel_type,
+                        "FOUNDED" | "CREATED" | "BUILT" | "DEVELOPED" | "DESIGNED"
+                    ) {
+                    tgt_name.clone()
+                } else {
+                    left_clean.clone()
+                };
+                out.relationships.push(Relationship {
+                    source: mod_subject,
+                    target: mod_clean,
+                    rel_type: mod_rel,
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        &mod_raw,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+            }
+
+            // If object contains a clear embedded "of <Entity>" proper noun / tech phrase
+            // (e.g., "limitation of black-box LLMs"), also index the inner entity.
+            if let Some(inner) = extract_of_embedded_entity(&right_clean) {
+                let inner_kind = infer_entity_type(&inner, None);
+                out.entities.push(Entity {
+                    name: inner.clone(),
+                    entity_type: inner_kind.to_string(),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        &inner,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+            }
+
+            return out;
+        }
+    }
+
+    // 2. Generic SVO fallback for arbitrary English verbs (e.g., "Alice mentors Bob", "Apollo 11 launched from ...").
+    if let Some((subj_raw, verb_phrase, obj_raw)) = extract_generic_svo(clause) {
+        let mut subj = clean_noun_phrase(subj_raw);
+        let mut used_pronoun = false;
+        if is_pronoun(&subj) {
+            if let Some(ant) = antecedent {
+                subj = ant.to_string();
+                used_pronoun = true;
+            } else {
+                return out;
+            }
+        }
+        let (obj_core, modifiers) = split_trailing_modifiers(obj_raw);
+        let obj_truncated = truncate_noun_phrase(obj_core);
+        let obj = clean_noun_phrase(&obj_truncated);
+        let subj_truncated = truncate_noun_phrase(&subj);
+        let subj_final = clean_noun_phrase(&subj_truncated);
+        if !subj_final.is_empty() && !obj.is_empty() && !is_invalid_entity_fragment(&subj_final) && !is_invalid_entity_fragment(&obj) {
+            if !used_pronoun {
+                out.entities.push(Entity {
+                    name: subj_final.clone(),
+                    entity_type: infer_entity_type(&subj_final, None).to_string(),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        &subj_final,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+            }
+            out.entities.push(Entity {
+                name: obj.clone(),
+                entity_type: infer_entity_type(&obj, None).to_string(),
+                attribution: resolve_span_in_range(
+                    chunk,
+                    clause_range.clone(),
+                    &obj,
+                    doc_id,
+                    base_line,
+                ),
+            });
+            out.relationships.push(Relationship {
+                source: subj_final.clone(),
+                target: obj,
+                rel_type: verb_phrase.to_ascii_uppercase().replace(' ', "_"),
+                attribution: resolve_span_in_range(
+                    chunk,
+                    clause_range.clone(),
+                    clause,
+                    doc_id,
+                    base_line,
+                ),
+            });
+            out.primary_subject = Some(subj_final.clone());
+
+            for (prep, mod_val, mod_raw) in modifiers {
+                let mod_clean = clean_noun_phrase(&mod_val);
+                if mod_clean.is_empty() {
+                    continue;
+                }
+                let mod_kind = infer_entity_type(
+                    &mod_clean,
+                    if prep == "on" { Some("Date") } else { None },
+                );
+                out.entities.push(Entity {
+                    name: mod_clean.clone(),
+                    entity_type: mod_kind.to_string(),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        &mod_clean,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+                let mod_rel = match prep {
+                    "on" => format!("{}_ON", verb_phrase.to_ascii_uppercase().replace(' ', "_")),
+                    "in" if mod_kind == "Date" => {
+                        format!("{}_IN", verb_phrase.to_ascii_uppercase().replace(' ', "_"))
+                    }
+                    "in" => "LOCATED_IN".to_string(),
+                    _ => "ASSOCIATED_WITH".to_string(),
+                };
+                out.relationships.push(Relationship {
+                    source: subj.clone(),
+                    target: mod_clean,
+                    rel_type: mod_rel,
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        clause_range.clone(),
+                        &mod_raw,
+                        doc_id,
+                        base_line,
+                    ),
+                });
+            }
+        }
+    }
+
+    out
+}
+
+fn build_relation_snippet<'a>(
+    clause: &'a str,
+    match_start: usize,
+    match_end: usize,
+    right_core: &'a str,
+) -> &'a str {
+    let trimmed_right = right_core.trim();
+    if trimmed_right.is_empty() {
+        return clause[match_start..match_end].trim();
+    }
+    // Try returning `<verb phrase> <object>` slice directly from `clause`.
+    if let Some(rel_off) = clause[match_end..].find(trimmed_right) {
+        let end = match_end + rel_off + trimmed_right.len();
+        return clause[match_start..end].trim();
+    }
+    clause[match_start..match_end].trim()
+}
+
+fn split_sentences(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            let segment = text[start..i].trim();
+            if !segment.is_empty() {
+                ranges.push(start..i);
+            }
+            i += 1;
+            start = i;
+            continue;
+        }
+
+        if b == b'.' || b == b'!' || b == b'?' {
+            let next_is_boundary = i + 1 >= bytes.len()
+                || bytes[i + 1].is_ascii_whitespace()
+                || bytes[i + 1] == b'"'
+                || bytes[i + 1] == b')';
+
+            let is_decimal = b == b'.'
+                && i > 0
+                && i + 1 < bytes.len()
+                && bytes[i - 1].is_ascii_digit()
+                && bytes[i + 1].is_ascii_digit();
+
+            let is_abbrev = b == b'.' && ends_with_abbreviation(&text[start..=i]);
+
+            if next_is_boundary && !is_decimal && !is_abbrev {
+                let end = i + 1;
+                if !text[start..end].trim().is_empty() {
+                    ranges.push(start..end);
+                }
+                i = end;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if start < bytes.len() && !text[start..].trim().is_empty() {
+        ranges.push(start..bytes.len());
+    }
+    ranges
+}
+
+fn ends_with_abbreviation(prefix: &str) -> bool {
+    let trimmed = prefix.trim_end();
+    let lower = trimmed.to_ascii_lowercase();
+    const ABBREVS: &[&str] = &[
+        "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "inc.",
+        "ltd.", "corp.", "e.g.", "i.e.", "fig.", "no.", "vol.", "jan.", "feb.", "mar.",
+        "apr.", "aug.", "sept.", "sep.", "oct.", "nov.", "dec.",
+    ];
+    ABBREVS.iter().any(|a| lower.ends_with(a))
+}
+
+fn split_clauses(chunk: &str, sent_range: Range<usize>) -> Vec<Range<usize>> {
+    let slice = &chunk[sent_range.clone()];
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let separators = ["; ", ", and ", ", but ", ", while ", ", whereas "];
+
+    let mut pos = 0usize;
+    while pos < slice.len() {
+        if !slice.is_char_boundary(pos) {
+            pos += 1;
+            continue;
+        }
+        let rest = &slice[pos..];
+        let mut matched_sep: Option<&str> = None;
+        for sep in separators {
+            if rest.len() >= sep.len()
+                && rest.is_char_boundary(sep.len())
+                && rest[..sep.len()].eq_ignore_ascii_case(sep)
+            {
+                matched_sep = Some(sep);
+                break;
+            }
+        }
+        if let Some(sep) = matched_sep {
+            let end = pos;
+            if !slice[start..end].trim().is_empty() {
+                out.push((sent_range.start + start)..(sent_range.start + end));
+            }
+            // Keep leading word of conjunction out if `; `, otherwise skip `, ` so connector stripping handles `and`.
+            let advance = if sep == "; " { 2 } else { 2 };
+            start = pos + advance;
+            pos = start;
+        } else {
+            pos += rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        }
+    }
+
+    if start < slice.len() && !slice[start..].trim().is_empty() {
+        out.push((sent_range.start + start)..(sent_range.start + slice.len()));
+    }
+    if out.is_empty() {
+        out.push(sent_range);
+    }
+    out
+}
+
+fn strip_leading_connectors(s: &str) -> &str {
+    let mut cur = s.trim();
+    let connectors = [
+        "and ",
+        "but ",
+        "while ",
+        "whereas ",
+        "however, ",
+        "additionally, ",
+        "moreover, ",
+        "furthermore, ",
+        "also, ",
+        "then ",
+    ];
+    loop {
+        let mut stripped = false;
+        for conn in connectors {
+            if cur.len() >= conn.len()
+                && cur.is_char_boundary(conn.len())
+                && cur[..conn.len()].eq_ignore_ascii_case(conn)
+            {
+                cur = cur[conn.len()..].trim_start();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    cur
+}
+
+
+/// Cleans raw text extracted from documents or PDFs by re-joining words broken
+/// across line-wraps with hyphens (e.g., "modula- \n tion" -> "modulation").
+pub fn dehyphenate_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed_line = line.trim_end();
+        if trimmed_line.ends_with('-') && i + 1 < lines.len() {
+            let next_line = lines[i + 1].trim_start();
+            // Check if next line starts with lowercase letters (continuation of broken word)
+            if let Some(first_word) = next_line.split_whitespace().next() {
+                if first_word.chars().all(|c| c.is_ascii_alphabetic()) && first_word.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+                    out.push_str(&trimmed_line[..trimmed_line.len() - 1]);
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    // Also handle inline broken syllables like "modula- tion"
+    let mut result = String::with_capacity(out.len());
+    let tokens: Vec<&str> = out.split_whitespace().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if tok.ends_with('-') && tok.len() > 2 && i + 1 < tokens.len() {
+            let next = tokens[i + 1];
+            let clean_tok = &tok[..tok.len() - 1];
+            if clean_tok.chars().all(|c| c.is_ascii_alphabetic())
+                && next.chars().all(|c| c.is_ascii_alphabetic())
+                && next.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false)
+            {
+                result.push_str(clean_tok);
+                result.push_str(next);
+                result.push(' ');
+                i += 2;
+                continue;
+            }
+        }
+        result.push_str(tok);
+        result.push(' ');
+        i += 1;
+    }
+    result.trim_end().to_string()
+}
+
+/// Checks whether a candidate string is an invalid orphan fragment or grammatical suffix
+/// (e.g. "tion", "ing", "ment", "ed", single letters, or broken symbols).
+pub fn is_invalid_entity_fragment(name: &str) -> bool {
+    let s = name.trim().to_ascii_lowercase();
+    if s.len() < 2 {
+        return true;
+    }
+    // Discard interrogatives, prepositions, articles, pronouns, and keyboard/UI modifiers erroneously parsed as entities
+    const STOP_AND_INTERROGATIVES: &[&str] = &[
+        "what", "what's", "whats", "who", "who's", "whos", "where", "where's",
+        "when", "when's", "why", "how", "which", "whose", "whom",
+        "to", "on", "in", "at", "by", "for", "with", "from", "of", "as", "into", "onto", "upon", "about",
+        "the", "a", "an", "and", "or", "but", "nor", "so", "yet",
+        "this", "that", "these", "those", "there", "here", "its", "their", "our", "your", "my",
+        "ctrl", "alt", "cmd", "command", "shift", "opt", "option", "esc", "tab", "pc", "mac",
+        "possible", "approaches",
+    ];
+    if STOP_AND_INTERROGATIVES.contains(&s.as_str()) {
+        return true;
+    }
+    // Reject phrases starting with interrogatives or prepositions (e.g. "What's New in Live", "on choosers in their chain lists")
+    const INVALID_PREFIXES: &[&str] = &[
+        "what ", "what's ", "whats ", "who ", "where ", "when ", "why ", "how ", "which ",
+        "on ", "in ", "at ", "to ", "for ", "with ", "from ", "by ", "into ", "onto ", "about ",
+    ];
+    for prefix in INVALID_PREFIXES {
+        if s.starts_with(prefix) {
+            return true;
+        }
+    }
+
+    const SUFFIX_FRAGMENTS: &[&str] = &[
+        "tion", "tions", "sion", "sions", "ing", "ings", "ment", "ments",
+        "able", "ible", "ness", "nesses", "ity", "ities", "ive", "ives",
+        "ous", "ful", "less", "ship", "ships", "ance", "ence",
+        "ally", "ately", "edly", "ingly",
+    ];
+    if SUFFIX_FRAGMENTS.contains(&s.as_str()) {
+        return true;
+    }
+    // Reject phrases where the first word is an orphan suffix fragment (e.g. "tion approaches zero")
+    if let Some(first_word) = s.split_whitespace().next() {
+        let first_clean = first_word.trim_matches(|c: char| !c.is_alphanumeric());
+        if SUFFIX_FRAGMENTS.contains(&first_clean) {
+            return true;
+        }
+    }
+    // Discard non-alphanumeric junk
+    if !s.chars().any(|c| c.is_alphanumeric()) {
+        return true;
+    }
+    false
+}
+
+
+/// Truncates a candidate noun phrase at the boundary before auxiliary/modal verbs,
+/// prepositions, or punctuation to prevent capturing fragments like "warping engine has",
+/// "interface can be", or "Library is now".
+pub fn truncate_noun_phrase(phrase: &str) -> String {
+    const VERB_CUTOFFS: &[&str] = &[
+        "is", "are", "was", "were", "has", "have", "had", "can", "could",
+        "will", "would", "may", "might", "shall", "should", "must",
+        "does", "do", "did", "now", "also", "then", "which", "that", "where",
+        "when", "while", "as", "offers", "offer", "creates", "create", "features", "feature",
+    ];
+
+    let mut words = Vec::new();
+    for word in phrase.split_whitespace() {
+        let clean = word.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+        if VERB_CUTOFFS.contains(&clean.as_str()) {
+            break;
+        }
+        words.push(word.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.')));
+    }
+
+    // Clean up trailing prepositions or conjunctions
+    while let Some(last) = words.last() {
+        let l_clean = last.to_ascii_lowercase();
+        if matches!(l_clean.as_str(), "of" | "in" | "on" | "at" | "to" | "for" | "with" | "by" | "and" | "or" | "the" | "a" | "an" | "even") {
+            words.pop();
+        } else {
+            break;
+        }
+    }
+
+    words.join(" ")
+}
+
+fn clean_noun_phrase(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')'));
+    let articles = ["the ", "a ", "an "];
+    loop {
+        let mut changed = false;
+        for art in articles {
+            if s.len() >= art.len()
+                && s.is_char_boundary(art.len())
+                && s[..art.len()].eq_ignore_ascii_case(art)
+            {
+                s = s[art.len()..].trim_start();
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    s.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\''))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn find_phrase_boundary<'a>(
+    clause: &'a str,
+    phrase: &str,
+) -> Option<(&'a str, usize, usize, &'a str)> {
+    let lower = clause.to_ascii_lowercase();
+    let pat = phrase.to_ascii_lowercase();
+    let mut search_from = 0usize;
+
+    while let Some(rel) = lower[search_from..].find(&pat) {
+        let start = search_from + rel;
+        let end = start + pat.len();
+        let left_ok = start == 0 || !clause[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric());
+        let right_ok = end == clause.len() || !clause[end..].chars().next().is_some_and(|c| c.is_alphanumeric());
+        if left_ok && right_ok && clause.is_char_boundary(start) && clause.is_char_boundary(end) {
+            return Some((
+                clause[..start].trim(),
+                start,
+                end,
+                clause[end..].trim(),
+            ));
+        }
+        search_from = start + 1;
+        while search_from < lower.len() && !lower.is_char_boundary(search_from) {
+            search_from += 1;
+        }
+    }
+    None
+}
+
+fn split_trailing_modifiers(right: &str) -> (&str, Vec<(&'static str, String, String)>) {
+    let mut core = right.trim();
+    let mut mods = Vec::new();
+    let preps: &[&str] = &[" on ", " since ", " in ", " at "];
+
+    // Repeatedly peel trailing prepositional date/location modifiers from right to left.
+    loop {
+        let mut best: Option<(usize, &'static str)> = None;
+        let lower = core.to_ascii_lowercase();
+        for &prep in preps {
+            if let Some(idx) = lower.rfind(prep) {
+                let candidate = core[idx + prep.len()..].trim();
+                let is_valid_mod = match prep.trim() {
+                    "on" | "since" => looks_like_date(candidate),
+                    "in" => looks_like_date(candidate) || looks_like_proper_noun(candidate),
+                    "at" => looks_like_proper_noun(candidate),
+                    _ => false,
+                };
+                if is_valid_mod && idx > 0 {
+                    if best.map_or(true, |(b_idx, _)| idx > b_idx) {
+                        best = Some((idx, prep.trim()));
+                    }
+                }
+            }
+        }
+
+        if let Some((idx, prep)) = best {
+            let mod_raw = core[idx..].trim().to_string();
+            let mod_val = core[idx + prep.len() + 2..].trim().to_string();
+            mods.push((prep, mod_val, mod_raw));
+            core = core[..idx].trim();
+        } else {
+            break;
+        }
+    }
+
+    mods.reverse();
+    (core, mods)
+}
+
+fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
+    let words: Vec<(usize, usize, &str)> = word_spans(clause);
+    if words.len() < 3 {
+        return None;
+    }
+
+    const STOP_SUBJECT_VERBS: &[&str] = &[
+        "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "by", "for", "with",
+        "from", "as", "it", "this", "that", "they", "he", "she", "we", "you",
+        "who", "who's", "what", "what's", "where", "when", "why", "how", "which",
+    ];
+    const TRAILING_PREPS: &[&str] = &["from", "into", "to", "with", "for", "by", "through", "over"];
+
+    for idx in 1..words.len() - 1 {
+        let (_, _, w) = words[idx];
+        let w_lower = w.to_ascii_lowercase();
+        if STOP_SUBJECT_VERBS.contains(&w_lower.as_str()) {
+            continue;
+        }
+        // Verb heuristic: lowercase verb ending in s/ed/ing or known irregulars.
+        let starts_lower = w.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+        let looks_like_verb = starts_lower
+            && (w_lower.ends_with('s')
+                || w_lower.ends_with("ed")
+                || matches!(
+                    w_lower.as_str(),
+                    "make" | "made" | "build" | "run" | "ran" | "give" | "gave" | "take" | "took"
+                ));
+
+        if !looks_like_verb {
+            continue;
+        }
+
+        let subj_end = words[idx - 1].1;
+        let mut verb_tokens = vec![w_lower.as_str()];
+        let mut obj_word_idx = idx + 1;
+
+        if obj_word_idx + 1 < words.len() {
+            let next_lower = words[obj_word_idx].2.to_ascii_lowercase();
+            if TRAILING_PREPS.contains(&next_lower.as_str()) {
+                verb_tokens.push(words[obj_word_idx].2);
+                obj_word_idx += 1;
+            }
+        }
+
+        if obj_word_idx >= words.len() {
+            continue;
+        }
+        let obj_start = words[obj_word_idx].0;
+        let subj = clause[..subj_end].trim();
+        let obj = clause[obj_start..].trim();
+        if !subj.is_empty() && !obj.is_empty() && subj.split_whitespace().count() <= 5 {
+            return Some((subj, verb_tokens.join("_"), obj));
+        }
+    }
+    None
+}
+
+fn word_spans(s: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(st) = start.take() {
+                out.push((st, idx, &s[st..idx]));
+            }
+        } else if start.is_none() {
+            start = Some(idx);
+        }
+    }
+    if let Some(st) = start {
+        out.push((st, s.len(), &s[st..]));
+    }
+    out
+}
+
+fn extract_of_embedded_entity(phrase: &str) -> Option<String> {
+    let lower = phrase.to_ascii_lowercase();
+    let idx = lower.find(" of ")?;
+    let tail = clean_noun_phrase(&phrase[idx + 4..]);
+    if tail.is_empty() {
+        return None;
+    }
+    if looks_like_proper_noun(&tail) || tail.split_whitespace().any(looks_like_acronym) {
+        Some(tail)
+    } else {
+        None
+    }
+}
+
+fn extract_salient_entities(sentence: &str) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    let tokens: Vec<&str> = sentence.split_whitespace().collect();
+    let mut i = 0usize;
+
+    while i < tokens.len() {
+        let tok = trim_token_punct(tokens[i]);
+        if tok.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Capture consecutive capitalized words (skipping sentence-initial stopwords like "The").
+        if is_capitalized_entity_start(tok, i == 0) {
+            let mut span_words = vec![tok];
+            let mut j = i + 1;
+            while j < tokens.len() {
+                let next = trim_token_punct(tokens[j]);
+                if !next.is_empty() && is_capitalized_entity_cont(next) {
+                    span_words.push(next);
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+
+            if span_words.len() >= 2 || looks_like_acronym(span_words[0]) {
+                let phrase = span_words.join(" ");
+                let kind = infer_entity_type(&phrase, None);
+                out.push((phrase, kind));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    out
+}
+
+fn trim_token_punct(tok: &str) -> &str {
+    tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '.')
+        .trim_end_matches('.')
+}
+
+fn is_capitalized_entity_start(tok: &str, is_first_word: bool) -> bool {
+    let Some(first) = tok.chars().next() else {
+        return false;
+    };
+    if !first.is_ascii_uppercase() {
+        return false;
+    }
+    if is_first_word {
+        let lower = tok.to_ascii_lowercase();
+        !matches!(
+            lower.as_str(),
+            "the" | "a" | "an" | "it" | "this" | "that" | "these" | "those" | "he" | "she" | "they" | "we" | "in" | "on" | "at" | "when" | "while"
+        )
+    } else {
+        true
+    }
+}
+
+fn is_capitalized_entity_cont(tok: &str) -> bool {
+    let Some(first) = tok.chars().next() else {
+        return false;
+    };
+    first.is_ascii_uppercase() || tok.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_pronoun(s: &str) -> bool {
+    let first = s.split_whitespace().next().unwrap_or("");
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "it" | "they" | "he" | "she" | "this" | "that"
+    )
+}
+
+fn looks_like_acronym(word: &str) -> bool {
+    let trimmed = word.strip_suffix('s').unwrap_or(word);
+    let letters: Vec<char> = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    letters.len() >= 2 && letters.iter().all(|c| c.is_ascii_uppercase())
+}
+
+fn looks_like_proper_noun(s: &str) -> bool {
+    s.split_whitespace()
+        .next()
+        .and_then(|w| w.chars().next())
+        .is_some_and(|c| c.is_ascii_uppercase())
+}
+
+fn looks_like_date(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase();
+    const MONTHS: &[&str] = &[
+        "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun",
+        "june", "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october",
+        "nov", "november", "dec", "december",
+    ];
+    if MONTHS
+        .iter()
+        .any(|m| lower.split_whitespace().any(|w| w.trim_matches(',') == *m))
+    {
+        return true;
+    }
+    // 4-digit year or ordinal day like "1st", "2nd", "3rd", "14th" or ISO date.
+    lower.split_whitespace().any(|w| {
+        let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        (w.len() == 4 && w.chars().all(|c| c.is_ascii_digit()))
+            || w.ends_with("st") && w[..w.len() - 2].chars().all(|c| c.is_ascii_digit())
+            || w.ends_with("nd") && w[..w.len() - 2].chars().all(|c| c.is_ascii_digit())
+            || w.ends_with("rd") && w[..w.len() - 2].chars().all(|c| c.is_ascii_digit())
+            || w.ends_with("th") && w[..w.len() - 2].chars().all(|c| c.is_ascii_digit())
+            || (w.len() == 10 && w.as_bytes()[4] == b'-' && w.as_bytes()[7] == b'-')
+    })
+}
+
+/// Infers a semantic entity type from the surface phrase and an optional contextual role hint.
+pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if looks_like_date(name) {
+        return "Date";
+    }
+
+    const ORG_MARKERS: &[&str] = &[
+        "inc", "corp", "llc", "ltd", "labs", "lab", "university", "institute", "foundation",
+        "company", "group", "team", "center", "association", "org",
+    ];
+    if lower
+        .split_whitespace()
+        .any(|w| ORG_MARKERS.contains(&w.trim_matches('.')))
+    {
+        return "Organization";
+    }
+
+    const TECH_MARKERS: &[&str] = &[
+        "llm", "llms", "api", "sdk", "cli", "gui", "nlp", "rag", "sql", "json", "rust",
+        "python", "database", "engine", "system", "service", "application", "mapper",
+        "protocol", "framework", "model", "transformer", "graph", "search",
+    ];
+    if lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| TECH_MARKERS.contains(&w))
+    {
+        return "Technology";
+    }
+
+    if let Some(hint) = role_hint {
+        return match hint {
+            "Person" => "Person",
+            "Organization" => "Organization",
+            "Location" => "Location",
+            "Technology" => "Technology",
+            "Date" => "Date",
+            "Artifact" => "Artifact",
+            "Concept" => "Concept",
+            _ => "Entity",
+        };
+    }
+
+    if lower.starts_with("dr.")
+        || lower.starts_with("prof.")
+        || lower.starts_with("mr.")
+        || lower.starts_with("ms.")
+        || lower.starts_with("mrs.")
+    {
+        return "Person";
+    }
+
+    let words: Vec<&str> = name.split_whitespace().collect();
+    if (2..=3).contains(&words.len())
+        && words
+            .iter()
+            .all(|w| w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+    {
+        return "Person";
+    }
+
+    "Concept"
+}
+
+fn entities_contains(entities: &[Entity], name: &str) -> bool {
+    entities.iter().any(|e| e.name.eq_ignore_ascii_case(name))
+}
+
+fn select_antecedent<'a>(
+    clause: &str,
+    last_person: Option<&'a str>,
+    last_subject: Option<&'a str>,
+) -> Option<&'a str> {
+    let trimmed = strip_leading_connectors(clause);
+    let first_word = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(first_word.as_str(), "he" | "she" | "they") {
+        last_person.or(last_subject)
+    } else {
+        last_subject.or(last_person)
+    }
+}
+
+fn extract_implied_relations(
+    chunk: &str,
+    sent_range: Range<usize>,
+    doc_id: &str,
+    base_line: usize,
+) -> ClauseExtraction {
+    let mut out = ClauseExtraction {
+        primary_subject: None,
+        entities: Vec::new(),
+        relationships: Vec::new(),
+    };
+    let sent = &chunk[sent_range.clone()];
+
+    // 1. Parenthetical definitions: "Entity (a description)"
+    if let (Some(open), Some(close)) = (sent.find('('), sent.find(')')) {
+        if open > 0 && close > open + 2 {
+            let left = clean_noun_phrase(&sent[..open]);
+            let inner = clean_noun_phrase(&sent[open + 1..close]);
+            // Discard platform annotations like (PC), (Mac), (iOS), (Windows)
+            let is_platform_tag = matches!(inner.to_ascii_lowercase().as_str(), "pc" | "mac" | "windows" | "ios" | "linux" | "android" | "osx");
+            let subj_words: Vec<&str> = left
+                .split_whitespace()
+                .rev()
+                .take_while(|w| w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let subj = subj_words.join(" ");
+            if !is_platform_tag && !subj.is_empty() && !inner.is_empty() && looks_like_proper_noun(&subj) && !is_invalid_entity_fragment(&subj) && !is_invalid_entity_fragment(&inner) {
+                let snippet = sent[..=close].trim();
+                out.entities.push(Entity {
+                    name: subj.clone(),
+                    entity_type: infer_entity_type(&subj, None).to_string(),
+                    attribution: resolve_span_in_range(chunk, sent_range.clone(), &subj, doc_id, base_line),
+                });
+                out.entities.push(Entity {
+                    name: inner.clone(),
+                    entity_type: infer_entity_type(&inner, Some("Concept")).to_string(),
+                    attribution: resolve_span_in_range(chunk, sent_range.clone(), &inner, doc_id, base_line),
+                });
+                out.relationships.push(Relationship {
+                    source: subj,
+                    target: inner,
+                    rel_type: "IS_A".to_string(),
+                    attribution: resolve_span_in_range(chunk, sent_range.clone(), snippet, doc_id, base_line),
+                });
+            }
+        }
+    }
+
+    // 2. Appositives: "Jane Doe, the lead architect of Meridian Labs, ..."
+    if let Some(first_comma) = sent.find(", ") {
+        let head = clean_noun_phrase(&sent[..first_comma]);
+        let after = &sent[first_comma + 2..];
+        if let Some(second_comma) = after.find(", ") {
+            let appositive_raw = after[..second_comma].trim();
+            let app_lower = appositive_raw.to_ascii_lowercase();
+            let starts_with_article = app_lower.starts_with("the ")
+                || app_lower.starts_with("a ")
+                || app_lower.starts_with("an ");
+            if starts_with_article && !head.is_empty() && looks_like_proper_noun(&head) {
+                let app_clean = clean_noun_phrase(appositive_raw);
+                if !app_clean.is_empty() {
+                    let full_app = &sent[..first_comma + 2 + second_comma];
+                    out.entities.push(Entity {
+                        name: head.clone(),
+                        entity_type: infer_entity_type(&head, None).to_string(),
+                        attribution: resolve_span_in_range(chunk, sent_range.clone(), &head, doc_id, base_line),
+                    });
+
+                    // Split "lead architect of Meridian Labs" into role + org if present.
+                    if let Some(of_idx) = app_clean.to_ascii_lowercase().find(" of ") {
+                        let role = clean_noun_phrase(&app_clean[..of_idx]);
+                        let org = clean_noun_phrase(&app_clean[of_idx + 4..]);
+                        if !role.is_empty() {
+                            out.entities.push(Entity {
+                                name: role.clone(),
+                                entity_type: "Concept".to_string(),
+                                attribution: resolve_span_in_range(chunk, sent_range.clone(), &role, doc_id, base_line),
+                            });
+                            out.relationships.push(Relationship {
+                                source: head.clone(),
+                                target: role,
+                                rel_type: "IS_A".to_string(),
+                                attribution: resolve_span_in_range(chunk, sent_range.clone(), full_app, doc_id, base_line),
+                            });
+                        }
+                        if !org.is_empty() {
+                            out.entities.push(Entity {
+                                name: org.clone(),
+                                entity_type: infer_entity_type(&org, Some("Organization")).to_string(),
+                                attribution: resolve_span_in_range(chunk, sent_range.clone(), &org, doc_id, base_line),
+                            });
+                            out.relationships.push(Relationship {
+                                source: head,
+                                target: org,
+                                rel_type: "PART_OF".to_string(),
+                                attribution: resolve_span_in_range(chunk, sent_range.clone(), full_app, doc_id, base_line),
+                            });
+                        }
+                    } else {
+                        out.entities.push(Entity {
+                            name: app_clean.clone(),
+                            entity_type: "Concept".to_string(),
+                            attribution: resolve_span_in_range(chunk, sent_range.clone(), &app_clean, doc_id, base_line),
+                        });
+                        out.relationships.push(Relationship {
+                            source: head,
+                            target: app_clean,
+                            rel_type: "IS_A".to_string(),
+                            attribution: resolve_span_in_range(chunk, sent_range.clone(), full_app, doc_id, base_line),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Possessive relations: "Jane Doe's prototype" or "Meridian Labs's Knowledge Mapper"
+    if let Some(poss_idx) = sent.find("'s ") {
+        let left = clean_noun_phrase(&sent[..poss_idx]);
+        let right = clean_noun_phrase(&sent[poss_idx + 3..]);
+        let owner = left
+            .split_whitespace()
+            .rev()
+            .take_while(|w| w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let raw_owned = right
+            .split_whitespace()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let owned = truncate_noun_phrase(&raw_owned);
+        let clean_owned = clean_noun_phrase(&owned);
+        if !owner.is_empty()
+            && !clean_owned.is_empty()
+            && looks_like_proper_noun(&owner)
+            && !is_invalid_entity_fragment(&owner)
+            && !is_invalid_entity_fragment(&clean_owned)
+        {
+            let snippet = format!("{}'s {}", owner, clean_owned);
+            out.entities.push(Entity {
+                name: owner.clone(),
+                entity_type: infer_entity_type(&owner, None).to_string(),
+                attribution: resolve_span_in_range(chunk, sent_range.clone(), &owner, doc_id, base_line),
+            });
+            out.entities.push(Entity {
+                name: clean_owned.clone(),
+                entity_type: infer_entity_type(&clean_owned, None).to_string(),
+                attribution: resolve_span_in_range(chunk, sent_range.clone(), &clean_owned, doc_id, base_line),
+            });
+            out.relationships.push(Relationship {
+                source: owner,
+                target: clean_owned,
+                rel_type: "OWNS".to_string(),
+                attribution: resolve_span_in_range(chunk, sent_range.clone(), &snippet, doc_id, base_line),
+            });
+        }
+    }
+
+    out
+}
+
+fn push_entity_unique(entities: &mut Vec<Entity>, ent: Entity) {
+    if is_invalid_entity_fragment(&ent.name) {
+        return;
+    }
+    if !entities_contains(entities, &ent.name) {
+        entities.push(ent);
+    }
+}
+
+fn push_relationship_unique(relationships: &mut Vec<Relationship>, rel: Relationship) {
+    if !relationships.iter().any(|r| {
+        r.source.eq_ignore_ascii_case(&rel.source)
+            && r.target.eq_ignore_ascii_case(&rel.target)
+            && r.rel_type == rel.rel_type
+    }) {
+        relationships.push(rel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_sample_sentence_with_exact_spans() {
+        let text = "The Knowledge Mapper was conceived by Jane Doe on Nov 1st, and it addresses the limitation of black-box LLMs";
+        let data = extract_graph_data_with_doc(text, "doc-1", 1);
+
+        assert!(data.entities.iter().any(|e| e.name == "Knowledge Mapper"));
+        assert!(data.entities.iter().any(|e| e.name == "Jane Doe"));
+        assert!(data.entities.iter().any(|e| e.name == "Nov 1st" && e.entity_type == "Date"));
+        assert!(data.entities.iter().any(|e| e.name == "black-box LLMs"));
+
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Jane Doe" && r.rel_type == "CONCEIVED" && r.target == "Knowledge Mapper"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Knowledge Mapper" && r.rel_type == "CONCEIVED_ON" && r.target == "Nov 1st"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Knowledge Mapper"
+                && r.rel_type == "ADDRESSES"
+                && r.target == "limitation of black-box LLMs"
+        }));
+
+        for ent in &data.entities {
+            assert_eq!(ent.attribution.doc_id, "doc-1");
+            assert_eq!(&text[ent.attribution.start..ent.attribution.end], ent.attribution.excerpt);
+        }
+        for rel in &data.relationships {
+            assert_eq!(rel.attribution.doc_id, "doc-1");
+            assert_eq!(&text[rel.attribution.start..rel.attribution.end], rel.attribution.excerpt);
+        }
+    }
+
+    #[test]
+    fn test_extract_arbitrary_unstructured_prose() {
+        let text = "Dr. Alice Chen founded GraphCore Labs in Zurich.\nGraphCore Labs develops a Rust engine for semantic search.";
+        let data = extract_graph_data(text, 1);
+
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Dr. Alice Chen" && r.rel_type == "FOUNDED" && r.target == "GraphCore Labs"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "GraphCore Labs" && r.rel_type == "LOCATED_IN" && r.target == "Zurich"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "GraphCore Labs" && r.rel_type == "DEVELOPS"
+        }));
+
+        // Line 2 spans must report line == 2.
+        let dev_rel = data
+            .relationships
+            .iter()
+            .find(|r| r.rel_type == "DEVELOPS")
+            .expect("DEVELOPS relation extracted");
+        assert_eq!(dev_rel.attribution.line, 2);
+        assert_eq!(&text[dev_rel.attribution.start..dev_rel.attribution.end], dev_rel.attribution.excerpt);
+    }
+
+    #[test]
+    fn test_extract_implied_relations_and_coreference() {
+        let text = "Jane Doe, the lead architect of Meridian Labs, built Knowledge Mapper (a local reasoning engine). She also maintains Meridian Labs's prototype.";
+        let report = extract_graph_data_diagnosed(text, "doc-imp", 1);
+        let data = &report.graph_data;
+
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Jane Doe" && r.rel_type == "IS_A" && r.target == "lead architect"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Jane Doe" && r.rel_type == "PART_OF" && r.target == "Meridian Labs"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Knowledge Mapper" && r.rel_type == "IS_A" && r.target == "local reasoning engine"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Meridian Labs" && r.rel_type == "OWNS" && r.target == "prototype"
+        }));
+        assert!(data.relationships.iter().any(|r| {
+            r.source == "Jane Doe" && r.rel_type == "MAINTAINS"
+        }));
+    }
+
+    #[test]
+    fn test_chunk_text_for_ingestion() {
+        let short = "Hello world. This is a short text.";
+        let chunks = chunk_text_for_ingestion(short, 1000);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].0, short);
+
+        let para1 = "Section 1: Audio Routing.\n\nTracks route audio to master bus.";
+        let para2 = "Section 2: MIDI Automation.\n\nMIDI channels send CC automation to plugins.";
+        let combined = format!("{}\n\n{}", para1, para2);
+        let chunks2 = chunk_text_for_ingestion(&combined, 40);
+        assert!(chunks2.len() >= 2);
+    }
+
+
+    #[test]
+    fn test_dehyphenate_and_fragment_rejection() {
+        let text = "This track uses modula-\ntion on electric pianos. Also attenua- tion is applied.";
+        let cleaned = dehyphenate_text(text);
+        assert!(cleaned.contains("modulation"));
+        assert!(cleaned.contains("attenuation"));
+
+        assert!(is_invalid_entity_fragment("tion"));
+        assert!(is_invalid_entity_fragment("ings"));
+        assert!(!is_invalid_entity_fragment("Modulation"));
+        assert!(!is_invalid_entity_fragment("Ableton Live"));
+    }
+
+
+    #[test]
+    fn test_truncate_noun_phrase() {
+        assert_eq!(truncate_noun_phrase("warping engine has"), "warping engine");
+        assert_eq!(truncate_noun_phrase("interface can be"), "interface");
+        assert_eq!(truncate_noun_phrase("Library is now"), "Library");
+        assert_eq!(truncate_noun_phrase("arsenal of distortion"), "arsenal of distortion");
+        assert_eq!(truncate_noun_phrase("audio tracks to"), "audio tracks");
+        assert_eq!(truncate_noun_phrase("more, even the"), "more");
+    }
+
+    #[test]
+    fn test_filter_noisy_interrogatives_and_preposition_fragments() {
+        assert!(is_invalid_entity_fragment("What's New in Live"));
+        assert!(is_invalid_entity_fragment("What is going on?"));
+        assert!(is_invalid_entity_fragment("on choosers in their chain lists"));
+        assert!(is_invalid_entity_fragment("Ctrl"));
+        assert!(is_invalid_entity_fragment("Alt"));
+        assert!(is_invalid_entity_fragment("To"));
+        assert!(is_invalid_entity_fragment("To access context menu"));
+        assert!(is_invalid_entity_fragment("tion approaches zero"));
+        assert!(!is_invalid_entity_fragment("Ableton Live"));
+        assert!(!is_invalid_entity_fragment("Impulse"));
+    }
+
+}
