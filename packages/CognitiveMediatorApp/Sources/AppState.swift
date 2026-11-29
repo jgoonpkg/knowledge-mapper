@@ -58,6 +58,11 @@ public final class AppState: ObservableObject {
     public var lastScale: CGFloat = 1.0
     public var dragStartPositions: [String: CGPoint] = [:]
     public var canvasSize: CGSize = CGSize(width: 800, height: 600)
+    public var isHoveringCanvas: Bool = false
+    public var isDraggingNode: Bool = false
+    public var scrollMonitor: Any? = nil
+    public var panMonitor: Any? = nil
+    public var panDragOrigin: CGPoint? = nil
     private var ingestionTask: Task<Void, Never>? = nil
 
     private var autosaveURL: URL {

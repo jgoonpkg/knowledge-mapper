@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import CognitiveMediatorCore
 
@@ -44,6 +45,23 @@ struct GraphCanvasView: View {
 
                 // Zoomable & pannable graph layer
                 ZStack {
+                    // Subtle dot-grid background
+                    Canvas { context, size in
+                        let spacing: CGFloat = 28
+                        let cols = Int(size.width / spacing) + 40
+                        let rows = Int(size.height / spacing) + 40
+                        let startX = -spacing * 20
+                        let startY = -spacing * 20
+                        for c in 0..<cols {
+                            for r in 0..<rows {
+                                let pt = CGPoint(x: startX + CGFloat(c) * spacing, y: startY + CGFloat(r) * spacing)
+                                let rect = CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2)
+                                context.fill(Path(ellipseIn: rect), with: .color(Color.secondary.opacity(0.18)))
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false)
+
                     Canvas { context, size in
                         for edge in state.edges {
                             guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
@@ -107,6 +125,7 @@ struct GraphCanvasView: View {
                             .gesture(
                                 DragGesture()
                                     .onChanged { val in
+                                        state.isDraggingNode = true
                                         if state.dragStartPositions[node.id] == nil {
                                             state.dragStartPositions[node.id] = pos
                                         }
@@ -119,6 +138,7 @@ struct GraphCanvasView: View {
                                         }
                                     }
                                     .onEnded { _ in
+                                        state.isDraggingNode = false
                                         state.dragStartPositions.removeValue(forKey: node.id)
                                         state.autoSave()
                                     }
@@ -186,7 +206,68 @@ struct GraphCanvasView: View {
                 }
             }
             .clipped()
+            .onHover { hovering in
+                state.isHoveringCanvas = hovering
+            }
+            .onDisappear {
+                if let monitor = state.scrollMonitor {
+                    NSEvent.removeMonitor(monitor)
+                    state.scrollMonitor = nil
+                }
+                if let pan = state.panMonitor {
+                    NSEvent.removeMonitor(pan)
+                    state.panMonitor = nil
+                }
+            }
             .onAppear {
+                if state.scrollMonitor == nil {
+                    state.scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+                        guard state.isHoveringCanvas, state.selectedTab == .graph else { return event }
+                        let dy = event.scrollingDeltaY
+                        if dy != 0 {
+                            let factor = event.hasPreciseScrollingDeltas ? 0.004 : 0.04
+                            let next = max(0.3, min(3.5, state.canvasScale * (1.0 + dy * factor)))
+                            DispatchQueue.main.async {
+                                state.canvasScale = next
+                                state.lastScale = next
+                            }
+                        }
+                        return nil
+                    }
+                }
+                if state.panMonitor == nil {
+                    state.panMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { event in
+                        switch event.type {
+                        case .leftMouseDown:
+                            if state.isHoveringCanvas && state.selectedTab == .graph && event.locationInWindow.y > 80 {
+                                state.panDragOrigin = event.locationInWindow
+                                state.lastPanOffset = state.canvasOffset
+                            } else {
+                                state.panDragOrigin = nil
+                            }
+                        case .leftMouseDragged:
+                            guard let origin = state.panDragOrigin, !state.isDraggingNode else { return event }
+                            let dx = event.locationInWindow.x - origin.x
+                            let dy = event.locationInWindow.y - origin.y
+                            if abs(dx) > 3 || abs(dy) > 3 {
+                                DispatchQueue.main.async {
+                                    state.canvasOffset = CGSize(
+                                        width: state.lastPanOffset.width + dx,
+                                        height: state.lastPanOffset.height - dy
+                                    )
+                                }
+                            }
+                        case .leftMouseUp:
+                            if state.panDragOrigin != nil && !state.isDraggingNode {
+                                state.lastPanOffset = state.canvasOffset
+                            }
+                            state.panDragOrigin = nil
+                        default:
+                            break
+                        }
+                        return event
+                    }
+                }
                 arrangeNodes(in: geo.size)
             }
             .onChange(of: state.nodes.count) { _ in
@@ -201,18 +282,7 @@ struct GraphCanvasView: View {
                         state.lastScale = state.canvasScale
                     }
             )
-            .gesture(
-                DragGesture()
-                    .onChanged { val in
-                        state.canvasOffset = CGSize(
-                            width: state.lastPanOffset.width + val.translation.width,
-                            height: state.lastPanOffset.height + val.translation.height
-                        )
-                    }
-                    .onEnded { _ in
-                        state.lastPanOffset = state.canvasOffset
-                    }
-            )
+
         }
     }
 
