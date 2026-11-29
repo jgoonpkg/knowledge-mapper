@@ -11,6 +11,15 @@ public struct StoredDocument: Codable, Identifiable {
     public let content: String
 }
 
+public struct DocumentChunk: Codable, Identifiable {
+    public let id: String
+    public let docId: String
+    public let docTitle: String
+    public let page: Int?
+    public let text: String
+    public var embedding: [Float]?
+}
+
 public struct StoredPoint: Codable {
     public let x: Double
     public let y: Double
@@ -104,11 +113,17 @@ public final class AppState: ObservableObject {
     }
     public var didStartManagedServer: Bool = false
     private var ingestionTask: Task<Void, Never>? = nil
+    private var embeddingIndexTask: Task<Void, Never>? = nil
+    private var documentChunks: [DocumentChunk] = []
 
     private var autosaveURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("CognitiveMediator", isDirectory: true).appendingPathComponent("autosave.json")
+    }
+
+    private var chunksCacheURL: URL {
+        autosaveURL.deletingLastPathComponent().appendingPathComponent("chunks.json")
     }
 
     public init() {
@@ -303,58 +318,45 @@ public final class AppState: ObservableObject {
                 if accessing { url.stopAccessingSecurityScopedResource() }
             }
             do {
-                var wasTruncated = false
                 let rawText: String
+                var pageCountNote = ""
                 if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
-                    let scanLimit = min(pdf.pageCount, 120)
+                    let totalPages = pdf.pageCount
                     var pages: [String] = []
-                    for idx in 0..<scanLimit {
+                    for idx in 0..<totalPages {
                         if Task.isCancelled { return }
-                        if let rawPage = pdf.page(at: idx)?.string,
-                           let cleanPage = self.stripTOCLines(rawPage) {
-                            pages.append(cleanPage)
-                            if pages.count >= 80 {
-                                wasTruncated = pdf.pageCount > idx + 1
-                                break
+                        if idx % 100 == 0 && totalPages > 100 {
+                            await MainActor.run {
+                                self.ingestionMessage = "Reading \(url.lastPathComponent) (page \(idx + 1)/\(totalPages))..."
                             }
                         }
-                    }
-                    if pages.isEmpty {
-                        // Fallback if PDF was short/unusual
-                        let fallbackLimit = min(pdf.pageCount, 15)
-                        for idx in 0..<fallbackLimit {
-                            if let p = pdf.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
-                                pages.append(p)
+                        if let rawPage = pdf.page(at: idx)?.string {
+                            let cleanPage = self.stripTOCLines(rawPage) ?? rawPage.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !cleanPage.isEmpty {
+                                pages.append("[Page \(idx + 1)]\n\(cleanPage)")
                             }
                         }
                     }
                     rawText = pages.joined(separator: "\n\n")
+                    pageCountNote = " (\(totalPages) pages)"
                 } else {
                     rawText = try String(contentsOf: url, encoding: .utf8)
                 }
 
-                let text: String
-                if rawText.count > 200_000 {
-                    text = String(rawText.prefix(200_000))
-                    wasTruncated = true
-                } else {
-                    text = rawText
-                }
-
                 let title = url.deletingPathExtension().lastPathComponent
                 let docId = "file-\(url.lastPathComponent)"
-                var finalContent = text
-                var suffix = wasTruncated ? " (capped at 80 content pages / 200K chars)" : ""
+                var finalContent = rawText
+                var suffix = pageCountNote
 
                 if runAI && !Task.isCancelled {
                     await MainActor.run {
                         self.ingestionMessage = "Extracting entities from '\(title)' via MLX (:8080)..."
                     }
-                    let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(text.prefix(6000)))
+                    let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(rawText.prefix(6000)))
                     if Task.isCancelled { return }
                     if let extracted = extracted {
-                        finalContent = extracted + "\n\n" + text
-                        if let rate = tokPerSec { suffix = " (\(rate))" }
+                        finalContent = extracted + "\n\n" + rawText
+                        if let rate = tokPerSec { suffix += " (\(rate))" }
                     } else {
                         suffix += " (MLX offline; used standard parser)"
                     }
@@ -362,7 +364,10 @@ public final class AppState: ObservableObject {
 
                 await MainActor.run {
                     self.ingestedTitle = title
-                    self.ingestedContent = finalContent
+                    // Keep SwiftUI preview bounded so 700-page PDFs never freeze the text editor
+                    self.ingestedContent = finalContent.count > 20_000
+                        ? String(finalContent.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
+                        : finalContent
                     self.ingestText(docId: docId, title: title, content: finalContent, noteSuffix: suffix)
                 }
             } catch {
@@ -381,12 +386,15 @@ public final class AppState: ObservableObject {
         self.ingestionTask?.cancel()
         self.ingestionTask = Task.detached(priority: .userInitiated) {
             do {
+                // Keep Rust visual graph responsive on 700+ page manuals; full text is still chunked & indexed below
+                let graphContent = content.count > 150_000 ? String(content.prefix(150_000)) : content
                 let stats = try eng.ingestDocument(
                     docId: docId,
                     title: title,
-                    content: content,
+                    content: graphContent,
                     config: nil
                 )
+                let newChunks = self.buildChunks(docId: docId, docTitle: title, content: content)
                 await MainActor.run {
                     self.isIngesting = false
                     if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
@@ -394,9 +402,13 @@ public final class AppState: ObservableObject {
                     } else {
                         self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
                     }
-                    self.ingestionMessage = "Ingested '\(title)': \(stats.entityCount) entities & \(stats.relationshipCount) relationships\(noteSuffix)"
+                    self.documentChunks.removeAll { $0.docId == docId }
+                    self.documentChunks.append(contentsOf: newChunks)
+                    self.saveChunksCache()
+                    self.ingestionMessage = "Ingested '\(title)': \(stats.entityCount) entities, \(newChunks.count) chunks\(noteSuffix)"
                     self.refreshGraph()
                     self.autoSave()
+                    self.startBackgroundEmbeddingIndex()
                     if !self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         self.executeQuery()
                     }
@@ -426,8 +438,11 @@ public final class AppState: ObservableObject {
         self.selectedNode = nil
         self.latestTrace = nil
         for doc in remaining {
-            _ = try? engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.content, config: nil)
+            let graphContent = doc.content.count > 150_000 ? String(doc.content.prefix(150_000)) : doc.content
+            _ = try? engine.ingestDocument(docId: doc.id, title: doc.title, content: graphContent, config: nil)
         }
+        self.documentChunks.removeAll { $0.docId == docId }
+        self.saveChunksCache()
         self.refreshGraph()
         let validIds = Set(self.nodes.map(\.id))
         self.nodePositions = savedPositions.filter { validIds.contains($0.key) }
@@ -440,7 +455,10 @@ public final class AppState: ObservableObject {
         self.engine = KnowledgeGraphEngine()
         self.nodes = []
         self.edges = []
+        self.embeddingIndexTask?.cancel()
         self.loadedDocuments = []
+        self.documentChunks = []
+        self.saveChunksCache()
         self.nodePositions = [:]
         self.selectedNode = nil
         self.selectedEdge = nil
@@ -517,10 +535,13 @@ public final class AppState: ObservableObject {
             self.selectedNode = nil
             self.latestTrace = nil
             for doc in payload.documents {
-                _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.content, config: nil)
+                let graphContent = doc.content.count > 150_000 ? String(doc.content.prefix(150_000)) : doc.content
+                _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: graphContent, config: nil)
             }
+            self.loadOrRebuildChunksCache(for: payload.documents)
             self.nodePositions = payload.positions.mapValues { CGPoint(x: $0.x, y: $0.y) }
             self.refreshGraph()
+            self.startBackgroundEmbeddingIndex()
         } catch {
             self.ingestionMessage = "Failed to load workspace: \(error.localizedDescription)"
         }
@@ -575,11 +596,14 @@ public final class AppState: ObservableObject {
         }
 
         if useAIExtract {
-            let docs = self.loadedDocuments
+            let activeDocId = self.selectedDocId
+            let docs = activeDocId != nil ? self.loadedDocuments.filter { $0.id == activeDocId } : self.loadedDocuments
             let tCopy = triples
-            let sCopy = spans
+            let sCopy = activeDocId != nil
+                ? (self.latestTrace?.tracePath.filter { $0.docId == activeDocId }.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" } ?? [])
+                : spans
             Task.detached(priority: .userInitiated) {
-                let (ans, note) = await self.synthesizeAnswerWithLocalStack(question: q, triples: tCopy, spans: sCopy, docs: docs)
+                let (ans, note) = await self.synthesizeAnswerWithLocalStack(question: q, triples: tCopy, spans: sCopy, docs: docs, selectedDocId: activeDocId)
                 await MainActor.run {
                     self.aiSynthesizedAnswer = ans
                     self.aiAnswerNote = note
@@ -634,7 +658,165 @@ public final class AppState: ObservableObject {
         return denom > 0 ? dot / denom : -1
     }
 
-    private func topSemanticChunks(question: String, docs: [StoredDocument]) async -> [String] {
+    private func buildChunks(docId: String, docTitle: String, content: String, targetSize: Int = 1000, overlap: Int = 150) -> [DocumentChunk] {
+        let blocks = content.components(separatedBy: "\n\n")
+        var chunks: [DocumentChunk] = []
+        var buffer = ""
+        var currentPage: Int? = nil
+        var chunkIndex = 0
+
+        func flush(_ text: String) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 30 else { return }
+            chunks.append(DocumentChunk(
+                id: "\(docId)#\(chunkIndex)",
+                docId: docId,
+                docTitle: docTitle,
+                page: currentPage,
+                text: trimmed,
+                embedding: nil
+            ))
+            chunkIndex += 1
+        }
+
+        for rawBlock in blocks {
+            var block = rawBlock.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !block.isEmpty else { continue }
+
+            if block.hasPrefix("[Page "), let endBracket = block.firstIndex(of: "]") {
+                let numStr = block[block.index(block.startIndex, offsetBy: 6)..<endBracket]
+                if let p = Int(numStr) { currentPage = p }
+                block = String(block[block.index(after: endBracket)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !block.isEmpty else { continue }
+            }
+
+            if !buffer.isEmpty && (buffer.count + block.count + 2) > targetSize {
+                flush(buffer)
+                let tail = buffer.count > overlap ? String(buffer.suffix(overlap)) : buffer
+                buffer = tail + "\n\n" + block
+            } else {
+                buffer = buffer.isEmpty ? block : (buffer + "\n\n" + block)
+            }
+
+            while buffer.count > Int(Double(targetSize) * 1.4) {
+                let cut = String(buffer.prefix(targetSize))
+                flush(cut)
+                let dropCount = max(1, targetSize - overlap)
+                buffer = String(buffer.dropFirst(dropCount))
+            }
+        }
+        if !buffer.isEmpty { flush(buffer) }
+        return chunks
+    }
+
+    @MainActor
+    private func saveChunksCache() {
+        let snapshot = self.documentChunks
+        let url = self.chunksCacheURL
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    @MainActor
+    private func loadOrRebuildChunksCache(for docs: [StoredDocument]) {
+        if let data = try? Data(contentsOf: chunksCacheURL),
+           let cached = try? JSONDecoder().decode([DocumentChunk].self, from: data) {
+            let validDocIds = Set(docs.map(\.id))
+            let filtered = cached.filter { validDocIds.contains($0.docId) }
+            let cachedDocIds = Set(filtered.map(\.docId))
+            var combined = filtered
+            for doc in docs where !cachedDocIds.contains(doc.id) {
+                combined.append(contentsOf: buildChunks(docId: doc.id, docTitle: doc.title, content: doc.content))
+            }
+            self.documentChunks = combined
+            return
+        }
+        self.documentChunks = docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
+    }
+
+    private func fetchEmbeddingsBatch(texts: [String], embedURL: URL, model: String) async -> [[Float]]? {
+        guard !texts.isEmpty else { return [] }
+        let payload: [String: Any] = ["model": model, "input": texts]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            var req = URLRequest(url: embedURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = data
+            req.timeoutInterval = 30
+            if let (respData, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+               let arr = json["data"] as? [[String: Any]],
+               arr.count == texts.count {
+                let sorted = arr.sorted { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
+                let vecs = sorted.compactMap { ($0["embedding"] as? [Double])?.map(Float.init) }
+                if vecs.count == texts.count { return vecs }
+            }
+        }
+        // Fallback: single-input requests if server doesn't accept array input
+        var singleVecs: [[Float]] = []
+        for t in texts {
+            guard let v = await fetchEmbedding(text: t, embedURL: embedURL, model: model) else { return nil }
+            singleVecs.append(v.map(Float.init))
+        }
+        return singleVecs
+    }
+
+    private func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return -1 }
+        var dot: Float = 0, na: Float = 0, nb: Float = 0
+        for i in 0..<a.count {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        let denom = sqrt(Double(na)) * sqrt(Double(nb))
+        return denom > 0 ? Double(dot) / denom : -1
+    }
+
+    @MainActor
+    private func startBackgroundEmbeddingIndex() {
+        embeddingIndexTask?.cancel()
+        let pendingIndices = documentChunks.indices.filter { documentChunks[$0].embedding == nil }
+        guard !pendingIndices.isEmpty else { return }
+
+        let snapshot = documentChunks
+        let embedEndpoint = self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        embeddingIndexTask = Task.detached(priority: .utility) {
+            guard let embedModel = await self.resolveEmbeddingModel(embedEndpoint: embedEndpoint),
+                  let embedURL = URL(string: embedEndpoint) else { return }
+
+            let batchSize = 16
+            var indexedCount = 0
+            for start in stride(from: 0, to: pendingIndices.count, by: batchSize) {
+                if Task.isCancelled { return }
+                let end = min(start + batchSize, pendingIndices.count)
+                let batchIdx = Array(pendingIndices[start..<end])
+                let texts = batchIdx.map { snapshot[$0].text }
+                guard let vecs = await self.fetchEmbeddingsBatch(texts: texts, embedURL: embedURL, model: embedModel) else {
+                    return
+                }
+                await MainActor.run {
+                    for (offset, chunkIdx) in batchIdx.enumerated() where chunkIdx < self.documentChunks.count {
+                        if self.documentChunks[chunkIdx].id == snapshot[chunkIdx].id {
+                            self.documentChunks[chunkIdx].embedding = vecs[offset]
+                        }
+                    }
+                    indexedCount += batchIdx.count
+                    self.ingestionMessage = "Indexed \(indexedCount)/\(pendingIndices.count) chunks for semantic search..."
+                }
+            }
+            await MainActor.run {
+                self.saveChunksCache()
+                self.ingestionMessage = "Semantic index ready (\(self.documentChunks.count) chunks)."
+            }
+        }
+    }
+
+    private func topSemanticChunks(question: String, docs: [StoredDocument], selectedDocId: String? = nil) async -> [String] {
         let embedEndpoint = await MainActor.run { self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !docs.isEmpty,
               let embedModel = await resolveEmbeddingModel(embedEndpoint: embedEndpoint),
@@ -643,43 +825,104 @@ public final class AppState: ObservableObject {
             return []
         }
 
+        let qVecF = qVec.map(Float.init)
+        let stopWords: Set<String> = [
+            "the", "and", "for", "are", "but", "not", "you", "all", "can", "had",
+            "her", "was", "one", "our", "out", "what", "when", "where", "which",
+            "who", "why", "how", "with", "this", "that", "from", "they", "will",
+            "would", "there", "their", "have", "has", "been", "being", "each",
+            "between", "into", "about", "than", "then", "them", "these", "those",
+            "does", "did", "use", "using", "used", "best", "difference", "different"
+        ]
         let qWords = question.lowercased()
             .split { !$0.isLetter && !$0.isNumber }
             .map(String.init)
-            .filter { $0.count >= 3 }
+            .filter { $0.count >= 3 && !stopWords.contains($0) }
 
-        var candidates: [(Int, String, String)] = []
-        for doc in docs {
-            let paras = doc.content.components(separatedBy: "\n\n").filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).count > 40 }
-            for p in paras {
-                let snippet = String(p.prefix(700))
-                let lower = snippet.lowercased()
-                let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
-                candidates.append((hits, doc.title, snippet))
+        let chunksSnapshot = await MainActor.run { self.documentChunks }
+        let baseChunks = chunksSnapshot.isEmpty
+            ? docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
+            : chunksSnapshot
+        let chunks = selectedDocId != nil ? baseChunks.filter { $0.docId == selectedDocId } : baseChunks
+
+        // Fast path: score all pre-embedded chunks across the entire manual
+        func expandWithNeighbors(sortedScored: [(Double, Int)], maxTotal: Int = 12) -> [String] {
+            guard let topScore = sortedScored.first?.0 else { return [] }
+            var picked = Set<Int>()
+            if selectedDocId == nil {
+                let floor = max(0.30, topScore * 0.75)
+                var perDoc: [String: Int] = [:]
+                for (score, idx) in sortedScored where score >= floor {
+                    let docId = chunks[idx].docId
+                    if perDoc[docId, default: 0] < 2 && picked.count < maxTotal {
+                        picked.insert(idx)
+                        perDoc[docId, default: 0] += 1
+                    }
+                }
             }
+            for (_, seed) in sortedScored.prefix(6) where picked.count < maxTotal {
+                picked.insert(seed)
+            }
+            for (_, seed) in sortedScored.prefix(2) {
+                for offset in [-1, 1, 2, 3] {
+                    let j = seed + offset
+                    guard j >= 0, j < chunks.count, chunks[j].docId == chunks[seed].docId else { continue }
+                    if picked.count < maxTotal { picked.insert(j) }
+                }
+            }
+            return picked.sorted().map { idx in
+                let chunk = chunks[idx]
+                let label = chunk.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
+                return "\(label) \(chunk.text)"
+            }
+        }
+
+        let hasAnyEmbeddings = chunks.contains { $0.embedding != nil }
+        if hasAnyEmbeddings {
+            var scoredIndices: [(Double, Int)] = []
+            scoredIndices.reserveCapacity(chunks.count)
+            for (idx, chunk) in chunks.enumerated() {
+                guard let vec = chunk.embedding else { continue }
+                let lower = chunk.text.lowercased()
+                let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
+                let hybridScore = cosineSimFloat(qVecF, vec) + min(Double(hits) * 0.015, 0.06)
+                scoredIndices.append((hybridScore, idx))
+            }
+            let sortedScored = scoredIndices.sorted { $0.0 > $1.0 }
+            return expandWithNeighbors(sortedScored: sortedScored)
+        }
+
+        // Fallback while background indexing is still running
+        var candidates: [(Int, DocumentChunk)] = chunks.map { chunk in
+            let lower = chunk.text.lowercased()
+            let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
+            return (hits, chunk)
         }
         candidates.sort { $0.0 > $1.0 }
 
         var scored: [(Double, String)] = []
-        for (_, title, chunk) in candidates.prefix(24) {
-            if let cVec = await fetchEmbedding(text: chunk, embedURL: embedURL, model: embedModel) {
-                scored.append((cosineSim(qVec, cVec), "[\(title)] \(chunk)"))
+        for (_, chunk) in candidates.prefix(24) {
+            if let cVec = await fetchEmbedding(text: chunk.text, embedURL: embedURL, model: embedModel) {
+                let label = chunk.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
+                scored.append((cosineSim(qVec, cVec), "\(label) \(chunk.text)"))
             }
         }
-        return scored.sorted { $0.0 > $1.0 }.prefix(3).map(\.1)
+        return scored.sorted { $0.0 > $1.0 }.prefix(8).map(\.1)
     }
 
-    private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument]) async -> (String?, String?) {
+    private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil) async -> (String?, String?) {
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, nil) }
 
         var contextParts: [String] = []
-        if !triples.isEmpty { contextParts.append("Graph Triples:\n" + triples.prefix(12).joined(separator: "\n")) }
+        if selectedDocId == nil && !triples.isEmpty {
+            contextParts.append("Graph Triples:\n" + triples.prefix(12).joined(separator: "\n"))
+        }
         if !spans.isEmpty { contextParts.append("Evidence Spans:\n" + spans.prefix(6).joined(separator: "\n")) }
 
         var usedSemanticFallback = false
         if !docs.isEmpty {
-            let semantic = await topSemanticChunks(question: question, docs: docs)
+            let semantic = await topSemanticChunks(question: question, docs: docs, selectedDocId: selectedDocId)
             if !semantic.isEmpty {
                 usedSemanticFallback = true
                 contextParts.append("Semantic Excerpts:\n" + semantic.joined(separator: "\n---\n"))
@@ -697,11 +940,11 @@ public final class AppState: ObservableObject {
             "messages": [
                 [
                     "role": "system",
-                    "content": "Answer the user's question concisely using ONLY the provided context. If the context does not contain enough information to answer, clearly say what is missing instead of guessing."
+                    "content": "Answer the user's question concisely using ONLY the provided context, citing page numbers (e.g. [p. 123]) when present in the excerpts. If the context does not contain enough information to answer, clearly say what is missing instead of guessing."
                 ],
                 ["role": "user", "content": prompt]
             ],
-            "max_tokens": 450,
+            "max_tokens": 1000,
             "temperature": 0.2
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, nil) }
@@ -719,7 +962,10 @@ public final class AppState: ObservableObject {
                let choices = json["choices"] as? [[String: Any]],
                let msg = choices.first?["message"] as? [String: Any],
                let content = msg["content"] as? String {
-                var note = usedSemanticFallback ? "Graph + Embedder + AI" : "Graph + AI"
+                                var note = usedSemanticFallback ? "Graph + Embedder + AI" : "Graph + AI"
+                if let docId = selectedDocId, let title = docs.first(where: { $0.id == docId })?.title {
+                    note += " · Scoped: \(title)"
+                }
                 if let usage = json["usage"] as? [String: Any],
                    let toks = usage["completion_tokens"] as? Int, toks > 0 {
                     note += String(format: " (%d tok @ %.1f tok/s)", toks, Double(toks) / elapsed)
