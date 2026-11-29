@@ -23,7 +23,7 @@ struct GraphCanvasView: View {
 
         GeometryReader { geo in
             ZStack {
-                // Background material with subtle gradient
+                // Background material (pinned)
                 Rectangle()
                     .fill(.ultraThinMaterial)
                     .overlay(
@@ -41,75 +41,102 @@ struct GraphCanvasView: View {
                         }
                     }
 
-                // 120Hz Interactive Canvas
-                Canvas { context, size in
-                    // Draw edges
-                    for edge in state.edges {
-                        guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
+                // Zoomable & pannable graph layer
+                ZStack {
+                    Canvas { context, size in
+                        for edge in state.edges {
+                            guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
 
-                        let path = Path { p in
-                            p.move(to: pFrom)
-                            let midX = (pFrom.x + pTo.x) / 2
-                            let midY = (pFrom.y + pTo.y) / 2 - 20
-                            p.addQuadCurve(to: pTo, control: CGPoint(x: midX, y: midY))
-                        }
-
-                        let isTraceHighlighted = state.latestTrace?.matchedTriples.contains(where: {
-                            $0.source.lowercased() == edge.from.lowercased() || $0.target.lowercased() == edge.to.lowercased()
-                        }) ?? false
-                        let isSelectedEdge = selectedID != nil && (edge.from == selectedID || edge.to == selectedID)
-
-                        let strokeColor: Color
-                        let lineWidth: CGFloat
-                        if selectedID != nil {
-                            strokeColor = isSelectedEdge ? Color.blue.opacity(0.9) : Color.secondary.opacity(0.12)
-                            lineWidth = isSelectedEdge ? 2.6 : 0.8
-                        } else {
-                            strokeColor = isTraceHighlighted ? Color.cyan : Color.secondary.opacity(0.35)
-                            lineWidth = isTraceHighlighted ? 2.5 : 1.2
-                        }
-
-                        context.stroke(path, with: .color(strokeColor), lineWidth: lineWidth)
-                    }
-                }
-                .drawingGroup()
-                .allowsHitTesting(false)
-
-                // Draw Interactive Node Pills
-                ForEach(state.nodes, id: \.id) { node in
-                    if let pos = state.nodePositions[node.id] {
-                        let isSelected = selectedID == node.id
-                        let isNeighbor = selectedID != nil && !isSelected && neighbors.contains(node.id)
-                        let isDimmed = selectedID != nil && !neighbors.contains(node.id)
-
-                        NodePillView(
-                            node: node,
-                            isSelected: isSelected,
-                            isNeighbor: isNeighbor,
-                            isDimmed: isDimmed,
-                            isMatched: state.latestTrace?.matchedNodes.contains(node.id) ?? false
-                        )
-                        .position(pos)
-                        .onTapGesture {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                                state.selectedNode = node
-                                state.showInspector = true
+                            let path = Path { p in
+                                p.move(to: pFrom)
+                                let midX = (pFrom.x + pTo.x) / 2
+                                let midY = (pFrom.y + pTo.y) / 2 - 20
+                                p.addQuadCurve(to: pTo, control: CGPoint(x: midX, y: midY))
                             }
+
+                            let isTraceHighlighted = state.latestTrace?.matchedTriples.contains(where: {
+                                $0.source.lowercased() == edge.from.lowercased() || $0.target.lowercased() == edge.to.lowercased()
+                            }) ?? false
+                            let isSelectedEdge = selectedID != nil && (edge.from == selectedID || edge.to == selectedID)
+
+                            let strokeColor: Color
+                            let lineWidth: CGFloat
+                            if selectedID != nil {
+                                strokeColor = isSelectedEdge ? Color.blue.opacity(0.9) : Color.secondary.opacity(0.12)
+                                lineWidth = isSelectedEdge ? 2.6 : 0.8
+                            } else {
+                                strokeColor = isTraceHighlighted ? Color.cyan : Color.secondary.opacity(0.35)
+                                lineWidth = isTraceHighlighted ? 2.5 : 1.2
+                            }
+
+                            context.stroke(path, with: .color(strokeColor), lineWidth: lineWidth)
+                        }
+                    }
+                    .drawingGroup()
+                    .allowsHitTesting(false)
+
+                    ForEach(state.nodes, id: \.id) { node in
+                        if let pos = state.nodePositions[node.id] {
+                            let isSelected = selectedID == node.id
+                            let isNeighbor = selectedID != nil && !isSelected && neighbors.contains(node.id)
+                            let isDimmed = selectedID != nil && !neighbors.contains(node.id)
+
+                            NodePillView(
+                                node: node,
+                                isSelected: isSelected,
+                                isNeighbor: isNeighbor,
+                                isDimmed: isDimmed,
+                                isMatched: state.latestTrace?.matchedNodes.contains(node.id) ?? false
+                            )
+                            .position(pos)
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+                                    state.selectedNode = node
+                                    state.showInspector = true
+                                }
+                            }
+                            .gesture(
+                                DragGesture()
+                                    .onChanged { val in
+                                        if state.dragStartPositions[node.id] == nil {
+                                            state.dragStartPositions[node.id] = pos
+                                        }
+                                        if let start = state.dragStartPositions[node.id] {
+                                            let scale = max(state.canvasScale, 0.1)
+                                            state.nodePositions[node.id] = CGPoint(
+                                                x: start.x + val.translation.width / scale,
+                                                y: start.y + val.translation.height / scale
+                                            )
+                                        }
+                                    }
+                                    .onEnded { _ in
+                                        state.dragStartPositions.removeValue(forKey: node.id)
+                                    }
+                            )
                         }
                     }
                 }
+                .scaleEffect(state.canvasScale)
+                .offset(state.canvasOffset)
 
-                // Floating HUD Controls
+                // Floating HUD Controls (pinned at bottom)
                 VStack {
                     Spacer()
                     HStack(spacing: 12) {
-                        Button(action: { arrangeNodes(in: geo.size) }) {
+                        Button(action: { state.canvasSize = geo.size; arrangeNodes(in: geo.size) }) {
                             Label("Auto Layout", systemImage: "sparkles")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.blue.opacity(0.8))
 
-                        Button(action: { state.canvasScale = 1.0; state.canvasOffset = .zero }) {
+                        Button(action: {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                                state.canvasScale = 1.0
+                                state.canvasOffset = .zero
+                                state.lastScale = 1.0
+                                state.lastPanOffset = .zero
+                            }
+                        }) {
                             Label("Reset View", systemImage: "arrow.counterclockwise")
                         }
                         .buttonStyle(.bordered)
@@ -127,21 +154,33 @@ struct GraphCanvasView: View {
                     .padding(.bottom, 20)
                 }
             }
+            .clipped()
             .onAppear {
                 arrangeNodes(in: geo.size)
             }
             .onChange(of: state.nodes.count) { _ in
                 arrangeNodes(in: geo.size)
             }
-            .scaleEffect(state.canvasScale)
-            .offset(state.canvasOffset)
             .gesture(
                 MagnificationGesture()
-                    .onChanged { val in state.canvasScale = val }
+                    .onChanged { val in
+                        state.canvasScale = max(0.3, min(3.5, state.lastScale * val))
+                    }
+                    .onEnded { _ in
+                        state.lastScale = state.canvasScale
+                    }
             )
             .gesture(
                 DragGesture()
-                    .onChanged { val in state.canvasOffset = val.translation }
+                    .onChanged { val in
+                        state.canvasOffset = CGSize(
+                            width: state.lastPanOffset.width + val.translation.width,
+                            height: state.lastPanOffset.height + val.translation.height
+                        )
+                    }
+                    .onEnded { _ in
+                        state.lastPanOffset = state.canvasOffset
+                    }
             )
         }
     }

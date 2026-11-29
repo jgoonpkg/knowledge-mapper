@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import CognitiveMediatorCore
 
 public enum AppTab: String, CaseIterable, Identifiable {
@@ -113,6 +114,18 @@ struct MainSplitView: View {
                     }
                 }
             }
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url = url {
+                        DispatchQueue.main.async {
+                            state.ingestFile(url: url)
+                        }
+                    }
+                }
+            }
+            return !providers.isEmpty
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
