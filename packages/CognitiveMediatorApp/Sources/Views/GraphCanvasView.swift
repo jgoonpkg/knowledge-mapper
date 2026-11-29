@@ -3,8 +3,24 @@ import CognitiveMediatorCore
 
 struct GraphCanvasView: View {
     @ObservedObject var state: AppState
-    
+
+    private var connectedNodeIDs: Set<String> {
+        guard let selectedID = state.selectedNode?.id else { return [] }
+        var ids: Set<String> = [selectedID]
+        for edge in state.edges {
+            if edge.from == selectedID {
+                ids.insert(edge.to)
+            } else if edge.to == selectedID {
+                ids.insert(edge.from)
+            }
+        }
+        return ids
+    }
+
     var body: some View {
+        let selectedID = state.selectedNode?.id
+        let neighbors = connectedNodeIDs
+
         GeometryReader { geo in
             ZStack {
                 // Background material with subtle gradient
@@ -18,39 +34,59 @@ struct GraphCanvasView: View {
                             endRadius: 500
                         )
                     )
-                
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                            state.selectedNode = nil
+                            state.showInspector = false
+                        }
+                    }
+
                 // 120Hz Interactive Canvas
                 Canvas { context, size in
                     // Draw edges
                     for edge in state.edges {
                         guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
-                        
+
                         let path = Path { p in
                             p.move(to: pFrom)
-                            // Bezier curve
                             let midX = (pFrom.x + pTo.x) / 2
                             let midY = (pFrom.y + pTo.y) / 2 - 20
                             p.addQuadCurve(to: pTo, control: CGPoint(x: midX, y: midY))
                         }
-                        
-                        let isHighlighted = state.latestTrace?.matchedTriples.contains(where: {
+
+                        let isTraceHighlighted = state.latestTrace?.matchedTriples.contains(where: {
                             $0.source.lowercased() == edge.from.lowercased() || $0.target.lowercased() == edge.to.lowercased()
                         }) ?? false
-                        
-                        let strokeColor = isHighlighted ? Color.cyan : Color.secondary.opacity(0.35)
-                        let lineWidth: CGFloat = isHighlighted ? 2.5 : 1.2
-                        
+                        let isSelectedEdge = selectedID != nil && (edge.from == selectedID || edge.to == selectedID)
+
+                        let strokeColor: Color
+                        let lineWidth: CGFloat
+                        if selectedID != nil {
+                            strokeColor = isSelectedEdge ? Color.blue.opacity(0.9) : Color.secondary.opacity(0.12)
+                            lineWidth = isSelectedEdge ? 2.6 : 0.8
+                        } else {
+                            strokeColor = isTraceHighlighted ? Color.cyan : Color.secondary.opacity(0.35)
+                            lineWidth = isTraceHighlighted ? 2.5 : 1.2
+                        }
+
                         context.stroke(path, with: .color(strokeColor), lineWidth: lineWidth)
                     }
                 }
                 .drawingGroup()
-                
+                .allowsHitTesting(false)
+
                 // Draw Interactive Node Pills
                 ForEach(state.nodes, id: \.id) { node in
                     if let pos = state.nodePositions[node.id] {
+                        let isSelected = selectedID == node.id
+                        let isNeighbor = selectedID != nil && !isSelected && neighbors.contains(node.id)
+                        let isDimmed = selectedID != nil && !neighbors.contains(node.id)
+
                         NodePillView(
                             node: node,
-                            isSelected: state.selectedNode?.id == node.id,
+                            isSelected: isSelected,
+                            isNeighbor: isNeighbor,
+                            isDimmed: isDimmed,
                             isMatched: state.latestTrace?.matchedNodes.contains(node.id) ?? false
                         )
                         .position(pos)
@@ -62,7 +98,7 @@ struct GraphCanvasView: View {
                         }
                     }
                 }
-                
+
                 // Floating HUD Controls
                 VStack {
                     Spacer()
@@ -72,12 +108,12 @@ struct GraphCanvasView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.blue.opacity(0.8))
-                        
+
                         Button(action: { state.canvasScale = 1.0; state.canvasOffset = .zero }) {
                             Label("Reset View", systemImage: "arrow.counterclockwise")
                         }
                         .buttonStyle(.bordered)
-                        
+
                         Text("\(state.nodes.count) nodes • \(state.edges.count) edges")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -109,14 +145,14 @@ struct GraphCanvasView: View {
             )
         }
     }
-    
+
     private func arrangeNodes(in size: CGSize) {
         let count = state.nodes.count
         guard count > 0 else { return }
-        
+
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let radius = min(size.width, size.height) * 0.38
-        
+
         var newPositions: [String: CGPoint] = [:]
         for (idx, node) in state.nodes.enumerated() {
             let angle = (Double(idx) / Double(count)) * 2 * .pi
@@ -133,8 +169,10 @@ struct GraphCanvasView: View {
 struct NodePillView: View {
     let node: NodeBridge
     let isSelected: Bool
+    let isNeighbor: Bool
+    let isDimmed: Bool
     let isMatched: Bool
-    
+
     var kindColor: Color {
         switch node.kind {
         case "Person": return Color.blue
@@ -146,18 +184,18 @@ struct NodePillView: View {
         default: return Color.gray
         }
     }
-    
+
     var body: some View {
         HStack(spacing: 6) {
             Circle()
                 .fill(kindColor)
                 .frame(width: 8, height: 8)
-            
+
             Text(node.label)
                 .font(.system(.subheadline, design: .rounded).weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-            
+
             if let kind = node.kind {
                 Text(kind.uppercased())
                     .font(.system(size: 8, weight: .bold))
@@ -176,8 +214,12 @@ struct NodePillView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isSelected ? Color.blue : (isMatched ? Color.cyan : Color.white.opacity(0.15)), lineWidth: isSelected || isMatched ? 2 : 0.8)
+                .stroke(
+                    isSelected ? Color.blue : (isNeighbor ? Color.blue.opacity(0.55) : (isMatched ? Color.cyan : Color.white.opacity(0.15))),
+                    lineWidth: (isSelected || isNeighbor || isMatched) ? 2 : 0.8
+                )
         )
-        .shadow(color: isMatched ? Color.cyan.opacity(0.35) : Color.black.opacity(0.12), radius: isMatched ? 12 : 6, y: 3)
+        .shadow(color: (isSelected || isMatched) ? Color.cyan.opacity(0.35) : Color.black.opacity(0.12), radius: (isSelected || isMatched) ? 12 : 6, y: 3)
+        .opacity(isDimmed ? 0.28 : 1.0)
     }
 }
