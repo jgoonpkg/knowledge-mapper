@@ -164,6 +164,7 @@ public final class AppState: ObservableObject {
             self.loadAutoSave()
             self.loadChats()
             self.startManagedServerIfNeeded()
+            self.autoDetectLocalAIIfNeeded()
         }
     }
 
@@ -1149,6 +1150,32 @@ public final class AppState: ObservableObject {
         self.canvasOffset = offset
         self.lastScale = targetScale
         self.lastPanOffset = offset
+    }
+
+    private func autoDetectLocalAIIfNeeded() {
+        let currentCheck = modelsCheckURL()
+        Task.detached(priority: .utility) {
+            if let url = currentCheck, await self.isEndpointReachable(url) {
+                return
+            }
+            let candidates = [
+                ("MLX", "http://127.0.0.1:8080/v1"),
+                ("Ollama", "http://127.0.0.1:11434/v1"),
+                ("LM Studio", "http://127.0.0.1:1234/v1"),
+                ("llama.cpp", "http://127.0.0.1:8082/v1")
+            ]
+            for (name, base) in candidates {
+                guard let modelsURL = URL(string: "\(base)/models") else { continue }
+                if await self.isEndpointReachable(modelsURL) {
+                    await MainActor.run {
+                        self.aiEndpointURL = "\(base)/chat/completions"
+                        self.embedEndpointURL = "\(base)/embeddings"
+                        self.aiConnectionStatus = "Connected (auto-detected \(name))"
+                    }
+                    return
+                }
+            }
+        }
     }
 
     private func modelsCheckURL() -> URL? {

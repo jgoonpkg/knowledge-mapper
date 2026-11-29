@@ -8,7 +8,7 @@ echo "==> Step 1: Building optimized release binary..."
 cargo build --release
 
 echo "==> Step 2: Packaging .app bundle..."
-bash scripts/package_macos.sh
+bash scripts/package_swiftui_app.sh
 
 APP_DIR="target/release/CognitiveMediator.app"
 if [ ! -d "$APP_DIR" ]; then
