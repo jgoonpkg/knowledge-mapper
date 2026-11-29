@@ -798,7 +798,7 @@ pub fn extract_graph_data_diagnosed(
             if kind == "Person" && last_person.is_none() {
                 last_person = Some(phrase.clone());
             }
-            if !entities_contains(&entities, &phrase) {
+            if !is_noisy_entity(&phrase) && !entities_contains(&entities, &phrase) {
                 entities.push(Entity {
                     name: phrase.clone(),
                     entity_type: kind.to_string(),
@@ -834,6 +834,9 @@ pub fn extract_graph_data_diagnosed(
     } else if relationships.is_empty() {
         warnings.push("Extracted entities, but no explicit or implied relationships were found.".to_string());
     }
+
+    entities.retain(|e| !is_noisy_entity(&e.name));
+    relationships.retain(|r| !is_noisy_entity(&r.source) && !is_noisy_entity(&r.target));
 
     ExtractionReport {
         graph_data: GraphData {
@@ -2300,6 +2303,8 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
         "llm", "llms", "api", "sdk", "cli", "gui", "nlp", "rag", "sql", "json", "rust",
         "python", "database", "engine", "system", "service", "application", "mapper",
         "protocol", "framework", "model", "transformer", "graph", "search",
+        "audio", "midi", "synth", "synthesizer", "plugin", "units", "editor", "player",
+        "chooser", "surface", "fx", "logic", "mac", "macos", "siri", "track", "mixer",
     ];
     if lower
         .split(|c: char| !c.is_alphanumeric())
@@ -2330,12 +2335,7 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
         return "Person";
     }
 
-    let words: Vec<&str> = name.split_whitespace().collect();
-    if (2..=3).contains(&words.len())
-        && words
-            .iter()
-            .all(|w| w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
-    {
+    if role_hint == Some("Person") {
         return "Person";
     }
 
@@ -2530,6 +2530,37 @@ fn extract_implied_relations(
     }
 
     out
+}
+
+fn is_noisy_entity(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.len() < 2 || trimmed.len() > 42 {
+        return true;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() > 4 {
+        return true;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',') {
+        return true;
+    }
+    // Drop PDF TOC/page-number artifacts like "Browser 100" or "score 840"
+    if words.len() >= 2 && words.last().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
+        return true;
+    }
+    // Drop lowercase sentence fragments like "dragging them into the note"
+    if trimmed.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "you" | "we" | "they" | "it" | "this" | "that" | "these" | "those" | "other"
+            | "add" | "use" | "see" | "view" | "show" | "edit" | "open" | "click" | "save" | "note"
+    ) || lower.starts_with("see ") || lower.starts_with("and ") || lower.starts_with("or ") {
+        return true;
+    }
+    false
 }
 
 fn push_entity_unique(entities: &mut Vec<Entity>, ent: Entity) {

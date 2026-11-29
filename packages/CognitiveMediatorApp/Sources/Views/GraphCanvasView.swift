@@ -226,7 +226,7 @@ struct GraphCanvasView: View {
                         let dy = event.scrollingDeltaY
                         if dy != 0 {
                             let factor = event.hasPreciseScrollingDeltas ? 0.004 : 0.04
-                            let next = max(0.3, min(3.5, state.canvasScale * (1.0 + dy * factor)))
+                            let next = max(0.15, min(3.5, state.canvasScale * (1.0 + dy * factor)))
                             DispatchQueue.main.async {
                                 state.canvasScale = next
                                 state.lastScale = next
@@ -276,7 +276,7 @@ struct GraphCanvasView: View {
             .gesture(
                 MagnificationGesture()
                     .onChanged { val in
-                        state.canvasScale = max(0.3, min(3.5, state.lastScale * val))
+                        state.canvasScale = max(0.15, min(3.5, state.lastScale * val))
                     }
                     .onEnded { _ in
                         state.lastScale = state.canvasScale
@@ -291,78 +291,36 @@ struct GraphCanvasView: View {
         guard count > 0, size.width > 40, size.height > 40 else { return }
 
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let padX: CGFloat = 90
-        let padY: CGFloat = 70
-        let usableW = max(size.width - padX * 2, 120)
-        let usableH = max(size.height - padY * 2, 120)
+        let goldenAngle = 2.399963229728653
+        let spacingX: CGFloat = 135
+        let spacingY: CGFloat = 68
 
-        // Seed initial positions in a small spiral so layout is deterministic
+        // Evenly distribute nodes in an organic Fibonacci spiral (zero hollow square, zero overlap)
         var pos: [String: CGPoint] = [:]
-        let initRadius = min(usableW, usableH) * 0.32
         for (idx, node) in state.nodes.enumerated() {
-            let angle = (Double(idx) / Double(count)) * 2 * .pi
-            let r = initRadius * (0.55 + 0.45 * Double((idx % 3) + 1) / 3.0)
+            let r = sqrt(Double(idx) + 0.5)
+            let theta = Double(idx) * goldenAngle
             pos[node.id] = CGPoint(
-                x: center.x + CGFloat(cos(angle) * r),
-                y: center.y + CGFloat(sin(angle) * r)
+                x: center.x + CGFloat(cos(theta) * r) * spacingX * 0.55,
+                y: center.y + CGFloat(sin(theta) * r) * spacingY * 0.65
             )
         }
 
-        // Force-directed spring simulation (repulsion + edge attraction + gentle centering)
-        let area = usableW * usableH
-        let k = max(85.0, sqrt(area / CGFloat(count)) * 0.85)
-        let iterations = count > 200 ? 15 : (count > 80 ? 35 : 70)
-        let ids = state.nodes.map(\.id)
-
-        for iter in 0..<iterations {
-            var disp: [String: CGPoint] = Dictionary(uniqueKeysWithValues: ids.map { ($0, .zero) })
-            let stepLimit = max(4.0, (min(usableW, usableH) * 0.14) * (1.0 - CGFloat(iter) / CGFloat(iterations)))
-
-            // Pairwise repulsion
-            for i in 0..<ids.count {
-                let idA = ids[i]
-                guard let pA = pos[idA] else { continue }
-                for j in (i + 1)..<ids.count {
-                    let idB = ids[j]
-                    guard let pB = pos[idB] else { continue }
-                    let dx = pA.x - pB.x
-                    let dy = pA.y - pB.y
-                    let dist = max(sqrt(dx * dx + dy * dy), 1.0)
-                    let force = (k * k) / dist
-                    let fx = (dx / dist) * force
-                    let fy = (dy / dist) * force
-                    disp[idA]!.x += fx
-                    disp[idA]!.y += fy
-                    disp[idB]!.x -= fx
-                    disp[idB]!.y -= fy
-                }
-            }
-
-            // Edge spring attraction
+        // Gently pull connected nodes closer together without blowing disconnected nodes outward
+        for _ in 0..<25 {
             for edge in state.edges {
                 guard let pA = pos[edge.from], let pB = pos[edge.to], edge.from != edge.to else { continue }
-                let dx = pA.x - pB.x
-                let dy = pA.y - pB.y
+                let dx = pB.x - pA.x
+                let dy = pB.y - pA.y
                 let dist = max(sqrt(dx * dx + dy * dy), 1.0)
-                let force = (dist * dist) / (k * 1.15)
-                let fx = (dx / dist) * force
-                let fy = (dy / dist) * force
-                disp[edge.from]!.x -= fx
-                disp[edge.from]!.y -= fy
-                disp[edge.to]!.x += fx
-                disp[edge.to]!.y += fy
-            }
-
-            // Gentle gravity toward center + clamp within viewport
-            for id in ids {
-                guard var p = pos[id], var d = disp[id] else { continue }
-                d.x += (center.x - p.x) * 0.06
-                d.y += (center.y - p.y) * 0.06
-                let mag = max(sqrt(d.x * d.x + d.y * d.y), 1.0)
-                let clamped = min(mag, stepLimit)
-                p.x = min(max(p.x + (d.x / mag) * clamped, padX), size.width - padX)
-                p.y = min(max(p.y + (d.y / mag) * clamped, padY), size.height - padY)
-                pos[id] = p
+                let target: CGFloat = 150
+                if dist > target {
+                    let pull = (dist - target) * 0.12
+                    let ox = (dx / dist) * pull
+                    let oy = (dy / dist) * pull
+                    pos[edge.from] = CGPoint(x: pA.x + ox, y: pA.y + oy)
+                    pos[edge.to] = CGPoint(x: pB.x - ox, y: pB.y - oy)
+                }
             }
         }
 
