@@ -174,57 +174,90 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func ingestFile(url: URL) {
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessing { url.stopAccessingSecurityScopedResource() }
-        }
-        do {
-            let text: String
-            if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
-                var pages: [String] = []
-                for idx in 0..<pdf.pageCount {
-                    if let pageText = pdf.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
-                        pages.append(pageText)
-                    }
-                }
-                text = pages.joined(separator: "\n\n")
-            } else {
-                text = try String(contentsOf: url, encoding: .utf8)
+        self.isIngesting = true
+        self.ingestionMessage = "Reading \(url.lastPathComponent)..."
+        self.selectedTab = .graph
+
+        Task.detached(priority: .userInitiated) {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { url.stopAccessingSecurityScopedResource() }
             }
-            let title = url.deletingPathExtension().lastPathComponent
-            self.ingestedTitle = title
-            self.ingestedContent = text
-            ingestText(docId: "file-\(url.lastPathComponent)", title: title, content: text)
-            self.selectedTab = .graph
-        } catch {
-            self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+            do {
+                var wasTruncated = false
+                let rawText: String
+                if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
+                    let maxPages = min(pdf.pageCount, 30)
+                    if pdf.pageCount > 30 { wasTruncated = true }
+                    var pages: [String] = []
+                    for idx in 0..<maxPages {
+                        if let pageText = pdf.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
+                            pages.append(pageText)
+                        }
+                    }
+                    rawText = pages.joined(separator: "\n\n")
+                } else {
+                    rawText = try String(contentsOf: url, encoding: .utf8)
+                }
+
+                let text: String
+                if rawText.count > 60_000 {
+                    text = String(rawText.prefix(60_000))
+                    wasTruncated = true
+                } else {
+                    text = rawText
+                }
+
+                let title = url.deletingPathExtension().lastPathComponent
+                let docId = "file-\(url.lastPathComponent)"
+                let suffix = wasTruncated ? " (capped at 30 pages / 60K chars)" : ""
+
+                await MainActor.run {
+                    self.ingestedTitle = title
+                    self.ingestedContent = text
+                    self.ingestText(docId: docId, title: title, content: text, noteSuffix: suffix)
+                }
+            } catch {
+                await MainActor.run {
+                    self.isIngesting = false
+                    self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+                }
+            }
         }
     }
 
     @MainActor
-    private func ingestText(docId: String, title: String, content: String) {
+    private func ingestText(docId: String, title: String, content: String, noteSuffix: String = "") {
         self.isIngesting = true
-        defer { self.isIngesting = false }
-        do {
-            let stats = try engine.ingestDocument(
-                docId: docId,
-                title: title,
-                content: content,
-                config: nil
-            )
-            if let idx = loadedDocuments.firstIndex(where: { $0.id == docId }) {
-                loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content)
-            } else {
-                loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
+        let eng = self.engine
+        Task.detached(priority: .userInitiated) {
+            do {
+                let stats = try eng.ingestDocument(
+                    docId: docId,
+                    title: title,
+                    content: content,
+                    config: nil
+                )
+                await MainActor.run {
+                    self.isIngesting = false
+                    if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
+                        self.loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content)
+                    } else {
+                        self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
+                    }
+                    self.ingestionMessage = "Ingested '\(title)': \(stats.entityCount) entities & \(stats.relationshipCount) relationships\(noteSuffix)"
+                    self.refreshGraph()
+                    self.autoSave()
+                    if !self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.executeQuery()
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isIngesting = false
+                    self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
+                }
             }
-            self.ingestionMessage = "Ingested '\(title)': \(stats.entityCount) entities & \(stats.relationshipCount) relationships"
-            self.refreshGraph()
-            self.autoSave()
-            if !self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                self.executeQuery()
-            }
-        } catch {
-            self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
         }
     }
 

@@ -241,7 +241,7 @@ struct GraphCanvasView: View {
         // Force-directed spring simulation (repulsion + edge attraction + gentle centering)
         let area = usableW * usableH
         let k = max(85.0, sqrt(area / CGFloat(count)) * 0.85)
-        let iterations = count > 80 ? 35 : 70
+        let iterations = count > 200 ? 15 : (count > 80 ? 35 : 70)
         let ids = state.nodes.map(\.id)
 
         for iter in 0..<iterations {
