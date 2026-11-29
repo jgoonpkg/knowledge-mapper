@@ -13,7 +13,7 @@ pub use graph::{
 };
 pub use parser::{
     extract_graph_data, extract_graph_data_diagnosed, extract_graph_data_with_doc,
-    chunk_text_for_ingestion, dehyphenate_text, truncate_noun_phrase, extract_with_config, is_invalid_entity_fragment, find_mlx_runner_script, infer_entity_type, resolve_span,
+    chunk_text_for_ingestion, dehyphenate_text, truncate_noun_phrase, extract_with_config, is_invalid_entity_fragment, find_mlx_runner_script, infer_entity_type, resolve_span, shift_report, extract_graph_data_diagnosed_at,
     resolve_span_in_range, test_mlx_model, test_ollama_endpoint, ExtractionReport,
     ExtractorBackend, ExtractorConfig, shutdown_sidecar,
 };

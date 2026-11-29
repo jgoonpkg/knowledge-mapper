@@ -623,89 +623,53 @@ pub fn extract_graph_data_with_doc(chunk: &str, doc_id: &str, base_line: usize) 
 /// Splits a large document into coherent chunks (approx 2,000 to 3,500 characters each)
 /// along paragraph boundaries (\n\n) or sentence boundaries, so each chunk fits comfortably
 /// within local LLM context limits and can be extracted incrementally.
-pub fn chunk_text_for_ingestion(text: &str, target_chars: usize) -> Vec<(String, usize)> {
+pub fn chunk_text_for_ingestion(text: &str, target_chars: usize) -> Vec<(std::ops::Range<usize>, usize)> {
     let target = if target_chars == 0 { 3000 } else { target_chars };
     let mut chunks = Vec::new();
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if text.trim().is_empty() {
         return chunks;
     }
 
-    if trimmed.len() <= target {
-        return vec![(trimmed.to_string(), 1)];
-    }
+    let mut buf: Option<(usize, usize, usize)> = None; // (start, end, base_line)
+    let mut line = 1usize;
+    let mut cursor = 0usize;
 
-    // Split primarily by double newline (paragraphs)
-    let paragraphs: Vec<&str> = text.split("\n\n").collect();
-    let mut current_chunk = String::new();
-    let mut current_base_line = 1usize;
-    let mut current_line_tracker = 1usize;
-
-    for para in paragraphs {
-        let p_trimmed = para.trim();
-        if p_trimmed.is_empty() {
-            current_line_tracker += 2;
-            continue;
-        }
-
-        let para_lines = para.lines().count();
-
-        // If a single paragraph is longer than 1.5 * target, split it by sentences
-        if p_trimmed.len() > target * 3 / 2 {
-            if !current_chunk.is_empty() {
-                chunks.push((current_chunk.trim().to_string(), current_base_line));
-                current_chunk.clear();
-            }
-            let sents = split_sentences(para);
-            let mut sub_chunk = String::new();
-            let mut sub_base_line = current_line_tracker;
-            for s_range in sents {
-                let sent = &para[s_range];
-                if sub_chunk.len() + sent.len() > target && !sub_chunk.is_empty() {
-                    chunks.push((sub_chunk.trim().to_string(), sub_base_line));
-                    sub_chunk.clear();
-                    sub_base_line = current_line_tracker;
+    for para in text.split("\n\n") {
+        let para_start = cursor;
+        let para_end = cursor + para.len();
+        if !para.trim().is_empty() {
+            match buf {
+                Some((bs, be, bl)) if para_end - bs > target => {
+                    chunks.push((bs..be, bl));
+                    buf = Some((para_start, para_end, line));
                 }
-                sub_chunk.push_str(sent);
-                sub_chunk.push_str(" ");
+                Some((bs, _, bl)) => {
+                    buf = Some((bs, para_end, bl));
+                }
+                None => {
+                    buf = Some((para_start, para_end, line));
+                }
             }
-            if !sub_chunk.trim().is_empty() {
-                chunks.push((sub_chunk.trim().to_string(), sub_base_line));
-            }
-            current_line_tracker += para_lines.max(1) + 1;
-            current_base_line = current_line_tracker;
-            continue;
         }
-
-        if current_chunk.is_empty() {
-            current_base_line = current_line_tracker;
-        }
-
-        if current_chunk.len() + p_trimmed.len() + 2 > target && !current_chunk.is_empty() {
-            chunks.push((current_chunk.trim().to_string(), current_base_line));
-            current_chunk.clear();
-            current_base_line = current_line_tracker;
-        }
-
-        if !current_chunk.is_empty() {
-            current_chunk.push_str("\n\n");
-        }
-        current_chunk.push_str(p_trimmed);
-        current_line_tracker += para_lines.max(1) + 1;
+        line += para.matches('\n').count() + 2;
+        cursor = para_end + 2;
     }
 
-    if !current_chunk.trim().is_empty() {
-        chunks.push((current_chunk.trim().to_string(), current_base_line));
+    if let Some((bs, be, bl)) = buf {
+        chunks.push((bs..be, bl));
     }
-
-    if chunks.is_empty() {
-        vec![(trimmed.to_string(), 1)]
-    } else {
-        chunks
-    }
+    chunks
 }
 
 pub fn extract_graph_data_diagnosed(
+    chunk: &str,
+    doc_id: &str,
+    base_line: usize,
+) -> ExtractionReport {
+    extract_graph_data_diagnosed_inner(chunk, doc_id, base_line)
+}
+
+fn extract_graph_data_diagnosed_inner(
     chunk: &str,
     doc_id: &str,
     base_line: usize,
@@ -2695,7 +2659,7 @@ mod tests {
         let short = "Hello world. This is a short text.";
         let chunks = chunk_text_for_ingestion(short, 1000);
         assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].0, short);
+        assert_eq!(&short[chunks[0].0.clone()], short);
 
         let para1 = "Section 1: Audio Routing.\n\nTracks route audio to master bus.";
         let para2 = "Section 2: MIDI Automation.\n\nMIDI channels send CC automation to plugins.";
@@ -2743,4 +2707,67 @@ mod tests {
         assert!(!is_invalid_entity_fragment("Impulse"));
     }
 
+}
+
+fn shift_span(mut span: SourceSpan, base_offset: usize) -> SourceSpan {
+    span.start += base_offset;
+    span.end += base_offset;
+    span
+}
+
+/// Extracts graph data from `chunk`, which begins at byte `base_offset` of its source document.
+/// Every returned span is document-relative: `document[start..end] == excerpt`.
+pub fn extract_graph_data_diagnosed_at(
+    chunk: &str,
+    doc_id: &str,
+    base_line: usize,
+    base_offset: usize,
+) -> ExtractionReport {
+    let mut report = extract_graph_data_diagnosed(chunk, doc_id, base_line);
+    for e in report.graph_data.entities.iter_mut() {
+        e.attribution = shift_span(e.attribution.clone(), base_offset);
+    }
+    for r in report.graph_data.relationships.iter_mut() {
+        r.attribution = shift_span(r.attribution.clone(), base_offset);
+    }
+    report
+}
+
+/// Shifts every attribution in a finished report by `base_offset` bytes.
+pub fn shift_report(mut report: ExtractionReport, base_offset: usize) -> ExtractionReport {
+    for e in report.graph_data.entities.iter_mut() {
+        e.attribution = shift_span(e.attribution.clone(), base_offset);
+    }
+    for r in report.graph_data.relationships.iter_mut() {
+        r.attribution = shift_span(r.attribution.clone(), base_offset);
+    }
+    report
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::*;
+
+    #[test]
+    fn spans_are_document_relative_across_chunks() {
+        let para = "Alpha Corp acquired Beta Inc in 2020. Gamma café hired Delta Labs.";
+        let doc = std::iter::repeat(para).take(60).collect::<Vec<_>>().join("\n\n");
+        let chunks = chunk_text_for_ingestion(&doc, 300);
+        assert!(chunks.len() > 1, "document must split into several chunks");
+
+        let mut checked = 0;
+        for (range, base_line) in chunks {
+            let offset = range.start;
+            let report = extract_graph_data_diagnosed_at(&doc[range.clone()], "d1", base_line, offset);
+            let spans = report.graph_data.entities.iter().map(|e| &e.attribution)
+                .chain(report.graph_data.relationships.iter().map(|r| &r.attribution));
+            for s in spans {
+                let slice = &doc.as_bytes()[s.start..s.end];
+                assert_eq!(slice, s.excerpt.as_bytes(),
+                    "span {}..{} does not match excerpt {:?}", s.start, s.end, s.excerpt);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "expected at least one attribution to check");
+    }
 }

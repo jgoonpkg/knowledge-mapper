@@ -1,6 +1,6 @@
 use eframe::egui;
 use knowledge_mapper::{
-    chunk_text_for_ingestion, dehyphenate_text, extract_with_config, normalize_id, query_knowledge_graph, shutdown_sidecar,
+    chunk_text_for_ingestion, dehyphenate_text, extract_with_config, normalize_id, shift_report, query_knowledge_graph, shutdown_sidecar,
     search_graph, test_mlx_model, test_ollama_endpoint, ExtractionReport, ExtractorBackend,
     ExtractorConfig, Graph, Node, QueryTrace, SourceSpan,
 };
@@ -605,7 +605,7 @@ impl KnowledgeMapperApp {
                     total_chunks,
                 });
 
-                let chunk_report = extract_with_config(&chunk_str, &doc_id_clone, base_line, &config);
+                let chunk_report = shift_report(extract_with_config(&clean_text[chunk_str.clone()], &doc_id_clone, base_line, &config), chunk_str.start);
 
                 combined_report.sentence_count += chunk_report.sentence_count;
                 combined_report.clause_count += chunk_report.clause_count;

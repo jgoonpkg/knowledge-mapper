@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use crate::graph::{Edge as CoreEdge, Graph as CoreGraph, Node as CoreNode, SourceSpan as CoreSourceSpan};
 use crate::parser::{
-    chunk_text_for_ingestion, extract_graph_data_diagnosed, extract_with_config,
+    chunk_text_for_ingestion, extract_graph_data_diagnosed, extract_graph_data_diagnosed_at, extract_with_config, shift_report,
     ExtractorBackend as CoreExtractorBackend, ExtractorConfig as CoreExtractorConfig,
 };
 use crate::query::{query_knowledge_graph, search_graph, QueryError as CoreQueryError};
@@ -244,9 +244,9 @@ impl KnowledgeGraphEngine {
         for (chunk, base_line) in chunks {
             let report = if let Some(ref cfg) = config {
                 let core_cfg: CoreExtractorConfig = cfg.clone().into();
-                extract_with_config(&chunk, &doc_id, base_line, &core_cfg)
+                shift_report(extract_with_config(&content[chunk.clone()], &doc_id, base_line, &core_cfg), chunk.start)
             } else {
-                extract_graph_data_diagnosed(&chunk, &doc_id, base_line)
+                extract_graph_data_diagnosed_at(&content[chunk.clone()], &doc_id, base_line, chunk.start)
             };
 
             total_entities += report.graph_data.entities.len() as u64;
@@ -372,7 +372,7 @@ pub fn split_text_chunks(text: String, target_chars: u64) -> Vec<TextChunkBridge
     chunk_text_for_ingestion(&text, target_chars as usize)
         .into_iter()
         .map(|(t, line)| TextChunkBridge {
-            text: t,
+            text: text[t.clone()].to_string(),
             base_line: line as u64,
         })
         .collect()
