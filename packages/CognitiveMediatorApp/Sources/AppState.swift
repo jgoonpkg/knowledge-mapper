@@ -152,7 +152,7 @@ public final class AppState: ObservableObject {
                 let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(content.prefix(6000)))
                 if Task.isCancelled { return }
                 await MainActor.run {
-                    let finalContent = extracted ?? content
+                    let finalContent = extracted.map { $0 + "\n\n" + content } ?? content
                     let suffix = tokPerSec != nil ? " (\(tokPerSec!))" : (extracted == nil ? " (MLX offline; used standard parser)" : "")
                     self.ingestText(docId: docId, title: finalTitle, content: finalContent, noteSuffix: suffix)
                 }
@@ -295,14 +295,14 @@ public final class AppState: ObservableObject {
                 var wasTruncated = false
                 let rawText: String
                 if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
-                    let scanLimit = min(pdf.pageCount, 60)
+                    let scanLimit = min(pdf.pageCount, 120)
                     var pages: [String] = []
                     for idx in 0..<scanLimit {
                         if Task.isCancelled { return }
                         if let rawPage = pdf.page(at: idx)?.string,
                            let cleanPage = self.stripTOCLines(rawPage) {
                             pages.append(cleanPage)
-                            if pages.count >= 30 {
+                            if pages.count >= 80 {
                                 wasTruncated = pdf.pageCount > idx + 1
                                 break
                             }
@@ -323,8 +323,8 @@ public final class AppState: ObservableObject {
                 }
 
                 let text: String
-                if rawText.count > 60_000 {
-                    text = String(rawText.prefix(60_000))
+                if rawText.count > 200_000 {
+                    text = String(rawText.prefix(200_000))
                     wasTruncated = true
                 } else {
                     text = rawText
@@ -333,7 +333,7 @@ public final class AppState: ObservableObject {
                 let title = url.deletingPathExtension().lastPathComponent
                 let docId = "file-\(url.lastPathComponent)"
                 var finalContent = text
-                var suffix = wasTruncated ? " (capped at 30 content pages / 60K chars)" : ""
+                var suffix = wasTruncated ? " (capped at 80 content pages / 200K chars)" : ""
 
                 if runAI && !Task.isCancelled {
                     await MainActor.run {
@@ -342,7 +342,7 @@ public final class AppState: ObservableObject {
                     let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(text.prefix(6000)))
                     if Task.isCancelled { return }
                     if let extracted = extracted {
-                        finalContent = extracted
+                        finalContent = extracted + "\n\n" + text
                         if let rate = tokPerSec { suffix = " (\(rate))" }
                     } else {
                         suffix += " (MLX offline; used standard parser)"
@@ -632,15 +632,25 @@ public final class AppState: ObservableObject {
             return []
         }
 
-        var chunks: [(String, String)] = []
+        let qWords = question.lowercased()
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+            .filter { $0.count >= 3 }
+
+        var candidates: [(Int, String, String)] = []
         for doc in docs {
             let paras = doc.content.components(separatedBy: "\n\n").filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).count > 40 }
-            for p in paras.prefix(30) {
-                chunks.append((doc.title, String(p.prefix(600))))
+            for p in paras {
+                let snippet = String(p.prefix(700))
+                let lower = snippet.lowercased()
+                let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
+                candidates.append((hits, doc.title, snippet))
             }
         }
+        candidates.sort { $0.0 > $1.0 }
+
         var scored: [(Double, String)] = []
-        for (title, chunk) in chunks.prefix(24) {
+        for (_, title, chunk) in candidates.prefix(24) {
             if let cVec = await fetchEmbedding(text: chunk, embedURL: embedURL, model: embedModel) {
                 scored.append((cosineSim(qVec, cVec), "[\(title)] \(chunk)"))
             }
@@ -657,7 +667,7 @@ public final class AppState: ObservableObject {
         if !spans.isEmpty { contextParts.append("Evidence Spans:\n" + spans.prefix(6).joined(separator: "\n")) }
 
         var usedSemanticFallback = false
-        if (triples.isEmpty || spans.count < 2) && !docs.isEmpty {
+        if !docs.isEmpty {
             let semantic = await topSemanticChunks(question: question, docs: docs)
             if !semantic.isEmpty {
                 usedSemanticFallback = true

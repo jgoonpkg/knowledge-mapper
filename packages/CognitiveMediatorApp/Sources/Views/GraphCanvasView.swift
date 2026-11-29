@@ -222,7 +222,11 @@ struct GraphCanvasView: View {
             .onAppear {
                 if state.scrollMonitor == nil {
                     state.scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-                        guard state.isHoveringCanvas, state.selectedTab == .graph else { return event }
+                        guard state.selectedTab == .graph, !state.showSettings,
+                              let win = event.window else { return event }
+                        let loc = event.locationInWindow
+                        let inGraphArea = loc.x > 220 && loc.x < (state.showInspector ? win.frame.width - 320 : win.frame.width) && loc.y > 75 && loc.y < win.frame.height - 95
+                        guard inGraphArea else { return event }
                         let dy = event.scrollingDeltaY
                         if dy != 0 {
                             let factor = event.hasPreciseScrollingDeltas ? 0.004 : 0.04
@@ -239,7 +243,12 @@ struct GraphCanvasView: View {
                     state.panMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { event in
                         switch event.type {
                         case .leftMouseDown:
-                            if state.isHoveringCanvas && state.selectedTab == .graph && event.locationInWindow.y > 80 {
+                            if state.selectedTab == .graph && !state.showSettings,
+                               let win = event.window,
+                               event.locationInWindow.x > 220,
+                               event.locationInWindow.x < (state.showInspector ? win.frame.width - 320 : win.frame.width),
+                               event.locationInWindow.y > 80,
+                               event.locationInWindow.y < win.frame.height - 95 {
                                 state.panDragOrigin = event.locationInWindow
                                 state.lastPanOffset = state.canvasOffset
                             } else {

@@ -2580,7 +2580,7 @@ fn is_noisy_entity(name: &str) -> bool {
     if matches!(
         lower.as_str(),
         "you" | "we" | "they" | "it" | "this" | "that" | "these" | "those" | "other"
-            | "add" | "use" | "see" | "view" | "show" | "edit" | "open" | "click" | "save" | "note"
+            | "add" | "use" | "see" | "view" | "show" | "edit" | "open" | "click" | "save" | "note" | "left" | "right" | "top" | "bottom" | "none"
     ) || lower.starts_with("see ") || lower.starts_with("and ") || lower.starts_with("or ") {
         return true;
     }

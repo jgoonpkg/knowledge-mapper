@@ -312,11 +312,29 @@ struct QueryTraceDetailView: View {
                 }
 
                 if let trace = state.latestTrace {
-                    VStack(alignment: .leading, spacing: 8) {
+                    if state.aiSynthesizedAnswer == nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Verifiable Natural Language Answer")
+                                    .font(.headline)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button(action: { state.copyTraceAsMarkdown() }) {
+                                    Label("Copy Markdown", systemImage: "doc.on.doc")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+
+                            Text(trace.answer)
+                                .font(.system(.title3, design: .serif))
+                                .padding()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.blue.opacity(0.2), lineWidth: 1))
+                        }
+                    } else {
                         HStack {
-                            Text("Verifiable Natural Language Answer")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
                             Spacer()
                             Button(action: { state.copyTraceAsMarkdown() }) {
                                 Label("Copy Markdown", systemImage: "doc.on.doc")
@@ -324,13 +342,6 @@ struct QueryTraceDetailView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
-                        
-                        Text(trace.answer)
-                            .font(.system(.title3, design: .serif))
-                            .padding()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.blue.opacity(0.2), lineWidth: 1))
                     }
                     
                     VStack(alignment: .leading, spacing: 10) {
