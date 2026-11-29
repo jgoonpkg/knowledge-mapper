@@ -1,102 +1,34 @@
 # Cognitive Mediator (Knowledge Mapper)
 
-A macOS‑native, offline‑first application for ingesting documents, building a knowledge graph, and querying it with natural language.
+A macOS-native, offline-first application for ingesting documents, building an interactive knowledge graph, and querying it with deterministic evidence trails and optional local AI. Built with Rust, UniFFI, and SwiftUI.
 
-## Quick Start
+## Prerequisites
 
-1. **Launch the app**
-   ```bash
-   open target/release/CognitiveMediator.app
-   ```
-   or double‑click the app bundle in Finder.
+- macOS with Xcode Command Line Tools (`xcode-select --install`)
+- Rust toolchain (`cargo` / `rustup`)
+- Optional: any OpenAI-compatible local AI server (MLX, Ollama, LM Studio, `llama.cpp`, or `Local-ai-tools`)
 
-2. **Import documents**
-   * Drag‑and‑drop PDFs, DOCX, or plain‑text files onto the **Ingest** tab, or use the **+** button in the left sidebar.
-   * The app extracts entities, relationships, and (optionally) runs an offline Ollama LLM if you enable it in **Settings**.
+## Build & Run
 
-3. **Run a query**
-   * Switch to the **Query** tab, type a question like:
-     ```
-     Which fruits are mentioned and what animals like them?
-     ```
-   * Press **Enter** – the answer appears below the input, with a clickable `trace_path` that highlights the relevant nodes on the graph canvas.
+    git clone https://github.com/<your-username>/<your-repo>.git
+    cd knowledge-mapper
+    bash scripts/package_swiftui_app.sh
+    open target/release/CognitiveMediator.app
 
-4. **Export**
-   * In the **Export** tab you can copy the graph as **Mermaid**, **Markdown**, or **CSV** for use in documentation, notebooks, or spreadsheets.
+## Using the App
 
-5. **Undo**
-   * Click the ⟲ button on the top toolbar or press **⌘ Z** to revert the last action (up to 20 steps).
+- **Document Studio:** Drag and drop PDFs or text files (or paste text) to extract entities and relations into the graph.
+- **Graph Explorer:** Pan and zoom the canvas, drag nodes, filter entities live, inspect source line attributions, and switch themes (Auto/Light/Dark + accent colors) in Settings.
+- **Cognitive Trace:** Ask questions across your loaded documents to view matched graph triples, deterministic evidence spans, and optional AI-synthesized answers (with **Copy Markdown**).
+- **Save & Open:** Workspaces autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened via `Cmd+S` / `Cmd+O`.
 
-## Optional Ollama Integration
+## Optional Local AI Setup
 
-* Install Ollama (https://ollama.com) and start the server:
-  ```bash
-  ollama serve &
-  ```
-* Open **Settings** inside the app and enable **“Use Ollama for extraction (offline LLM)”**. When enabled, new documents are enriched with LLM‑generated concepts.
-
-## Building & Packaging (for developers)
-
-```bash
-# Build a release binary
-cargo build --release
-
-# Package into a macOS .app bundle (already provided)
-bash scripts/package_macos.sh
-```
-
-## Code Signing & Notarization (required for distribution)
-
-1. **Obtain a Developer ID certificate** from the Apple Developer portal and install it in your macOS keychain.
-2. **Sign the bundle** (replace `TEAMID` and `Your Name`):
-   ```bash
-   codesign --deep --force --verify --verbose \
-     --options runtime \
-     --sign "Developer ID Application: Your Name (TEAMID)" \
-     target/release/CognitiveMediator.app
-   ```
-3. **Create a zip for notarization**:
-   ```bash
-   cd target/release
-   zip -r CognitiveMediator.zip CognitiveMediator.app
-   ```
-4. **Submit for notarization** (you need an Apple ID with App Store Connect access):
-   ```bash
-   xcrun altool --notarize-app \
-     --primary-bundle-id com.yourcompany.cognitivemediator \
-     --username "YOUR_APPLE_ID@example.com" \
-     --password "@keychain:AC_PASSWORD" \
-     --file CognitiveMediator.zip
-   ```
-   *The command prints a UUID; wait for the email notification or poll with `altool --notarization-info <UUID>`.*
-5. **Staple the notarization ticket**:
-   ```bash
-   xcrun stapler staple target/release/CognitiveMediator.app
-   ```
-6. **Verify**:
-   ```bash
-   codesign --verify --deep --strict target/release/CognitiveMediator.app
-   spctl -a -t exec -vv target/release/CognitiveMediator.app
-   ```
-
-## Creating a DMG (optional distribution format)
-
-```bash
-# Ensure the signed app is present
-bash scripts/package_macos.sh
-
-# Create a compressed DMG
-hdiutil create -volname "Cognitive Mediator" \
-  -srcfolder target/release/CognitiveMediator.app \
-  -ov -format UDZO CognitiveMediator.dmg
-```
-
-Distribute `CognitiveMediator.dmg` – users simply double‑click to mount and drag the app to their **Applications** folder.
+1. Start any OpenAI-compatible server (for example, Ollama, LM Studio, `llama.cpp`, or `Local-ai-tools`).
+2. Open **Settings** (gear icon) in the toolbar and choose a preset (**MLX :8080**, **Ollama :11434**, **LM Studio :1234**, or **llama.cpp :8082**) or enter custom Chat and Embedding endpoints.
+3. Click **Test Connection** and toggle **AI** on next to **Ask Engine**.
+4. *(Optional)* Enable **Run local AI server only while app is open** and set your start/stop commands (for example `~/local-ai/bin/start-ai` and `~/local-ai/bin/stop-ai`) to auto-start on launch if offline and stop on quit when launched by the app.
 
 ## License
 
-MIT License – see `LICENSE` for details.
-
----
-
-*For any issues, open a GitHub issue or contact the maintainer.*
+MIT License — see `LICENSE` for details.

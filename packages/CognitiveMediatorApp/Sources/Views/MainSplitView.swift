@@ -574,6 +574,24 @@ struct AISettingsSheet: View {
                     .textFieldStyle(.roundedBorder)
             }
 
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Run local AI server only while app is open", isOn: $state.manageServerLifecycle)
+                    .onChange(of: state.manageServerLifecycle) { enabled in
+                        if enabled { state.startManagedServerIfNeeded() }
+                    }
+                if state.manageServerLifecycle {
+                    Text("Starts on launch if offline, and stops on quit only if launched by this app.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField("Start command (e.g. ~/local-ai/bin/start-ai)", text: $state.serverStartCommand)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Stop command (e.g. ~/local-ai/bin/stop-ai)", text: $state.serverStopCommand)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 Text("Embedding Model ID (blank = auto-detect)")
                     .font(.caption.weight(.semibold))

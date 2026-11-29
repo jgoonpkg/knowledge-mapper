@@ -93,6 +93,16 @@ public final class AppState: ObservableObject {
     public var scrollMonitor: Any? = nil
     public var panMonitor: Any? = nil
     public var panDragOrigin: CGPoint? = nil
+    @Published public var manageServerLifecycle: Bool = UserDefaults.standard.bool(forKey: "cm_manage_server") {
+        didSet { UserDefaults.standard.set(manageServerLifecycle, forKey: "cm_manage_server") }
+    }
+    @Published public var serverStartCommand: String = UserDefaults.standard.string(forKey: "cm_server_start_cmd") ?? "~/local-ai/bin/start-ai" {
+        didSet { UserDefaults.standard.set(serverStartCommand, forKey: "cm_server_start_cmd") }
+    }
+    @Published public var serverStopCommand: String = UserDefaults.standard.string(forKey: "cm_server_stop_cmd") ?? "~/local-ai/bin/stop-ai" {
+        didSet { UserDefaults.standard.set(serverStopCommand, forKey: "cm_server_stop_cmd") }
+    }
+    public var didStartManagedServer: Bool = false
     private var ingestionTask: Task<Void, Never>? = nil
 
     private var autosaveURL: URL {
@@ -105,6 +115,7 @@ public final class AppState: ObservableObject {
         self.engine = KnowledgeGraphEngine()
         DispatchQueue.main.async {
             self.loadAutoSave()
+            self.startManagedServerIfNeeded()
         }
     }
 
@@ -749,5 +760,64 @@ public final class AppState: ObservableObject {
         self.canvasOffset = offset
         self.lastScale = targetScale
         self.lastPanOffset = offset
+    }
+
+    private func modelsCheckURL() -> URL? {
+        let t = aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasSuffix("/chat/completions") { return URL(string: String(t.dropLast(17)) + "/models") }
+        if t.hasSuffix("/v1") { return URL(string: t + "/models") }
+        return URL(string: t)
+    }
+
+    private func isEndpointReachable(_ url: URL) async -> Bool {
+        var req = URLRequest(url: url, timeoutInterval: 1.5)
+        req.httpMethod = "GET"
+        guard let (_, resp) = try? await URLSession.shared.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    public func startManagedServerIfNeeded() {
+        guard manageServerLifecycle else { return }
+        let cmd = serverStartCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else { return }
+        Task {
+            if let url = modelsCheckURL(), await isEndpointReachable(url) {
+                await MainActor.run {
+                    self.didStartManagedServer = false
+                    if self.aiConnectionStatus.isEmpty { self.aiConnectionStatus = "Connected to running AI server" }
+                }
+                return
+            }
+            await MainActor.run {
+                self.didStartManagedServer = true
+                self.aiConnectionStatus = "Starting local AI server..."
+            }
+            let code = await Task.detached(priority: .utility) { () -> Int32 in
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                p.arguments = ["-lc", cmd]
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                do { try p.run(); p.waitUntilExit(); return p.terminationStatus } catch { return -1 }
+            }.value
+            await MainActor.run {
+                if code == 0 { self.aiConnectionStatus = "Local AI server started" }
+                else { self.didStartManagedServer = false; self.aiConnectionStatus = "Failed to start server (exit \(code))" }
+            }
+        }
+    }
+
+    public func stopManagedServerSync() {
+        guard manageServerLifecycle, didStartManagedServer else { return }
+        let cmd = serverStopCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else { return }
+        didStartManagedServer = false
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-lc", cmd]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
     }
 }
