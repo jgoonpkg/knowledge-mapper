@@ -35,6 +35,8 @@ public final class AppState: ObservableObject {
     @Published public var latestTrace: QueryTraceBridge? = nil
     @Published public var isQuerying: Bool = false
     @Published public var queryError: String? = nil
+    @Published public var aiSynthesizedAnswer: String? = nil
+    @Published public var aiAnswerNote: String? = nil
 
     @Published public var ingestedTitle: String = ""
     @Published public var ingestedContent: String = ""
@@ -194,13 +196,39 @@ public final class AppState: ObservableObject {
         return (nil, nil)
     }
 
+    private func stripTOCLines(_ pageText: String) -> String? {
+        let lines = pageText.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return nil }
+
+        var tocLike = 0
+        var kept: [String] = []
+        for line in lines {
+            let hasDotLeader = line.contains("...") || line.contains("…")
+            let parts = line.split(separator: " ")
+            let endsWithPageNum = parts.count >= 2 && parts.last!.allSatisfy(\.isNumber)
+            if hasDotLeader || endsWithPageNum {
+                tocLike += 1
+            } else {
+                kept.append(line)
+            }
+        }
+        // Skip page if most lines look like a Table of Contents
+        if Double(tocLike) / Double(lines.count) > 0.45 {
+            return nil
+        }
+        return kept.isEmpty ? nil : kept.joined(separator: "\n")
+    }
+
     @MainActor
     public func ingestFile(url: URL) {
+        self.ingestionTask?.cancel()
         self.isIngesting = true
         self.ingestionMessage = "Reading \(url.lastPathComponent)..."
         self.selectedTab = .graph
+        let runAI = self.useAIExtract
 
-        self.ingestionTask?.cancel()
         self.ingestionTask = Task.detached(priority: .userInitiated) {
             let accessing = url.startAccessingSecurityScopedResource()
             defer {
@@ -210,12 +238,26 @@ public final class AppState: ObservableObject {
                 var wasTruncated = false
                 let rawText: String
                 if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
-                    let maxPages = min(pdf.pageCount, 30)
-                    if pdf.pageCount > 30 { wasTruncated = true }
+                    let scanLimit = min(pdf.pageCount, 60)
                     var pages: [String] = []
-                    for idx in 0..<maxPages {
-                        if let pageText = pdf.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
-                            pages.append(pageText)
+                    for idx in 0..<scanLimit {
+                        if Task.isCancelled { return }
+                        if let rawPage = pdf.page(at: idx)?.string,
+                           let cleanPage = self.stripTOCLines(rawPage) {
+                            pages.append(cleanPage)
+                            if pages.count >= 30 {
+                                wasTruncated = pdf.pageCount > idx + 1
+                                break
+                            }
+                        }
+                    }
+                    if pages.isEmpty {
+                        // Fallback if PDF was short/unusual
+                        let fallbackLimit = min(pdf.pageCount, 15)
+                        for idx in 0..<fallbackLimit {
+                            if let p = pdf.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+                                pages.append(p)
+                            }
                         }
                     }
                     rawText = pages.joined(separator: "\n\n")
@@ -233,12 +275,27 @@ public final class AppState: ObservableObject {
 
                 let title = url.deletingPathExtension().lastPathComponent
                 let docId = "file-\(url.lastPathComponent)"
-                let suffix = wasTruncated ? " (capped at 30 pages / 60K chars)" : ""
+                var finalContent = text
+                var suffix = wasTruncated ? " (capped at 30 content pages / 60K chars)" : ""
+
+                if runAI && !Task.isCancelled {
+                    await MainActor.run {
+                        self.ingestionMessage = "Extracting entities from '\(title)' via MLX (:8080)..."
+                    }
+                    let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(text.prefix(6000)))
+                    if Task.isCancelled { return }
+                    if let extracted = extracted {
+                        finalContent = extracted
+                        if let rate = tokPerSec { suffix = " (\(rate))" }
+                    } else {
+                        suffix += " (MLX offline; used standard parser)"
+                    }
+                }
 
                 await MainActor.run {
                     self.ingestedTitle = title
-                    self.ingestedContent = text
-                    self.ingestText(docId: docId, title: title, content: text, noteSuffix: suffix)
+                    self.ingestedContent = finalContent
+                    self.ingestText(docId: docId, title: title, content: finalContent, noteSuffix: suffix)
                 }
             } catch {
                 await MainActor.run {
@@ -321,6 +378,8 @@ public final class AppState: ObservableObject {
         self.selectedEdge = nil
         self.latestTrace = nil
         self.queryError = nil
+        self.aiSynthesizedAnswer = nil
+        self.aiAnswerNote = nil
         self.documentsCount = 0
         self.nodesCount = 0
         self.edgesCount = 0
@@ -401,22 +460,172 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func executeQuery() {
-        guard !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
         self.isQuerying = true
         self.queryError = nil
-        defer { self.isQuerying = false }
+        self.aiSynthesizedAnswer = nil
+        self.aiAnswerNote = nil
 
+        var triples: [String] = []
+        var spans: [String] = []
         do {
-            let trace = try engine.query(question: self.currentQuery)
+            let trace = try engine.query(question: q)
             self.latestTrace = trace
             if let firstNodeId = trace.matchedNodes.first {
                 self.selectedNode = self.nodes.first(where: { $0.id == firstNodeId })
             }
             self.zoomToFitMatchedNodes()
+            triples = trace.matchedTriples.map { "\($0.source) -\($0.relation)-> \($0.target)" }
+            spans = trace.tracePath.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" }
         } catch {
-            self.queryError = error.localizedDescription
             self.latestTrace = nil
+            if !useAIExtract {
+                self.queryError = error.localizedDescription
+            }
         }
+
+        if useAIExtract {
+            let docs = self.loadedDocuments
+            let tCopy = triples
+            let sCopy = spans
+            Task.detached(priority: .userInitiated) {
+                let (ans, note) = await self.synthesizeAnswerWithLocalStack(question: q, triples: tCopy, spans: sCopy, docs: docs)
+                await MainActor.run {
+                    self.aiSynthesizedAnswer = ans
+                    self.aiAnswerNote = note
+                    if ans != nil { self.queryError = nil }
+                    self.isQuerying = false
+                }
+            }
+            return
+        }
+        self.isQuerying = false
+    }
+
+    private func resolveEmbeddingModel(chatEndpoint: String) async -> String? {
+        let modelsURLStr = chatEndpoint.replacingOccurrences(of: "/chat/completions", with: "/models")
+        guard let url = URL(string: modelsURLStr),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["data"] as? [[String: Any]],
+              let embed = list.first(where: { ($0["id"] as? String)?.lowercased().contains("embed") == true }),
+              let id = embed["id"] as? String else { return nil }
+        return id
+    }
+
+    private func fetchEmbedding(text: String, embedURL: URL, model: String) async -> [Double]? {
+        let payload: [String: Any] = ["model": model, "input": text]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        var req = URLRequest(url: embedURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        req.timeoutInterval = 10
+        guard let (respData, _) = try? await URLSession.shared.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+              let arr = json["data"] as? [[String: Any]],
+              let vec = arr.first?["embedding"] as? [Double] else { return nil }
+        return vec
+    }
+
+    private func cosineSim(_ a: [Double], _ b: [Double]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return -1 }
+        var dot = 0.0, na = 0.0, nb = 0.0
+        for i in 0..<a.count {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        let denom = sqrt(na) * sqrt(nb)
+        return denom > 0 ? dot / denom : -1
+    }
+
+    private func topSemanticChunks(question: String, docs: [StoredDocument], chatEndpoint: String) async -> [String] {
+        guard !docs.isEmpty,
+              let embedModel = await resolveEmbeddingModel(chatEndpoint: chatEndpoint),
+              let embedURL = URL(string: chatEndpoint.replacingOccurrences(of: "/chat/completions", with: "/embeddings")),
+              let qVec = await fetchEmbedding(text: question, embedURL: embedURL, model: embedModel) else {
+            return []
+        }
+
+        var chunks: [(String, String)] = []
+        for doc in docs {
+            let paras = doc.content.components(separatedBy: "\n\n").filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).count > 40 }
+            for p in paras.prefix(30) {
+                chunks.append((doc.title, String(p.prefix(600))))
+            }
+        }
+        var scored: [(Double, String)] = []
+        for (title, chunk) in chunks.prefix(24) {
+            if let cVec = await fetchEmbedding(text: chunk, embedURL: embedURL, model: embedModel) {
+                scored.append((cosineSim(qVec, cVec), "[\(title)] \(chunk)"))
+            }
+        }
+        return scored.sorted { $0.0 > $1.0 }.prefix(3).map(\.1)
+    }
+
+    private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument]) async -> (String?, String?) {
+        let endpoint = ProcessInfo.processInfo.environment["CM_AI_URL"] ?? "http://127.0.0.1:8080/v1/chat/completions"
+        guard let url = URL(string: endpoint) else { return (nil, nil) }
+
+        var contextParts: [String] = []
+        if !triples.isEmpty { contextParts.append("Graph Triples:\n" + triples.prefix(12).joined(separator: "\n")) }
+        if !spans.isEmpty { contextParts.append("Evidence Spans:\n" + spans.prefix(6).joined(separator: "\n")) }
+
+        var usedSemanticFallback = false
+        if spans.count < 2 && !docs.isEmpty {
+            let semantic = await topSemanticChunks(question: question, docs: docs, chatEndpoint: endpoint)
+            if !semantic.isEmpty {
+                usedSemanticFallback = true
+                contextParts.append("Semantic Excerpts:\n" + semantic.joined(separator: "\n---\n"))
+            }
+        }
+
+        if contextParts.isEmpty {
+            return ("Not enough context in your loaded documents to answer that. Try dropping a relevant document or pasting text in Document Studio.", "No matching graph or document context")
+        }
+
+        let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
+        let prompt = "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"
+        let body: [String: Any] = [
+            "model": modelId,
+            "messages": [
+                [
+                    "role": "system",
+                    "content": "Answer the user's question concisely using ONLY the provided context. If the context does not contain enough information to answer, clearly say what is missing instead of guessing."
+                ],
+                ["role": "user", "content": prompt]
+            ],
+            "max_tokens": 450,
+            "temperature": 0.2
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, nil) }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        req.timeoutInterval = 30
+
+        let started = Date()
+        do {
+            let (respData, _) = try await URLSession.shared.data(for: req)
+            let elapsed = max(Date().timeIntervalSince(started), 0.01)
+            if let json = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
+               let choices = json["choices"] as? [[String: Any]],
+               let msg = choices.first?["message"] as? [String: Any],
+               let content = msg["content"] as? String {
+                var note = usedSemanticFallback ? "Graph + Embedder + MLX" : "Graph + MLX"
+                if let usage = json["usage"] as? [String: Any],
+                   let toks = usage["completion_tokens"] as? Int, toks > 0 {
+                    note += String(format: " (%d tok @ %.1f tok/s)", toks, Double(toks) / elapsed)
+                }
+                return (content.trimmingCharacters(in: .whitespacesAndNewlines), note)
+            }
+        } catch {
+            return (nil, "MLX (:8080) offline — showing deterministic trace only")
+        }
+        return (nil, nil)
     }
 
     @MainActor

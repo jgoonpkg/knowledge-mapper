@@ -102,6 +102,11 @@ struct MainSplitView: View {
                             state.executeQuery()
                         }
                     
+                    Toggle("MLX", isOn: $state.useAIExtract)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .help("Use local MLX (:8080) + Embedder for extraction and grounded answers")
+
                     if state.isQuerying {
                         ProgressView()
                             .controlSize(.small)
@@ -257,6 +262,28 @@ struct QueryTraceDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if let aiAns = state.aiSynthesizedAnswer {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("Local AI Grounded Answer", systemImage: "cpu")
+                                .font(.headline)
+                                .foregroundStyle(.teal)
+                            Spacer()
+                            if let note = state.aiAnswerNote {
+                                Text(note)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(aiAns)
+                            .font(.body)
+                            .padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.teal.opacity(0.25), lineWidth: 1))
+                    }
+                }
+
                 if let trace = state.latestTrace {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Verifiable Natural Language Answer")
