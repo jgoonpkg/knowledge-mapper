@@ -118,10 +118,28 @@ public final class AppState: ObservableObject {
         }
     }
 
+    private func resolveOpenAIModel(baseEndpoint: String) async -> String {
+        if let envModel = ProcessInfo.processInfo.environment["CM_AI_MODEL"], !envModel.isEmpty {
+            return envModel
+        }
+        let modelsURLStr = baseEndpoint.replacingOccurrences(of: "/chat/completions", with: "/models")
+        if let modelsURL = URL(string: modelsURLStr),
+           let (data, _) = try? await URLSession.shared.data(from: modelsURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let list = json["data"] as? [[String: Any]],
+           let first = list.first(where: { ($0["id"] as? String)?.contains("embed") == false }) ?? list.first,
+           let id = first["id"] as? String {
+            return id
+        }
+        return "default"
+    }
+
     private func extractTriplesWithMLX(text: String) async -> String? {
-        guard let url = URL(string: "http://127.0.0.1:8080/v1/chat/completions") else { return nil }
+        let endpoint = ProcessInfo.processInfo.environment["CM_AI_URL"] ?? "http://127.0.0.1:8080/v1/chat/completions"
+        guard let url = URL(string: endpoint) else { return nil }
+        let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
         let body: [String: Any] = [
-            "model": "/Users/admin/local-ai/models/main-vlm",
+            "model": modelId,
             "messages": [
                 [
                     "role": "system",

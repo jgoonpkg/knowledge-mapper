@@ -261,7 +261,7 @@ fn find_sidecar_script() -> Option<String> {
                 v.push(contents.join("Resources/scripts/mlx_sidecar.py"));
             }
         }
-        v.push(std::path::PathBuf::from("/Users/admin/knowledge-mapper/scripts/mlx_sidecar.py"));
+        v.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/mlx_sidecar.py"));
         v
     };
     candidates.into_iter().find(|p| p.exists())
@@ -522,7 +522,7 @@ pub fn find_mlx_runner_script() -> Option<String> {
     }
 
     // 3. Fallback absolute project path
-    let project_fallback = std::path::Path::new("/Users/admin/knowledge-mapper/scripts/mlx_runner.py");
+    let project_fallback = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/mlx_runner.py");
     if project_fallback.exists() {
         return Some(project_fallback.to_string_lossy().to_string());
     }
