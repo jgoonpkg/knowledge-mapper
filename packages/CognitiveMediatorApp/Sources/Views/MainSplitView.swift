@@ -37,6 +37,20 @@ struct MainSplitView: View {
                     }
                 }
                 
+                Section("Loaded Documents") {
+                    if state.loadedDocuments.isEmpty {
+                        Text("None yet")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(state.loadedDocuments) { doc in
+                            Label(doc.title, systemImage: "doc.text")
+                                .font(.caption)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
                 Section("Knowledge Metrics") {
                     LabeledContent("Documents", value: "\(state.documentsCount)")
                     LabeledContent("Entities", value: "\(state.nodesCount)")
@@ -129,6 +143,15 @@ struct MainSplitView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button(action: { state.openWorkspace() }) {
+                    Label("Open", systemImage: "folder")
+                }
+                Button(action: { state.saveWorkspaceAs() }) {
+                    Label("Save As", systemImage: "square.and.arrow.down")
+                }
+                Button(action: { state.clearGraph() }) {
+                    Label("Clear", systemImage: "trash")
+                }
                 Picker("View", selection: $state.selectedTab) {
                     ForEach(AppTab.allCases) { tab in
                         Image(systemName: tab.icon).tag(tab)

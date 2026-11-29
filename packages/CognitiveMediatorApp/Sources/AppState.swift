@@ -1,27 +1,43 @@
+import AppKit
+import PDFKit
 import Foundation
 import Combine
+import UniformTypeIdentifiers
 import CognitiveMediatorCore
 
+public struct StoredDocument: Codable, Identifiable {
+    public let id: String
+    public let title: String
+    public let content: String
+}
+
+public struct StoredPoint: Codable {
+    public let x: Double
+    public let y: Double
+}
+
+public struct SavedWorkspace: Codable {
+    public let documents: [StoredDocument]
+    public let positions: [String: StoredPoint]
+}
+
 public final class AppState: ObservableObject {
-    public let engine: KnowledgeGraphEngine
+    public private(set) var engine: KnowledgeGraphEngine
 
     @Published public var nodes: [NodeBridge] = []
     @Published public var edges: [EdgeBridge] = []
+    @Published public var loadedDocuments: [StoredDocument] = []
     @Published public var selectedNode: NodeBridge? = nil
     @Published public var selectedEdge: EdgeBridge? = nil
     @Published public var showInspector: Bool = true
 
-    @Published public var currentQuery: String = "What connects to Ableton Live?"
+    @Published public var currentQuery: String = ""
     @Published public var latestTrace: QueryTraceBridge? = nil
     @Published public var isQuerying: Bool = false
     @Published public var queryError: String? = nil
 
-    @Published public var ingestedTitle: String = "Ableton Live Overview"
-    @Published public var ingestedContent: String = """
-    Ableton Live was created by Gerhard Behles and Robert Henke in 2001. Live features a non-linear Session View for real-time clip launching and an Arrangement View for traditional multitrack recording.
-    The audio engine utilizes complex warping algorithms developed by Ableton to synchronize audio clips to the master project tempo. Live integrates Max for Live, which was co-developed with Cycling '74. Max for Live enables users to build custom synthesizer instruments, MIDI sequencers, and audio analysis devices.
-    In 2015, Ableton introduced the Push hardware controller. Push connects to Live over USB to control drum racks, melodic step sequencers, and device parameters directly from touch-sensitive pads. Operator is a frequency modulation synthesizer built into Live Suite, conceived by Robert Henke to deliver 4-operator FM synthesis within a clean graphical interface.
-    """
+    @Published public var ingestedTitle: String = ""
+    @Published public var ingestedContent: String = ""
     @Published public var isIngesting: Bool = false
     @Published public var ingestionMessage: String? = nil
 
@@ -40,10 +56,16 @@ public final class AppState: ObservableObject {
     public var dragStartPositions: [String: CGPoint] = [:]
     public var canvasSize: CGSize = CGSize(width: 800, height: 600)
 
+    private var autosaveURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("CognitiveMediator", isDirectory: true).appendingPathComponent("autosave.json")
+    }
+
     public init() {
         self.engine = KnowledgeGraphEngine()
         DispatchQueue.main.async {
-            self.ingestDefaultDocument()
+            self.loadAutoSave()
         }
     }
 
@@ -65,11 +87,15 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func ingestDefaultDocument() {
-        let slug = self.ingestedTitle
-            .lowercased()
-            .replacingOccurrences(of: " ", with: "-")
-        let docId = slug.isEmpty ? "doc-\(Int(Date().timeIntervalSince1970))" : "doc-\(slug)"
-        ingestText(docId: docId, title: self.ingestedTitle, content: self.ingestedContent)
+        let title = self.ingestedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = self.ingestedContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else {
+            self.ingestionMessage = "Paste or drop some text first."
+            return
+        }
+        let finalTitle = title.isEmpty ? "Untitled Note" : title
+        let slug = finalTitle.lowercased().replacingOccurrences(of: " ", with: "-")
+        ingestText(docId: "doc-\(slug)-\(Int(Date().timeIntervalSince1970))", title: finalTitle, content: content)
     }
 
     @MainActor
@@ -79,7 +105,18 @@ public final class AppState: ObservableObject {
             if accessing { url.stopAccessingSecurityScopedResource() }
         }
         do {
-            let text = try String(contentsOf: url, encoding: .utf8)
+            let text: String
+            if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
+                var pages: [String] = []
+                for idx in 0..<pdf.pageCount {
+                    if let pageText = pdf.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
+                        pages.append(pageText)
+                    }
+                }
+                text = pages.joined(separator: "\n\n")
+            } else {
+                text = try String(contentsOf: url, encoding: .utf8)
+            }
             let title = url.deletingPathExtension().lastPathComponent
             self.ingestedTitle = title
             self.ingestedContent = text
@@ -101,11 +138,108 @@ public final class AppState: ObservableObject {
                 content: content,
                 config: nil
             )
+            if let idx = loadedDocuments.firstIndex(where: { $0.id == docId }) {
+                loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content)
+            } else {
+                loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
+            }
             self.ingestionMessage = "Ingested '\(title)': \(stats.entityCount) entities & \(stats.relationshipCount) relationships"
             self.refreshGraph()
-            self.executeQuery()
+            self.autoSave()
+            if !self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.executeQuery()
+            }
         } catch {
             self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    public func clearGraph() {
+        self.engine = KnowledgeGraphEngine()
+        self.nodes = []
+        self.edges = []
+        self.loadedDocuments = []
+        self.nodePositions = [:]
+        self.selectedNode = nil
+        self.selectedEdge = nil
+        self.latestTrace = nil
+        self.queryError = nil
+        self.documentsCount = 0
+        self.nodesCount = 0
+        self.edgesCount = 0
+        self.canvasScale = 1.0
+        self.canvasOffset = .zero
+        self.lastScale = 1.0
+        self.lastPanOffset = .zero
+        self.ingestionMessage = "Cleared graph."
+        self.autoSave()
+    }
+
+    @MainActor
+    public func autoSave() {
+        saveWorkspace(to: autosaveURL)
+    }
+
+    @MainActor
+    public func loadAutoSave() {
+        guard FileManager.default.fileExists(atPath: autosaveURL.path) else { return }
+        loadWorkspace(from: autosaveURL)
+    }
+
+    @MainActor
+    public func saveWorkspaceAs() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "KnowledgeGraph.json"
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            saveWorkspace(to: url)
+            self.ingestionMessage = "Saved graph to \(url.lastPathComponent)"
+        }
+    }
+
+    @MainActor
+    public func openWorkspace() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            loadWorkspace(from: url)
+            self.ingestionMessage = "Opened \(url.lastPathComponent)"
+        }
+    }
+
+    @MainActor
+    private func saveWorkspace(to url: URL) {
+        let positions = nodePositions.mapValues { StoredPoint(x: Double($0.x), y: Double($0.y)) }
+        let payload = SavedWorkspace(documents: loadedDocuments, positions: positions)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(payload)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            print("Failed to save workspace: \(error)")
+        }
+    }
+
+    @MainActor
+    private func loadWorkspace(from url: URL) {
+        do {
+            let data = try Data(contentsOf: url)
+            let payload = try JSONDecoder().decode(SavedWorkspace.self, from: data)
+            self.engine = KnowledgeGraphEngine()
+            self.loadedDocuments = payload.documents
+            self.selectedNode = nil
+            self.latestTrace = nil
+            for doc in payload.documents {
+                _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.content, config: nil)
+            }
+            self.nodePositions = payload.positions.mapValues { CGPoint(x: $0.x, y: $0.y) }
+            self.refreshGraph()
+        } catch {
+            self.ingestionMessage = "Failed to load workspace: \(error.localizedDescription)"
         }
     }
 

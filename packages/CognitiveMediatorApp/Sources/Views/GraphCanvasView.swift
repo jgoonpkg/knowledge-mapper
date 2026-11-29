@@ -70,6 +70,14 @@ struct GraphCanvasView: View {
                             }
 
                             context.stroke(path, with: .color(strokeColor), lineWidth: lineWidth)
+
+                        if (selectedID != nil && isSelectedEdge) || (selectedID == nil && isTraceHighlighted) {
+                            let labelPos = CGPoint(x: (pFrom.x + pTo.x) / 2, y: (pFrom.y + pTo.y) / 2 - 12)
+                            let text = Text(edge.relation)
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundColor(selectedID != nil ? .blue : .cyan)
+                            context.draw(text, at: labelPos, anchor: .center)
+                        }
                         }
                     }
                     .drawingGroup()
@@ -111,6 +119,7 @@ struct GraphCanvasView: View {
                                     }
                                     .onEnded { _ in
                                         state.dragStartPositions.removeValue(forKey: node.id)
+                                        state.autoSave()
                                     }
                             )
                         }
@@ -118,6 +127,23 @@ struct GraphCanvasView: View {
                 }
                 .scaleEffect(state.canvasScale)
                 .offset(state.canvasOffset)
+
+                if state.nodes.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "doc.badge.plus")
+                            .font(.system(size: 36))
+                            .foregroundStyle(.secondary)
+                        Text("Knowledge Graph is Empty")
+                            .font(.headline)
+                        Text("Drop a .txt or .md file anywhere here, or switch to Document Studio to ingest text.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 320)
+                    }
+                    .padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
 
                 // Floating HUD Controls (pinned at bottom)
                 VStack {
@@ -187,20 +213,86 @@ struct GraphCanvasView: View {
 
     private func arrangeNodes(in size: CGSize) {
         let count = state.nodes.count
-        guard count > 0 else { return }
+        guard count > 0, size.width > 40, size.height > 40 else { return }
 
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let radius = min(size.width, size.height) * 0.38
+        let padX: CGFloat = 90
+        let padY: CGFloat = 70
+        let usableW = max(size.width - padX * 2, 120)
+        let usableH = max(size.height - padY * 2, 120)
 
-        var newPositions: [String: CGPoint] = [:]
+        // Seed initial positions in a small spiral so layout is deterministic
+        var pos: [String: CGPoint] = [:]
+        let initRadius = min(usableW, usableH) * 0.32
         for (idx, node) in state.nodes.enumerated() {
             let angle = (Double(idx) / Double(count)) * 2 * .pi
-            let x = center.x + CGFloat(cos(angle)) * radius
-            let y = center.y + CGFloat(sin(angle)) * radius
-            newPositions[node.id] = CGPoint(x: x, y: y)
+            let r = initRadius * (0.55 + 0.45 * Double((idx % 3) + 1) / 3.0)
+            pos[node.id] = CGPoint(
+                x: center.x + CGFloat(cos(angle) * r),
+                y: center.y + CGFloat(sin(angle) * r)
+            )
         }
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.75)) {
-            state.nodePositions = newPositions
+
+        // Force-directed spring simulation (repulsion + edge attraction + gentle centering)
+        let area = usableW * usableH
+        let k = max(85.0, sqrt(area / CGFloat(count)) * 0.85)
+        let iterations = count > 80 ? 35 : 70
+        let ids = state.nodes.map(\.id)
+
+        for iter in 0..<iterations {
+            var disp: [String: CGPoint] = Dictionary(uniqueKeysWithValues: ids.map { ($0, .zero) })
+            let stepLimit = max(4.0, (min(usableW, usableH) * 0.14) * (1.0 - CGFloat(iter) / CGFloat(iterations)))
+
+            // Pairwise repulsion
+            for i in 0..<ids.count {
+                let idA = ids[i]
+                guard let pA = pos[idA] else { continue }
+                for j in (i + 1)..<ids.count {
+                    let idB = ids[j]
+                    guard let pB = pos[idB] else { continue }
+                    let dx = pA.x - pB.x
+                    let dy = pA.y - pB.y
+                    let dist = max(sqrt(dx * dx + dy * dy), 1.0)
+                    let force = (k * k) / dist
+                    let fx = (dx / dist) * force
+                    let fy = (dy / dist) * force
+                    disp[idA]!.x += fx
+                    disp[idA]!.y += fy
+                    disp[idB]!.x -= fx
+                    disp[idB]!.y -= fy
+                }
+            }
+
+            // Edge spring attraction
+            for edge in state.edges {
+                guard let pA = pos[edge.from], let pB = pos[edge.to], edge.from != edge.to else { continue }
+                let dx = pA.x - pB.x
+                let dy = pA.y - pB.y
+                let dist = max(sqrt(dx * dx + dy * dy), 1.0)
+                let force = (dist * dist) / (k * 1.15)
+                let fx = (dx / dist) * force
+                let fy = (dy / dist) * force
+                disp[edge.from]!.x -= fx
+                disp[edge.from]!.y -= fy
+                disp[edge.to]!.x += fx
+                disp[edge.to]!.y += fy
+            }
+
+            // Gentle gravity toward center + clamp within viewport
+            for id in ids {
+                guard var p = pos[id], var d = disp[id] else { continue }
+                d.x += (center.x - p.x) * 0.06
+                d.y += (center.y - p.y) * 0.06
+                let mag = max(sqrt(d.x * d.x + d.y * d.y), 1.0)
+                let clamped = min(mag, stepLimit)
+                p.x = min(max(p.x + (d.x / mag) * clamped, padX), size.width - padX)
+                p.y = min(max(p.y + (d.y / mag) * clamped, padY), size.height - padY)
+                pos[id] = p
+            }
+        }
+
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.78)) {
+            state.nodePositions = pos
         }
     }
 }
