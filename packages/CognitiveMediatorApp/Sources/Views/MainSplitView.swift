@@ -81,6 +81,40 @@ struct MainSplitView: View {
                     }
                 }
 
+                Section("Chat History") {
+                    if state.chatSessions.isEmpty {
+                        Text("No saved chats")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(state.chatSessions) { session in
+                            HStack(spacing: 6) {
+                                Button(action: { state.selectChat(id: session.id) }) {
+                                    Label(session.title, systemImage: "bubble.left")
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                        .foregroundColor(state.activeChatId == session.id ? .blue : .primary)
+                                }
+                                .buttonStyle(.plain)
+                                Spacer()
+                                Button(action: { state.deleteChat(id: session.id) }) {
+                                    Image(systemName: "trash")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Delete chat permanently")
+                            }
+                        }
+                        Button(action: { state.deleteAllChats() }) {
+                            Label("Clear All History", systemImage: "trash.slash")
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
                 Section("Knowledge Metrics") {
                     LabeledContent("Documents", value: "\(state.documentsCount)")
                     LabeledContent("Entities", value: "\(state.nodesCount)")

@@ -27,12 +27,20 @@ public struct SemanticExcerpt: Identifiable {
     public let text: String
 }
 
-public struct ChatMessage: Identifiable {
+public struct ChatMessage: Codable, Identifiable {
     public let id: UUID
     public let isUser: Bool
     public let text: String
     public let note: String?
     public let scopeTitle: String?
+}
+
+public struct ChatSession: Codable, Identifiable {
+    public let id: UUID
+    public var title: String
+    public let createdAt: Date
+    public var updatedAt: Date
+    public var messages: [ChatMessage]
 }
 
 public struct StoredPoint: Codable {
@@ -63,6 +71,8 @@ public final class AppState: ObservableObject {
     @Published public var aiAnswerNote: String? = nil
     @Published public var latestSemanticExcerpts: [SemanticExcerpt] = []
     @Published public var chatMessages: [ChatMessage] = []
+    @Published public var chatSessions: [ChatSession] = []
+    @Published public var activeChatId: UUID? = nil
     @Published public var showTraceDetails: Bool = false
 
     @Published public var ingestedTitle: String = ""
@@ -144,10 +154,15 @@ public final class AppState: ObservableObject {
         autosaveURL.deletingLastPathComponent().appendingPathComponent("chunks.json")
     }
 
+    private var chatsCacheURL: URL {
+        autosaveURL.deletingLastPathComponent().appendingPathComponent("chats.json")
+    }
+
     public init() {
         self.engine = KnowledgeGraphEngine()
         DispatchQueue.main.async {
             self.loadAutoSave()
+            self.loadChats()
             self.startManagedServerIfNeeded()
         }
     }
@@ -588,7 +603,75 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    public func saveChats() {
+        let snapshot = self.chatSessions
+        let url = self.chatsCacheURL
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    @MainActor
+    public func loadChats() {
+        guard let data = try? Data(contentsOf: chatsCacheURL),
+              let loaded = try? JSONDecoder().decode([ChatSession].self, from: data) else { return }
+        self.chatSessions = loaded.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    @MainActor
+    private func syncActiveChat(titleHint: String? = nil) {
+        let now = Date()
+        if let activeId = self.activeChatId,
+           let idx = self.chatSessions.firstIndex(where: { $0.id == activeId }) {
+            var session = self.chatSessions.remove(at: idx)
+            session.messages = self.chatMessages
+            session.updatedAt = now
+            self.chatSessions.insert(session, at: 0)
+        } else if !self.chatMessages.isEmpty {
+            let rawTitle = (titleHint ?? self.chatMessages.first?.text ?? "New Chat").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = rawTitle.count > 42 ? String(rawTitle.prefix(42)) + "..." : rawTitle
+            let session = ChatSession(id: UUID(), title: title, createdAt: now, updatedAt: now, messages: self.chatMessages)
+            self.activeChatId = session.id
+            self.chatSessions.insert(session, at: 0)
+        }
+        saveChats()
+    }
+
+    @MainActor
+    public func selectChat(id: UUID) {
+        guard let session = self.chatSessions.first(where: { $0.id == id }) else { return }
+        self.selectedTab = .query
+        self.activeChatId = session.id
+        self.chatMessages = session.messages
+        self.latestTrace = nil
+        self.latestSemanticExcerpts = []
+        self.queryError = nil
+        self.aiSynthesizedAnswer = session.messages.last(where: { !$0.isUser })?.text
+        self.aiAnswerNote = session.messages.last(where: { !$0.isUser })?.note
+    }
+
+    @MainActor
+    public func deleteChat(id: UUID) {
+        self.chatSessions.removeAll { $0.id == id }
+        saveChats()
+        if self.activeChatId == id {
+            clearChat()
+        }
+    }
+
+    @MainActor
+    public func deleteAllChats() {
+        self.chatSessions = []
+        try? FileManager.default.removeItem(at: chatsCacheURL)
+        clearChat()
+    }
+
+    @MainActor
     public func clearChat() {
+        self.activeChatId = nil
         self.chatMessages = []
         self.aiSynthesizedAnswer = nil
         self.aiAnswerNote = nil
@@ -607,6 +690,7 @@ public final class AppState: ObservableObject {
         let scopeTitle = activeDocId.flatMap { id in self.loadedDocuments.first(where: { $0.id == id })?.title }
 
         self.chatMessages.append(ChatMessage(id: UUID(), isUser: true, text: q, note: nil, scopeTitle: scopeTitle))
+        self.syncActiveChat(titleHint: q)
         self.currentQuery = ""
         self.isQuerying = true
         self.queryError = nil
@@ -627,6 +711,7 @@ public final class AppState: ObservableObject {
             spans = trace.tracePath.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" }
             if !useAIExtract {
                 self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: trace.answer, note: "Deterministic Graph", scopeTitle: scopeTitle))
+                self.syncActiveChat()
             }
         } catch {
             self.latestTrace = nil
@@ -656,6 +741,7 @@ public final class AppState: ObservableObject {
                     if let ans = ans {
                         self.queryError = nil
                         self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: ans, note: note, scopeTitle: scopeTitle))
+                        self.syncActiveChat()
                     } else if let note = note {
                         self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: note, note: "Offline", scopeTitle: scopeTitle))
                     }
