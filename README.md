@@ -10,7 +10,7 @@ A macOS-native, offline-first application for ingesting documents, building an i
 
 ## Build & Run
 
-    git clone https://github.com/<your-username>/<your-repo>.git
+    git clone https://github.com/jgoonpkg/knowledge-mapper.git
     cd knowledge-mapper
     bash scripts/package_swiftui_app.sh
     open target/release/CognitiveMediator.app
