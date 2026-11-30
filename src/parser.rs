@@ -638,16 +638,48 @@ pub fn chunk_text_for_ingestion(text: &str, target_chars: usize) -> Vec<(std::op
         let para_start = cursor;
         let para_end = cursor + para.len();
         if !para.trim().is_empty() {
-            match buf {
-                Some((bs, be, bl)) if para_end - bs > target => {
+            if para.trim().len() > target * 3 / 2 {
+                if let Some((bs, be, bl)) = buf.take() {
                     chunks.push((bs..be, bl));
-                    buf = Some((para_start, para_end, line));
                 }
-                Some((bs, _, bl)) => {
-                    buf = Some((bs, para_end, bl));
+                let sents = split_sentences(para);
+                if sents.is_empty() {
+                    chunks.push((para_start..para_end, line));
+                } else {
+                    let mut sub_buf: Option<(usize, usize, usize)> = None;
+                    for s_range in sents {
+                        let s_start = para_start + s_range.start;
+                        let s_end = para_start + s_range.end;
+                        let s_line = line + para[..s_range.start].matches('\n').count();
+                        match sub_buf {
+                            Some((bs, be, bl)) if s_end - bs > target => {
+                                chunks.push((bs..be, bl));
+                                sub_buf = Some((s_start, s_end, s_line));
+                            }
+                            Some((bs, _, bl)) => {
+                                sub_buf = Some((bs, s_end, bl));
+                            }
+                            None => {
+                                sub_buf = Some((s_start, s_end, s_line));
+                            }
+                        }
+                    }
+                    if let Some((bs, be, bl)) = sub_buf {
+                        chunks.push((bs..be, bl));
+                    }
                 }
-                None => {
-                    buf = Some((para_start, para_end, line));
+            } else {
+                match buf {
+                    Some((bs, be, bl)) if para_end - bs > target => {
+                        chunks.push((bs..be, bl));
+                        buf = Some((para_start, para_end, line));
+                    }
+                    Some((bs, _, bl)) => {
+                        buf = Some((bs, para_end, bl));
+                    }
+                    None => {
+                        buf = Some((para_start, para_end, line));
+                    }
                 }
             }
         }
@@ -2769,5 +2801,20 @@ mod offset_tests {
             }
         }
         assert!(checked > 0, "expected at least one attribution to check");
+    }
+
+    #[test]
+    fn oversized_paragraph_splits_by_sentences_with_valid_spans() {
+        let sent = "Alpha Corp acquired Beta Inc in 2020. ";
+        let big_para = std::iter::repeat(sent).take(30).collect::<String>();
+        let doc = format!("Intro paragraph.\n\n{}\n\nClosing paragraph.", big_para);
+        let chunks = chunk_text_for_ingestion(&doc, 300);
+        assert!(chunks.len() >= 3, "oversized paragraph must split into multiple sentence chunks, got {}", chunks.len());
+        for (range, base_line) in &chunks {
+            let report = extract_graph_data_diagnosed_at(&doc[range.clone()], "d2", *base_line, range.start);
+            for e in &report.graph_data.entities {
+                assert_eq!(&doc.as_bytes()[e.attribution.start..e.attribution.end], e.attribution.excerpt.as_bytes());
+            }
+        }
     }
 }
