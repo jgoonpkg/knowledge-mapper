@@ -6,7 +6,7 @@ A macOS-native, offline-first application for ingesting documents, building an i
 
 - macOS with Xcode Command Line Tools (`xcode-select --install`)
 - Rust toolchain (`cargo` / `rustup`)
-- Optional: any OpenAI-compatible local AI server (MLX, Ollama, LM Studio, `llama.cpp`, or `Local-ai-tools`)
+- Optional: any OpenAI-compatible local AI server (MLX, Ollama, LM Studio, `llama.cpp`)
 
 ## Build & Run
 
