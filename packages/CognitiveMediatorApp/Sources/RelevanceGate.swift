@@ -1,0 +1,85 @@
+import Foundation
+
+public struct ScoredChunkInput {
+    public let index: Int
+    public let docId: String
+    public let docTitle: String
+    public let score: Double
+
+    public init(index: Int, docId: String, docTitle: String, score: Double) {
+        self.index = index
+        self.docId = docId
+        self.docTitle = docTitle
+        self.score = score
+    }
+}
+
+public struct DocRelevanceDecision: Identifiable {
+    public var id: String { docId }
+    public let docId: String
+    public let docTitle: String
+    public let topScore: Double
+    public let zScore: Double
+    public let passed: Bool
+}
+
+public struct RelevanceGateResult {
+    public let passed: Bool
+    public let decisions: [DocRelevanceDecision]
+    public let keptDocIds: Set<String>
+    public let topScore: Double?
+    public let topZScore: Double?
+}
+
+public func evaluateRelevanceGate(
+    scoredChunks: [ScoredChunkInput],
+    minAbsoluteScore: Double = 0.76,
+    minZScore: Double = 2.5,
+    maxDocs: Int = 3
+) -> RelevanceGateResult {
+    guard !scoredChunks.isEmpty else {
+        return RelevanceGateResult(passed: false, decisions: [], keptDocIds: [], topScore: nil, topZScore: nil)
+    }
+
+    let n = Double(scoredChunks.count)
+    let globalMean = scoredChunks.reduce(0.0) { $0 + $1.score } / n
+    let globalVar = scoredChunks.reduce(0.0) { $0 + pow($1.score - globalMean, 2) } / n
+    let globalStd = max(sqrt(globalVar), 0.02)
+
+    var byDoc: [String: (title: String, scores: [Double])] = [:]
+    for c in scoredChunks {
+        var entry = byDoc[c.docId] ?? (c.docTitle, [])
+        entry.scores.append(c.score)
+        byDoc[c.docId] = entry
+    }
+
+    var decisions: [DocRelevanceDecision] = []
+    for (docId, entry) in byDoc {
+        guard let top = entry.scores.max() else { continue }
+        let useDocStats = entry.scores.count >= 8
+        let mean: Double
+        let std: Double
+        if useDocStats {
+            let m = entry.scores.reduce(0.0, +) / Double(entry.scores.count)
+            let v = entry.scores.reduce(0.0) { $0 + pow($1 - m, 2) } / Double(entry.scores.count)
+            mean = m
+            std = max(sqrt(v), 0.02)
+        } else {
+            mean = globalMean
+            std = globalStd
+        }
+        let z = (top - mean) / std
+        let ok = top >= minAbsoluteScore && z >= minZScore
+        decisions.append(DocRelevanceDecision(docId: docId, docTitle: entry.title, topScore: top, zScore: z, passed: ok))
+    }
+
+    decisions.sort { $0.topScore > $1.topScore }
+    let kept = Set(decisions.filter { $0.passed }.prefix(maxDocs).map { $0.docId })
+    return RelevanceGateResult(
+        passed: !kept.isEmpty,
+        decisions: decisions,
+        keptDocIds: kept,
+        topScore: decisions.first?.topScore,
+        topZScore: decisions.first?.zScore
+    )
+}

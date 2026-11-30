@@ -101,6 +101,7 @@ public final class AppState: ObservableObject {
     @Published public var saveRetrievalTraceLog: Bool = UserDefaults.standard.bool(forKey: "cm_save_retrieval_log") {
         didSet { UserDefaults.standard.set(saveRetrievalTraceLog, forKey: "cm_save_retrieval_log") }
     }
+    @Published public var canTryAnywayQuestion: String? = nil
     @Published public var latestSemanticExcerpts: [SemanticExcerpt] = []
     @Published public var chatMessages: [ChatMessage] = []
     @Published public var chatSessions: [ChatSession] = []
@@ -1063,7 +1064,7 @@ public final class AppState: ObservableObject {
         return res.excerpts
     }
 
-    private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil) async -> SemanticSearchResult {
+    private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false) async -> SemanticSearchResult {
         let retStart = Date()
         let gateThreshold = 0.85
         let chunksSnapshot = await MainActor.run { self.documentChunks }
@@ -1123,22 +1124,26 @@ public final class AppState: ObservableObject {
                 return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
-            if topScore < gateThreshold {
-                let topDocs = bestByDoc.sorted { $0.value.1 > $1.value.1 }.prefix(4).map {
-                    RetrievalDocScore(docId: $0.key, docTitle: $0.value.0, topScore: $0.value.1, keptCount: 0)
+            let gateInputs = sortedScored.map { ScoredChunkInput(index: $0.1, docId: chunks[$0.1].docId, docTitle: chunks[$0.1].docTitle, score: $0.0) }
+            let gate = evaluateRelevanceGate(scoredChunks: gateInputs)
+            if !gate.passed && !bypassGate {
+                let closest = sortedScored.prefix(4).map { chunks[$0.1] }.map {
+                    SemanticExcerpt(id: $0.id, docTitle: $0.docTitle, page: $0.page, text: $0.text)
                 }
-                Task { @MainActor in self.latestSemanticExcerpts = [] }
-                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+                let topDocs = gate.decisions.prefix(4).map {
+                    RetrievalDocScore(docId: $0.docId, docTitle: $0.docTitle, topScore: $0.topScore, keptCount: 0)
+                }
+                Task { @MainActor in self.latestSemanticExcerpts = closest }
+                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: 0.76, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
             var picked = Set<Int>()
             let maxTotal = 12
             let absoluteFloor = max(0.35, topScore - 0.08)
-            if selectedDocId == nil {
-                let keptDocs = Set(bestByDoc.sorted { $0.value.1 > $1.value.1 }
-                    .prefix(3)
-                    .filter { $0.value.1 >= absoluteFloor }
-                    .map { $0.key })
+            if bypassGate {
+                for (_, seed) in sortedScored.prefix(8) { picked.insert(seed) }
+            } else if selectedDocId == nil {
+                let keptDocs = gate.keptDocIds
                 var perDoc: [String: Int] = [:]
                 for (score, idx) in sortedScored where score >= absoluteFloor {
                     let d = chunks[idx].docId
@@ -1251,7 +1256,8 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil) async -> (String?, String?) {
+    private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false) async -> (String?, String?) {
+        await MainActor.run { self.canTryAnywayQuestion = nil }
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, nil) }
 
@@ -1276,7 +1282,7 @@ public final class AppState: ObservableObject {
                 routerMs = rMs
                 if let rId { routerScopeTitle = docs.first(where: { $0.id == rId })?.title }
             }
-            searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId ?? routed)
+            searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId ?? routed, bypassGate: bypassGate)
             if !searchResult.excerpts.isEmpty {
                 usedSemanticFallback = true
                 contextParts.append("Semantic Excerpts:\n" + searchResult.excerpts.joined(separator: "\n---\n"))
@@ -1306,6 +1312,13 @@ public final class AppState: ObservableObject {
                 self.latestRetrievalTrace = trace
                 self.appendRetrievalTraceLog(trace)
             }
+        }
+
+        if !docs.isEmpty && searchResult.embedStatus == "ok" && !searchResult.gatePassed && !bypassGate {
+            recordTrace(llmMs: 0)
+            let scoreStr = searchResult.topScore.map { String(format: "%.3f", $0) } ?? "n/a"
+            await MainActor.run { self.canTryAnywayQuestion = question }
+            return ("Your loaded library does not appear to cover this question (best match: \(scoreStr)). Closest passages are shown on the right.", "Gate blocked · 0 LLM tokens")
         }
 
         if contextParts.isEmpty {
@@ -1361,6 +1374,30 @@ public final class AppState: ObservableObject {
             return (nil, "Local AI offline — showing deterministic trace only")
         }
         return (nil, nil)
+    }
+
+    @MainActor
+    public func tryAnywayWithLocalAI() {
+        guard let q = canTryAnywayQuestion else { return }
+        canTryAnywayQuestion = nil
+        isQuerying = true
+        let docs = self.loadedDocuments
+        let activeDocId = self.selectedDocId
+        let scopeTitle = activeDocId.flatMap { id in docs.first(where: { $0.id == id })?.title }
+        Task.detached(priority: .userInitiated) {
+            let (ans, note) = await self.synthesizeAnswerWithLocalStack(
+                question: q, triples: [], spans: [], docs: docs, selectedDocId: activeDocId, bypassGate: true
+            )
+            await MainActor.run {
+                self.isQuerying = false
+                self.aiSynthesizedAnswer = ans
+                self.aiAnswerNote = note
+                if let ans {
+                    self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: ans, note: note, scopeTitle: scopeTitle))
+                    self.syncActiveChat()
+                }
+            }
+        }
     }
 
     @MainActor

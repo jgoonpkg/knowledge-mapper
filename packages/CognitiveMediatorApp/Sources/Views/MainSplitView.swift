@@ -427,6 +427,22 @@ struct QueryTraceDetailView: View {
                         }.id("chatBottom")
                     }
 
+                    if state.canTryAnywayQuestion != nil {
+                        HStack(spacing: 10) {
+                            Text("Gate blocked LLM call to prevent guessing.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Try anyway") {
+                                state.tryAnywayWithLocalAI()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    }
+
                     if let rTrace = state.latestRetrievalTrace {
                         DisclosureGroup(
                             "Retrieval Trace · \(rTrace.excerptsKept) excerpts · gate \(rTrace.gatePassed ? "PASS" : "FAIL") (\(rTrace.topScore.map { String(format: "%.3f", $0) } ?? "n/a"))",
