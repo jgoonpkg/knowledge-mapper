@@ -2143,6 +2143,27 @@ fn kind_color(kind: Option<&str>) -> egui::Color32 {
 }
 
 fn main() -> Result<(), eframe::Error> {
+    if std::env::args().nth(1).as_deref() == Some("--ingest") {
+        use std::io::Read;
+        let mut raw = String::new();
+        std::io::stdin().read_to_string(&mut raw).expect("stdin read failed");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("invalid JSON");
+        let doc_id = v["doc_id"].as_str().unwrap_or("mcp-doc").to_string();
+        let title = v["title"].as_str().unwrap_or(&doc_id).to_string();
+        let content = v["content"].as_str().unwrap_or("").to_string();
+        let path = Graph::default_storage_path();
+        let mut graph = Graph::load_from_file(&path).unwrap_or_else(|_| Graph::new());
+        let mut merged = knowledge_mapper::graph::GraphData::default();
+        for (range, base_line) in chunk_text_for_ingestion(&content, 3000) {
+            let rep = knowledge_mapper::parser::extract_graph_data_diagnosed_at(&content[range.clone()], &doc_id, base_line, range.start);
+            merged.entities.extend(rep.graph_data.entities);
+            merged.relationships.extend(rep.graph_data.relationships);
+        }
+        graph.upsert_document_data(doc_id.clone(), title, content, merged);
+        graph.save_to_file(&path).expect("failed to save graph.json");
+        println!("{{\"ok\":true,\"doc_id\":\"{}\",\"nodes\":{},\"edges\":{}}}", doc_id, graph.nodes.len(), graph.edges.len());
+        return Ok(());
+    }
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1240.0, 800.0]);
 
     // Load custom app icon so macOS Dock and window show the official icon rather than egui's default 'e'
