@@ -598,6 +598,31 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    public func copyMCPConfig() {
+        let fm = FileManager.default
+        let releaseBin = fm.homeDirectoryForCurrentUser.appendingPathComponent("knowledge-mapper/target/release/knowledge-mapper").path
+        let cmdPath = fm.isExecutableFile(atPath: releaseBin) ? releaseBin : "knowledge-mapper"
+        let json = """
+        {
+          "knowledge-mapper": {
+            "command": "\(cmdPath)",
+            "args": ["--mcp"]
+          }
+        }
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(json, forType: .string)
+        self.aiConnectionStatus = "Copied MCP config to clipboard"
+    }
+
+    @MainActor
+    public func openLogsFolder() {
+        let dir = autosaveURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    @MainActor
     public func exportGraphForMCP() {
         guard let json = try? engine.exportJson() else { return }
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".knowledge_mapper", isDirectory: true)

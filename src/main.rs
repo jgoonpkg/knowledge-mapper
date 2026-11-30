@@ -2142,7 +2142,142 @@ fn kind_color(kind: Option<&str>) -> egui::Color32 {
     }
 }
 
+fn run_mcp_stdio() {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+
+    for line in stdin.lock().lines().flatten() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() { continue; }
+        let Ok(req) = serde_json::from_str::<serde_json::Value>(trimmed) else { continue; };
+        let Some(id) = req.get("id").cloned() else { continue; };
+        let method = req["method"].as_str().unwrap_or("");
+
+        let result = match method {
+            "initialize" => serde_json::json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "knowledge-mapper", "version": "1.3.0" }
+            }),
+            "tools/list" => serde_json::json!({
+                "tools": [
+                    {
+                        "name": "query_graph",
+                        "description": "Search the local knowledge graph with byte-verified source attributions and one-hop neighbors.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "question": { "type": "string", "description": "Search query or topic" },
+                                "max_paths": { "type": "integer", "description": "Max matched nodes (default 3)" },
+                                "doc_id": { "type": "string", "description": "Optional document ID filter" }
+                            },
+                            "required": ["question"]
+                        }
+                    },
+                    {
+                        "name": "ingest_document",
+                        "description": "Ingest a text/Markdown file path or raw prose into ~/.knowledge_mapper/graph.json.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "path_or_text": { "type": "string", "description": "File path (.txt/.md) or raw text" },
+                                "title": { "type": "string", "description": "Optional document title" },
+                                "doc_id": { "type": "string", "description": "Optional document ID" }
+                            },
+                            "required": ["path_or_text"]
+                        }
+                    }
+                ]
+            }),
+            "tools/call" => {
+                let name = req["params"]["name"].as_str().unwrap_or("");
+                let args = &req["params"]["arguments"];
+                let text = match name {
+                    "query_graph" => {
+                        let q = args["question"].as_str().unwrap_or("");
+                        let max_paths = args["max_paths"].as_u64().unwrap_or(3) as usize;
+                        let doc_filter = args["doc_id"].as_str();
+                        let graph = Graph::load_from_file(&Graph::default_storage_path()).unwrap_or_else(|_| Graph::new());
+                        let terms: Vec<String> = q.split_whitespace().map(|s| s.to_lowercase()).filter(|s| s.len() > 2).collect();
+                        let mut hits: Vec<(usize, &Node)> = graph.nodes.iter().filter(|n| {
+                            doc_filter.map_or(true, |d| n.attributions.iter().any(|a| a.doc_id == d))
+                        }).filter_map(|n| {
+                            let hay = format!("{} {} {}", n.label, n.aliases.join(" "), n.kind.as_deref().unwrap_or("")).to_lowercase();
+                            let s = terms.iter().filter(|t| hay.contains(t.as_str())).count();
+                            if s > 0 { Some((s, n)) } else { None }
+                        }).collect();
+                        hits.sort_by(|a, b| b.0.cmp(&a.0));
+                        let top_nodes: Vec<&Node> = hits.into_iter().take(max_paths).map(|(_, n)| n).collect();
+                        let matched_ids: std::collections::HashSet<&str> = top_nodes.iter().map(|n| n.id.as_str()).collect();
+                        let verify = |a: &SourceSpan| -> serde_json::Value {
+                            let ok = graph.documents.get(&a.doc_id).map_or(false, |doc| {
+                                let b = doc.content.as_bytes();
+                                a.start <= a.end && a.end <= b.len() && &b[a.start..a.end] == a.excerpt.as_bytes()
+                            });
+                            serde_json::json!({ "doc_id": a.doc_id, "line": a.line, "start": a.start, "end": a.end, "excerpt": a.excerpt, "span_verified": ok })
+                        };
+                        let mut neighbor_ids = std::collections::HashSet::new();
+                        let edges: Vec<serde_json::Value> = graph.edges.iter().filter(|e| {
+                            (matched_ids.contains(e.from.as_str()) || matched_ids.contains(e.to.as_str()))
+                                && doc_filter.map_or(true, |d| e.attributions.iter().any(|a| a.doc_id == d))
+                        }).take(max_paths * 4).map(|e| {
+                            if !matched_ids.contains(e.from.as_str()) { neighbor_ids.insert(e.from.as_str()); }
+                            if !matched_ids.contains(e.to.as_str()) { neighbor_ids.insert(e.to.as_str()); }
+                            serde_json::json!({ "from": e.from, "relation": e.relation, "to": e.to, "attributions": e.attributions.iter().map(verify).collect::<Vec<_>>() })
+                        }).collect();
+                        let nodes_json: Vec<serde_json::Value> = top_nodes.iter().map(|n| {
+                            serde_json::json!({ "id": n.id, "label": n.label, "kind": n.kind, "attributions": n.attributions.iter().map(verify).collect::<Vec<_>>() })
+                        }).collect();
+                        let neighbors_json: Vec<serde_json::Value> = graph.nodes.iter().filter(|n| neighbor_ids.contains(n.id.as_str())).map(|n| {
+                            serde_json::json!({ "id": n.id, "label": n.label, "kind": n.kind })
+                        }).collect();
+                        let docs_json: Vec<serde_json::Value> = graph.documents.values().map(|d| serde_json::json!({ "id": d.id, "title": d.title })).collect();
+                        serde_json::json!({ "documents": docs_json, "nodes": nodes_json, "one_hop_neighbors": neighbors_json, "edges": edges }).to_string()
+                    }
+                    "ingest_document" => {
+                        let raw_in = args["path_or_text"].as_str().unwrap_or("");
+                        let p = std::path::Path::new(raw_in);
+                        let (doc_id, title, content) = if p.is_file() {
+                            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("doc");
+                            let id = args["doc_id"].as_str().map(str::to_string).unwrap_or_else(|| format!("file-{}", fname));
+                            let t = args["title"].as_str().map(str::to_string).unwrap_or_else(|| fname.to_string());
+                            (id, t, std::fs::read_to_string(p).unwrap_or_default())
+                        } else {
+                            let id = args["doc_id"].as_str().unwrap_or("mcp-note").to_string();
+                            let t = args["title"].as_str().unwrap_or("MCP Note").to_string();
+                            (id, t, raw_in.to_string())
+                        };
+                        let path = Graph::default_storage_path();
+                        let mut graph = Graph::load_from_file(&path).unwrap_or_else(|_| Graph::new());
+                        let mut merged = knowledge_mapper::graph::GraphData::default();
+                        for (range, base_line) in chunk_text_for_ingestion(&content, 3000) {
+                            let rep = knowledge_mapper::parser::extract_graph_data_diagnosed_at(&content[range.clone()], &doc_id, base_line, range.start);
+                            merged.entities.extend(rep.graph_data.entities);
+                            merged.relationships.extend(rep.graph_data.relationships);
+                        }
+                        graph.upsert_document_data(doc_id.clone(), title, content, merged);
+                        let _ = graph.save_to_file(&path);
+                        serde_json::json!({ "ok": true, "doc_id": doc_id, "nodes": graph.nodes.len(), "edges": graph.edges.len() }).to_string()
+                    }
+                    _ => serde_json::json!({ "error": format!("Unknown tool: {}", name) }).to_string()
+                };
+                serde_json::json!({ "content": [{ "type": "text", "text": text }] })
+            }
+            _ => serde_json::json!({})
+        };
+
+        let resp = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+        let _ = writeln!(stdout, "{}", resp);
+        let _ = stdout.flush();
+    }
+}
+
 fn main() -> Result<(), eframe::Error> {
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        run_mcp_stdio();
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--ingest") {
         use std::io::Read;
         let mut raw = String::new();

@@ -739,6 +739,17 @@ struct AISettingsSheet: View {
                         .lineLimit(2)
                 }
             }
+
+            HStack(spacing: 8) {
+                Button("Copy MCP Config") { state.copyMCPConfig() }
+                Button("Sync Graph Now") {
+                    state.exportGraphForMCP()
+                    state.aiConnectionStatus = "Synced ~/.knowledge_mapper/graph.json"
+                }
+                Button("Open Logs Folder") { state.openLogsFolder() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         .padding(20)
         .frame(width: 500)

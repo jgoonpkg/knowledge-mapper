@@ -32,6 +32,17 @@ A macOS-native, offline-first application for ingesting documents, building an i
 3. Click **Test Connection** (and **Test Router** if configured) and toggle **AI** on next to **Ask Engine**.
 4. *(Optional)* Enable **Run local AI server only while app is open** and set your start/stop commands (for example `~/local-ai/bin/start-ai` and `~/local-ai/bin/stop-ai`) to auto-start on launch if offline and stop on quit when launched by the app.
 
+## Built-in MCP Server (Optional)
+
+The `knowledge-mapper` binary includes a standalone MCP stdio server (`query_graph` and `ingest_document`) with zero external dependencies. In **Settings**, click **Copy MCP Config** (or add the block below to Claude Desktop, Cursor, OpenCode, or any MCP client):
+
+    {
+      "knowledge-mapper": {
+        "command": "/path/to/knowledge-mapper/target/release/knowledge-mapper",
+        "args": ["--mcp"]
+      }
+    }
+
 ## License
 
 MIT License — see `LICENSE` for details.
