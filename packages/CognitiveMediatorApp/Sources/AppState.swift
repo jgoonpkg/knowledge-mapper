@@ -53,6 +53,33 @@ public struct SavedWorkspace: Codable {
     public let positions: [String: StoredPoint]
 }
 
+public struct RetrievalDocScore: Codable, Identifiable {
+    public var id: String { docId }
+    public let docId: String
+    public let docTitle: String
+    public let topScore: Double
+    public let keptCount: Int
+}
+
+public struct RetrievalTrace: Codable {
+    public let timestamp: String
+    public let question: String
+    public let embedStatus: String
+    public let embedMs: Int
+    public let chunksEmbedded: Int
+    public let chunksTotal: Int
+    public let routerStatus: String
+    public let routerScope: String?
+    public let routerMs: Int
+    public let gateThreshold: Double
+    public let gatePassed: Bool
+    public let topScore: Double?
+    public let topDocs: [RetrievalDocScore]
+    public let excerptsKept: Int
+    public let retrievalMs: Int
+    public let llmMs: Int
+}
+
 public final class AppState: ObservableObject {
     public private(set) var engine: KnowledgeGraphEngine
 
@@ -69,6 +96,11 @@ public final class AppState: ObservableObject {
     @Published public var queryError: String? = nil
     @Published public var aiSynthesizedAnswer: String? = nil
     @Published public var aiAnswerNote: String? = nil
+    @Published public var latestRetrievalTrace: RetrievalTrace? = nil
+    @Published public var showRetrievalTrace: Bool = false
+    @Published public var saveRetrievalTraceLog: Bool = UserDefaults.standard.bool(forKey: "cm_save_retrieval_log") {
+        didSet { UserDefaults.standard.set(saveRetrievalTraceLog, forKey: "cm_save_retrieval_log") }
+    }
     @Published public var latestSemanticExcerpts: [SemanticExcerpt] = []
     @Published public var chatMessages: [ChatMessage] = []
     @Published public var chatSessions: [ChatSession] = []
@@ -775,18 +807,53 @@ public final class AppState: ObservableObject {
     }
 
     private func fetchEmbedding(text: String, embedURL: URL, model: String) async -> [Double]? {
+        let (vec, _) = await fetchEmbeddingWithStatus(text: text, embedURL: embedURL, model: model)
+        return vec
+    }
+
+    private func fetchEmbeddingWithStatus(text: String, embedURL: URL, model: String) async -> ([Double]?, String) {
         let payload: [String: Any] = ["model": model, "input": text]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return (nil, "encode_error") }
         var req = URLRequest(url: embedURL)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         req.timeoutInterval = 10
-        guard let (respData, _) = try? await URLSession.shared.data(for: req),
-              let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
-              let arr = json["data"] as? [[String: Any]],
-              let vec = arr.first?["embedding"] as? [Double] else { return nil }
-        return vec
+        do {
+            let (respData, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                return (nil, "http_\(http.statusCode)")
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+                  let arr = json["data"] as? [[String: Any]],
+                  let vec = arr.first?["embedding"] as? [Double] else { return (nil, "parse_error") }
+            return (vec, "ok")
+        } catch let err as URLError where err.code == .timedOut {
+            return (nil, "timeout")
+        } catch {
+            return (nil, "error")
+        }
+    }
+
+    private func appendRetrievalTraceLog(_ trace: RetrievalTrace) {
+        guard saveRetrievalTraceLog else { return }
+        let fm = FileManager.default
+        guard let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let dir = appSup.appendingPathComponent("CognitiveMediator", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let logURL = dir.appendingPathComponent("retrieval_trace.jsonl")
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        guard let jsonData = try? enc.encode(trace),
+              var line = String(data: jsonData, encoding: .utf8) else { return }
+        line += "\n"
+        if fm.fileExists(atPath: logURL.path), let fh = try? FileHandle(forWritingTo: logURL) {
+            fh.seekToEndOfFile()
+            if let d = line.data(using: .utf8) { fh.write(d) }
+            try? fh.close()
+        } else {
+            try? line.write(to: logURL, atomically: true, encoding: .utf8)
+        }
     }
 
     private func cosineSim(_ a: [Double], _ b: [Double]) -> Double {
@@ -978,13 +1045,47 @@ public final class AppState: ObservableObject {
         }
     }
 
+    private struct SemanticSearchResult {
+        let excerpts: [String]
+        let embedStatus: String
+        let embedMs: Int
+        let chunksEmbedded: Int
+        let chunksTotal: Int
+        let topScore: Double?
+        let topDocs: [RetrievalDocScore]
+        let gateThreshold: Double
+        let gatePassed: Bool
+        let retrievalMs: Int
+    }
+
     private func topSemanticChunks(question: String, docs: [StoredDocument], selectedDocId: String? = nil) async -> [String] {
+        let res = await topSemanticChunksWithTrace(question: question, docs: docs, selectedDocId: selectedDocId)
+        return res.excerpts
+    }
+
+    private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil) async -> SemanticSearchResult {
+        let retStart = Date()
+        let gateThreshold = 0.85
+        let chunksSnapshot = await MainActor.run { self.documentChunks }
+        let baseChunks = chunksSnapshot.isEmpty
+            ? docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
+            : chunksSnapshot
+        let chunks = selectedDocId != nil ? baseChunks.filter { $0.docId == selectedDocId } : baseChunks
+        let chunksTotal = chunks.count
+        let chunksEmbedded = chunks.filter { $0.embedding != nil }.count
+
         let embedEndpoint = await MainActor.run { self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !docs.isEmpty,
               let embedModel = await resolveEmbeddingModel(embedEndpoint: embedEndpoint),
-              let embedURL = URL(string: embedEndpoint),
-              let qVec = await fetchEmbedding(text: question, embedURL: embedURL, model: embedModel) else {
-            return []
+              let embedURL = URL(string: embedEndpoint) else {
+            return SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+        }
+
+        let embStart = Date()
+        let (qVecOpt, embedStatus) = await fetchEmbeddingWithStatus(text: question, embedURL: embedURL, model: embedModel)
+        let embedMs = Int(Date().timeIntervalSince(embStart) * 1000)
+        guard let qVec = qVecOpt else {
+            return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
         }
 
         let qVecF = qVec.map(Float.init)
@@ -1001,34 +1102,42 @@ public final class AppState: ObservableObject {
             .map(String.init)
             .filter { $0.count >= 3 && !stopWords.contains($0) }
 
-        let chunksSnapshot = await MainActor.run { self.documentChunks }
-        let baseChunks = chunksSnapshot.isEmpty
-            ? docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
-            : chunksSnapshot
-        let chunks = selectedDocId != nil ? baseChunks.filter { $0.docId == selectedDocId } : baseChunks
-
-        // Fast path: score all pre-embedded chunks across the entire manual
-        func expandWithNeighbors(sortedScored: [(Double, Int)], maxTotal: Int = 12) -> [String] {
-            guard let topScore = sortedScored.first?.0 else { return [] }
-            var picked = Set<Int>()
-            // Absolute relevance floor: below this, a chunk is not evidence for the question.
-            // Gate: if the best match is weak, the library does not cover the question.
-            if topScore < 0.85 {
-                Task { @MainActor in self.latestSemanticExcerpts = [] }
-                return []
+        if chunksEmbedded > 0 {
+            var scoredIndices: [(Double, Int)] = []
+            scoredIndices.reserveCapacity(chunks.count)
+            for (idx, chunk) in chunks.enumerated() {
+                guard let vec = chunk.embedding else { continue }
+                let lower = chunk.text.lowercased()
+                let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
+                let hybridScore = cosineSimFloat(qVecF, vec) + min(Double(hits) * 0.015, 0.06)
+                scoredIndices.append((hybridScore, idx))
             }
-            // Keep chunks near the top score; the 0.35 floor is a fallback only.
+            let sortedScored = scoredIndices.sorted { $0.0 > $1.0 }
+            var bestByDoc: [String: (String, Double)] = [:]
+            for (score, idx) in sortedScored {
+                let c = chunks[idx]
+                if bestByDoc[c.docId] == nil { bestByDoc[c.docId] = (c.docTitle, score) }
+            }
+
+            guard let topScore = sortedScored.first?.0 else {
+                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+            }
+
+            if topScore < gateThreshold {
+                let topDocs = bestByDoc.sorted { $0.value.1 > $1.value.1 }.prefix(4).map {
+                    RetrievalDocScore(docId: $0.key, docTitle: $0.value.0, topScore: $0.value.1, keptCount: 0)
+                }
+                Task { @MainActor in self.latestSemanticExcerpts = [] }
+                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+            }
+
+            var picked = Set<Int>()
+            let maxTotal = 12
             let absoluteFloor = max(0.35, topScore - 0.08)
             if selectedDocId == nil {
-                // Keep only the best documents, then give each a quota so one manual can't crowd out the others.
-                var bestByDoc: [String: Double] = [:]
-                for (score, idx) in sortedScored {
-                    let d = chunks[idx].docId
-                    if bestByDoc[d] == nil { bestByDoc[d] = score }
-                }
-                let keptDocs = Set(bestByDoc.sorted { $0.value > $1.value }
+                let keptDocs = Set(bestByDoc.sorted { $0.value.1 > $1.value.1 }
                     .prefix(3)
-                    .filter { $0.value >= absoluteFloor }
+                    .filter { $0.value.1 >= absoluteFloor }
                     .map { $0.key })
                 var perDoc: [String: Int] = [:]
                 for (score, idx) in sortedScored where score >= absoluteFloor {
@@ -1044,7 +1153,14 @@ public final class AppState: ObservableObject {
                     picked.insert(seed)
                 }
             }
-            if picked.isEmpty { Task { @MainActor in self.latestSemanticExcerpts = [] }; return [] }
+            if picked.isEmpty {
+                let topDocs = bestByDoc.sorted { $0.value.1 > $1.value.1 }.prefix(4).map {
+                    RetrievalDocScore(docId: $0.key, docTitle: $0.value.0, topScore: $0.value.1, keptCount: 0)
+                }
+                Task { @MainActor in self.latestSemanticExcerpts = [] }
+                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+            }
+
             for (_, seed) in sortedScored.prefix(2) {
                 for offset in [-1, 1, 2, 3] {
                     let j = seed + offset
@@ -1053,27 +1169,18 @@ public final class AppState: ObservableObject {
                 }
             }
             let selectedChunks = picked.sorted().map { chunks[$0] }
+            var keptByDoc: [String: Int] = [:]
+            for c in selectedChunks { keptByDoc[c.docId, default: 0] += 1 }
+            let topDocs = bestByDoc.sorted { $0.value.1 > $1.value.1 }.prefix(4).map {
+                RetrievalDocScore(docId: $0.key, docTitle: $0.value.0, topScore: $0.value.1, keptCount: keptByDoc[$0.key, default: 0])
+            }
             let excerpts = selectedChunks.map { SemanticExcerpt(id: $0.id, docTitle: $0.docTitle, page: $0.page, text: $0.text) }
             Task { @MainActor in self.latestSemanticExcerpts = excerpts }
-            return selectedChunks.map { chunk in
+            let formatted = selectedChunks.map { chunk in
                 let label = chunk.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
                 return "\(label) \(chunk.text)"
             }
-        }
-
-        let hasAnyEmbeddings = chunks.contains { $0.embedding != nil }
-        if hasAnyEmbeddings {
-            var scoredIndices: [(Double, Int)] = []
-            scoredIndices.reserveCapacity(chunks.count)
-            for (idx, chunk) in chunks.enumerated() {
-                guard let vec = chunk.embedding else { continue }
-                let lower = chunk.text.lowercased()
-                let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
-                let hybridScore = cosineSimFloat(qVecF, vec) + min(Double(hits) * 0.015, 0.06)
-                scoredIndices.append((hybridScore, idx))
-            }
-            let sortedScored = scoredIndices.sorted { $0.0 > $1.0 }
-            return expandWithNeighbors(sortedScored: sortedScored)
+            return SemanticSearchResult(excerpts: formatted, embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
         }
 
         // Fallback while background indexing is still running
@@ -1083,7 +1190,6 @@ public final class AppState: ObservableObject {
             return (hits, chunk)
         }
         candidates.sort { $0.0 > $1.0 }
-
         var scored: [(Double, String)] = []
         for (_, chunk) in candidates.prefix(24) {
             if let cVec = await fetchEmbedding(text: chunk.text, embedURL: embedURL, model: embedModel) {
@@ -1096,14 +1202,19 @@ public final class AppState: ObservableObject {
             SemanticExcerpt(id: "fb-\(idx)", docTitle: "Excerpt", page: nil, text: item.1)
         }
         Task { @MainActor in self.latestSemanticExcerpts = excerpts }
-        return topFallback.map(\.1)
+        let topScore = topFallback.first?.0
+        return SemanticSearchResult(excerpts: topFallback.map(\.1), embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: [], gateThreshold: gateThreshold, gatePassed: true, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
     }
 
-    /// Asks the router model which loaded document the question is about. Returns nil on any failure,
-    /// so retrieval falls back to cross-document search. The router narrows scope only; the score gate decides relevance.
     private func routeScope(question: String, docs: [StoredDocument]) async -> String? {
+        let (docId, _, _) = await routeScopeWithStatus(question: question, docs: docs)
+        return docId
+    }
+
+    private func routeScopeWithStatus(question: String, docs: [StoredDocument]) async -> (String?, String, Int) {
         let endpoint = await MainActor.run { self.routerEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard !endpoint.isEmpty, let url = URL(string: endpoint), !docs.isEmpty else { return nil }
+        guard !endpoint.isEmpty, let url = URL(string: endpoint), !docs.isEmpty else { return (nil, "off", 0) }
+        let start = Date()
         let titles = docs.map { "\($0.title) (id: \($0.id))" }.joined(separator: "\n")
         let body: [String: Any] = [
             "messages": [
@@ -1112,21 +1223,32 @@ public final class AppState: ObservableObject {
             ],
             "max_tokens": 40, "temperature": 0
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, "encode_error", 0) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         req.timeoutInterval = 5
-        guard let (respData, _) = try? await URLSession.shared.data(for: req),
-              let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let content = (choices.first?["message"] as? [String: Any])?["content"] as? String,
-              let start = content.firstIndex(of: "{"), let end = content.lastIndex(of: "}"),
-              let parsed = try? JSONSerialization.jsonObject(with: Data(content[start...end].utf8)) as? [String: Any],
-              let scope = parsed["scope"] as? String else { return nil }
-        let needle = scope.lowercased()
-        return docs.first { $0.id.lowercased() == needle || $0.title.lowercased() == needle }?.id
+        do {
+            let (respData, resp) = try await URLSession.shared.data(for: req)
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                return (nil, "http_\(http.statusCode)", ms)
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+                  let choices = json["choices"] as? [[String: Any]],
+                  let content = (choices.first?["message"] as? [String: Any])?["content"] as? String,
+                  let startIdx = content.firstIndex(of: "{"), let endIdx = content.lastIndex(of: "}"),
+                  let parsed = try? JSONSerialization.jsonObject(with: Data(content[startIdx...endIdx].utf8)) as? [String: Any],
+                  let scope = parsed["scope"] as? String else { return (nil, "null", ms) }
+            let needle = scope.lowercased()
+            let matched = docs.first { $0.id.lowercased() == needle || $0.title.lowercased() == needle }?.id
+            return (matched, matched != nil ? "ok" : "unmatched", ms)
+        } catch let err as URLError where err.code == .timedOut {
+            return (nil, "timeout", Int(Date().timeIntervalSince(start) * 1000))
+        } catch {
+            return (nil, "error", Int(Date().timeIntervalSince(start) * 1000))
+        }
     }
 
     private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil) async -> (String?, String?) {
@@ -1140,16 +1262,54 @@ public final class AppState: ObservableObject {
         if !spans.isEmpty { contextParts.append("Evidence Spans:\n" + spans.prefix(6).joined(separator: "\n")) }
 
         var usedSemanticFallback = false
+        var routerStatus = selectedDocId != nil ? "manual_scope" : "off"
+        var routerScopeTitle: String? = nil
+        var routerMs = 0
+        var searchResult = SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: 0, chunksTotal: 0, topScore: nil, topDocs: [], gateThreshold: 0.85, gatePassed: false, retrievalMs: 0)
+
         if !docs.isEmpty {
-            let routed = selectedDocId == nil ? await routeScope(question: question, docs: docs) : nil
-            let semantic = await topSemanticChunks(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId ?? routed)
-            if !semantic.isEmpty {
+            var routed: String? = nil
+            if selectedDocId == nil {
+                let (rId, rStat, rMs) = await routeScopeWithStatus(question: question, docs: docs)
+                routed = rId
+                routerStatus = rStat
+                routerMs = rMs
+                if let rId { routerScopeTitle = docs.first(where: { $0.id == rId })?.title }
+            }
+            searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId ?? routed)
+            if !searchResult.excerpts.isEmpty {
                 usedSemanticFallback = true
-                contextParts.append("Semantic Excerpts:\n" + semantic.joined(separator: "\n---\n"))
+                contextParts.append("Semantic Excerpts:\n" + searchResult.excerpts.joined(separator: "\n---\n"))
+            }
+        }
+
+        func recordTrace(llmMs: Int) {
+            let trace = RetrievalTrace(
+                timestamp: ISO8601DateFormatter().string(from: Date()),
+                question: question,
+                embedStatus: searchResult.embedStatus,
+                embedMs: searchResult.embedMs,
+                chunksEmbedded: searchResult.chunksEmbedded,
+                chunksTotal: searchResult.chunksTotal,
+                routerStatus: routerStatus,
+                routerScope: routerScopeTitle,
+                routerMs: routerMs,
+                gateThreshold: searchResult.gateThreshold,
+                gatePassed: searchResult.gatePassed,
+                topScore: searchResult.topScore,
+                topDocs: searchResult.topDocs,
+                excerptsKept: searchResult.excerpts.count,
+                retrievalMs: searchResult.retrievalMs,
+                llmMs: llmMs
+            )
+            Task { @MainActor in
+                self.latestRetrievalTrace = trace
+                self.appendRetrievalTraceLog(trace)
             }
         }
 
         if contextParts.isEmpty {
+            recordTrace(llmMs: 0)
             return ("Not enough context in your loaded documents to answer that. Try dropping a relevant document or pasting text in Document Studio.", "No matching graph or document context")
         }
 
@@ -1166,7 +1326,10 @@ public final class AppState: ObservableObject {
         let body: [String: Any] = [
             "model": modelId, "messages": msgs, "max_tokens": 1000, "temperature": 0.2
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, nil) }
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
+            recordTrace(llmMs: 0)
+            return (nil, nil)
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1177,11 +1340,13 @@ public final class AppState: ObservableObject {
         do {
             let (respData, _) = try await URLSession.shared.data(for: req)
             let elapsed = max(Date().timeIntervalSince(started), 0.01)
-            if let json = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
+            let llmMs = Int(elapsed * 1000)
+            recordTrace(llmMs: llmMs)
+            if let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
                let choices = json["choices"] as? [[String: Any]],
                let msg = choices.first?["message"] as? [String: Any],
                let content = msg["content"] as? String {
-                                var note = usedSemanticFallback ? "Graph + Embedder + AI" : "Graph + AI"
+                var note = usedSemanticFallback ? "Graph + Embedder + AI" : "Graph + AI"
                 if let docId = selectedDocId, let title = docs.first(where: { $0.id == docId })?.title {
                     note += " · Scoped: \(title)"
                 }
@@ -1192,6 +1357,7 @@ public final class AppState: ObservableObject {
                 return (content.trimmingCharacters(in: .whitespacesAndNewlines), note)
             }
         } catch {
+            recordTrace(llmMs: Int(Date().timeIntervalSince(started) * 1000))
             return (nil, "Local AI offline — showing deterministic trace only")
         }
         return (nil, nil)

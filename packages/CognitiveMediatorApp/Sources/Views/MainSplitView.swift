@@ -427,6 +427,31 @@ struct QueryTraceDetailView: View {
                         }.id("chatBottom")
                     }
 
+                    if let rTrace = state.latestRetrievalTrace {
+                        DisclosureGroup(
+                            "Retrieval Trace · \(rTrace.excerptsKept) excerpts · gate \(rTrace.gatePassed ? "PASS" : "FAIL") (\(rTrace.topScore.map { String(format: "%.3f", $0) } ?? "n/a"))",
+                            isExpanded: $state.showRetrievalTrace
+                        ) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Embed: \(rTrace.embedStatus) (\(rTrace.embedMs) ms) · Chunks: \(rTrace.chunksEmbedded)/\(rTrace.chunksTotal)")
+                                Text("Router: \(rTrace.routerStatus)\(rTrace.routerScope.map { " -> \($0)" } ?? "") (\(rTrace.routerMs) ms) · Gate: \(String(format: "%.2f", rTrace.gateThreshold))")
+                                Text("Timings: retrieval \(rTrace.retrievalMs) ms · llm \(rTrace.llmMs) ms")
+                                if !rTrace.topDocs.isEmpty {
+                                    ForEach(rTrace.topDocs) { d in
+                                        Text("  • \(d.docTitle): top \(String(format: "%.3f", d.topScore)), kept \(d.keptCount)")
+                                    }
+                                }
+                            }
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(10)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    }
+
                     if let trace = state.latestTrace {
                         if state.useAIExtract {
                             DisclosureGroup("Cognitive Trace (\(trace.matchedTriples.count) Triples · \(trace.tracePath.count) Spans)", isExpanded: $state.showTraceDetails) {
@@ -654,6 +679,7 @@ struct AISettingsSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
+                Toggle("Save retrieval trace log (JSONL)", isOn: $state.saveRetrievalTraceLog)
                 Toggle("Run local AI server only while app is open", isOn: $state.manageServerLifecycle)
                     .onChange(of: state.manageServerLifecycle) { enabled in
                         if enabled { state.startManagedServerIfNeeded() }
