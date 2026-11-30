@@ -288,6 +288,36 @@ public final class AppState: ObservableObject {
         }
     }
 
+    public func testRouterConnection() {
+        let endpoint = routerEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !endpoint.isEmpty else {
+            aiConnectionStatus = "Router: off (empty URL)"
+            return
+        }
+        aiConnectionStatus = "Testing router..."
+        Task.detached(priority: .userInitiated) {
+            let modelsURLStr = endpoint.replacingOccurrences(of: "/chat/completions", with: "/models")
+            guard let url = URL(string: modelsURLStr) else {
+                await MainActor.run { self.aiConnectionStatus = "Router: invalid URL" }
+                return
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 3
+            do {
+                let (data, _) = try await URLSession.shared.data(for: req)
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let list = json["data"] as? [[String: Any]],
+                   let first = list.first?["id"] as? String {
+                    await MainActor.run { self.aiConnectionStatus = "Router OK: \(first)" }
+                    return
+                }
+                await MainActor.run { self.aiConnectionStatus = "Router connected (no model ID)" }
+            } catch {
+                await MainActor.run { self.aiConnectionStatus = "Router offline / unreachable" }
+            }
+        }
+    }
+
     private func resolveOpenAIModel(baseEndpoint: String) async -> String {
         let custom = await MainActor.run { self.aiModelID.trimmingCharacters(in: .whitespacesAndNewlines) }
         if !custom.isEmpty {
@@ -1064,7 +1094,7 @@ public final class AppState: ObservableObject {
         return res.excerpts
     }
 
-    private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false) async -> SemanticSearchResult {
+    private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil, priorDocIds: Set<String> = [], bypassGate: Bool = false) async -> SemanticSearchResult {
         let retStart = Date()
         let gateThreshold = 0.85
         let chunksSnapshot = await MainActor.run { self.documentChunks }
@@ -1110,7 +1140,8 @@ public final class AppState: ObservableObject {
                 guard let vec = chunk.embedding else { continue }
                 let lower = chunk.text.lowercased()
                 let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
-                let hybridScore = cosineSimFloat(qVecF, vec) + min(Double(hits) * 0.015, 0.06)
+                let priorBoost = priorDocIds.contains(chunk.docId) ? 0.04 : 0.0
+                let hybridScore = cosineSimFloat(qVecF, vec) + min(Double(hits) * 0.015, 0.06) + priorBoost
                 scoredIndices.append((hybridScore, idx))
             }
             let sortedScored = scoredIndices.sorted { $0.0 > $1.0 }
@@ -1216,12 +1247,36 @@ public final class AppState: ObservableObject {
         return docId
     }
 
+    private func matchDocumentTitles(question: String, docs: [StoredDocument]) -> Set<String> {
+        let q = question.lowercased()
+        let qClean = q.replacingOccurrences(of: " ", with: "")
+        var matched = Set<String>()
+        for doc in docs {
+            let t = doc.title.lowercased()
+            if (t.contains("live12") || t.contains("live 12") || t.contains("live_12")) && (q.contains("live 12") || qClean.contains("live12")) {
+                matched.insert(doc.id)
+            } else if (t.contains("live_8") || t.contains("live 8") || t.contains("live8")) && (q.contains("live 8") || qClean.contains("live8")) {
+                matched.insert(doc.id)
+            } else if (t.hasPrefix("l9") || t.contains("live 9") || t.contains("live_9")) && (q.contains("live 9") || q.contains("l9")) {
+                matched.insert(doc.id)
+            } else if t.contains("push") && q.contains("push") {
+                matched.insert(doc.id)
+            } else {
+                let tokens = t.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 4 && $0 != "manual" && $0 != "english" }
+                if tokens.contains(where: { q.contains($0) }) { matched.insert(doc.id) }
+            }
+        }
+        return matched
+    }
+
     private func routeScopeWithStatus(question: String, docs: [StoredDocument]) async -> (String?, String, Int) {
         let endpoint = await MainActor.run { self.routerEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !endpoint.isEmpty, let url = URL(string: endpoint), !docs.isEmpty else { return (nil, "off", 0) }
         let start = Date()
+        let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
         let titles = docs.map { "\($0.title) (id: \($0.id))" }.joined(separator: "\n")
         let body: [String: Any] = [
+            "model": modelId,
             "messages": [
                 ["role": "system", "content": "Pick the single document the user's question is about. Reply with JSON only: {\"scope\": \"<document id or title>\"} or {\"scope\": null} if no document clearly applies."],
                 ["role": "user", "content": "Documents:\n\(titles)\n\nQuestion: \(question)"]
@@ -1233,7 +1288,7 @@ public final class AppState: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
-        req.timeoutInterval = 5
+        req.timeoutInterval = 3
         do {
             let (respData, resp) = try await URLSession.shared.data(for: req)
             let ms = Int(Date().timeIntervalSince(start) * 1000)
@@ -1262,30 +1317,46 @@ public final class AppState: ObservableObject {
         guard let url = URL(string: endpoint) else { return (nil, nil) }
 
         var contextParts: [String] = []
-        if selectedDocId == nil && !triples.isEmpty {
-            contextParts.append("Graph Triples:\n" + triples.prefix(12).joined(separator: "\n"))
-        }
-        if !spans.isEmpty { contextParts.append("Evidence Spans:\n" + spans.prefix(6).joined(separator: "\n")) }
-
         var usedSemanticFallback = false
         var routerStatus = selectedDocId != nil ? "manual_scope" : "off"
         var routerScopeTitle: String? = nil
         var routerMs = 0
-        var searchResult = SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: 0, chunksTotal: 0, topScore: nil, topDocs: [], gateThreshold: 0.85, gatePassed: false, retrievalMs: 0)
+        var searchResult = SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: 0, chunksTotal: 0, topScore: nil, topDocs: [], gateThreshold: 0.76, gatePassed: false, retrievalMs: 0)
 
         if !docs.isEmpty {
-            var routed: String? = nil
-            if selectedDocId == nil {
+            var priorIds = selectedDocId == nil ? matchDocumentTitles(question: question, docs: docs) : []
+            if selectedDocId == nil && priorIds.isEmpty {
                 let (rId, rStat, rMs) = await routeScopeWithStatus(question: question, docs: docs)
-                routed = rId
                 routerStatus = rStat
                 routerMs = rMs
-                if let rId { routerScopeTitle = docs.first(where: { $0.id == rId })?.title }
+                if let rId {
+                    priorIds.insert(rId)
+                    routerScopeTitle = docs.first(where: { $0.id == rId })?.title
+                }
+            } else if !priorIds.isEmpty {
+                routerStatus = "title_match"
+                routerScopeTitle = docs.filter { priorIds.contains($0.id) }.map(\.title).joined(separator: ", ")
             }
-            searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId ?? routed, bypassGate: bypassGate)
+            searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
             if !searchResult.excerpts.isEmpty {
                 usedSemanticFallback = true
+                let joinedLower = searchResult.excerpts.joined(separator: "\n").lowercased()
+                let groundedTriples = triples.filter { t in
+                    let parts = t.components(separatedBy: " -> ")
+                    guard parts.count >= 3 else { return false }
+                    let s = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+                    let o = parts[2].trimmingCharacters(in: .whitespaces).lowercased()
+                    return (s.count >= 3 && joinedLower.contains(s)) || (o.count >= 3 && joinedLower.contains(o))
+                }
+                if selectedDocId == nil && !groundedTriples.isEmpty {
+                    contextParts.append("Graph Triples:\n" + groundedTriples.prefix(12).joined(separator: "\n"))
+                }
                 contextParts.append("Semantic Excerpts:\n" + searchResult.excerpts.joined(separator: "\n---\n"))
+            } else {
+                if selectedDocId == nil && !triples.isEmpty {
+                    contextParts.append("Graph Triples:\n" + triples.prefix(12).joined(separator: "\n"))
+                }
+                if !spans.isEmpty { contextParts.append("Evidence Spans:\n" + spans.prefix(6).joined(separator: "\n")) }
             }
         }
 

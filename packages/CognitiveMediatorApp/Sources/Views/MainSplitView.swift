@@ -723,6 +723,7 @@ struct AISettingsSheet: View {
                 Button("Test Connection") {
                     state.testAIConnection()
                 }
+                Button("Test Router") { state.testRouterConnection() }
                 .buttonStyle(.bordered)
 
                 if !state.aiConnectionStatus.isEmpty {
