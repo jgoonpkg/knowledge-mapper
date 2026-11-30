@@ -25,8 +25,11 @@ A macOS-native, offline-first application for ingesting documents, building an i
 ## Optional Local AI Setup
 
 1. Start any OpenAI-compatible server (for example, Ollama, LM Studio, `llama.cpp`, or `Local-ai-tools`).
-2. Open **Settings** (gear icon) in the toolbar and choose a preset (**MLX :8080**, **Ollama :11434**, **LM Studio :1234**, or **llama.cpp :8082**) or enter custom Chat and Embedding endpoints.
-3. Click **Test Connection** and toggle **AI** on next to **Ask Engine**.
+2. Open **Settings** (gear icon) in the toolbar and choose a preset (**MLX :8080**, **Ollama :11434**, **LM Studio :1234**, or **llama.cpp :8082**) or configure the three OpenAI-compatible endpoints:
+   - **Chat Endpoint:** Main LLM for grounded synthesis (`POST /v1/chat/completions`).
+   - **Embedding Endpoint:** Semantic chunk indexing and retrieval (`POST /v1/embeddings`).
+   - **Router Endpoint *(optional)*:** Lightweight model for soft document-prior routing when titles aren't matched directly (leave blank if unused).
+3. Click **Test Connection** (and **Test Router** if configured) and toggle **AI** on next to **Ask Engine**.
 4. *(Optional)* Enable **Run local AI server only while app is open** and set your start/stop commands (for example `~/local-ai/bin/start-ai` and `~/local-ai/bin/stop-ai`) to auto-start on launch if offline and stop on quit when launched by the app.
 
 ## License

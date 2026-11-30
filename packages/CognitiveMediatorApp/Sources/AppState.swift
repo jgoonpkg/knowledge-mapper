@@ -141,7 +141,7 @@ public final class AppState: ObservableObject {
         ?? "" {
         didSet { UserDefaults.standard.set(aiModelID, forKey: "cm_ai_model") }
     }
-    @Published public var routerEndpointURL: String = UserDefaults.standard.string(forKey: "cm_router_endpoint") ?? "http://127.0.0.1:8081/v1/chat/completions"
+    @Published public var routerEndpointURL: String = UserDefaults.standard.string(forKey: "cm_router_endpoint") ?? ""
     {
         didSet { UserDefaults.standard.set(routerEndpointURL, forKey: "cm_router_endpoint") }
     }
@@ -261,6 +261,16 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    public var hasRemoteEndpoint: Bool {
+        let localHosts: Set<String> = ["127.0.0.1", "localhost", "::1"]
+        for raw in [aiEndpointURL, embedEndpointURL, routerEndpointURL] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let host = URL(string: trimmed)?.host?.lowercased() else { continue }
+            if !localHosts.contains(host) { return true }
+        }
+        return false
+    }
+
     public func testAIConnection() {
         let endpoint = aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         aiConnectionStatus = "Testing..."
@@ -969,13 +979,19 @@ public final class AppState: ObservableObject {
         return chunks
     }
 
+    private struct ChunkCacheEnvelope: Codable {
+        let version: Int
+        let chunks: [DocumentChunk]
+    }
+
     @MainActor
     private func saveChunksCache() {
         let snapshot = self.documentChunks
         let url = self.chunksCacheURL
         Task.detached(priority: .utility) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(snapshot) {
+            let env = ChunkCacheEnvelope(version: 2, chunks: snapshot)
+            if let data = try? JSONEncoder().encode(env) {
                 try? data.write(to: url, options: .atomic)
             }
         }
@@ -984,9 +1000,10 @@ public final class AppState: ObservableObject {
     @MainActor
     private func loadOrRebuildChunksCache(for docs: [StoredDocument]) {
         if let data = try? Data(contentsOf: chunksCacheURL),
-           let cached = try? JSONDecoder().decode([DocumentChunk].self, from: data) {
+           let env = try? JSONDecoder().decode(ChunkCacheEnvelope.self, from: data),
+           env.version == 2 {
             let validDocIds = Set(docs.map(\.id))
-            let filtered = cached.filter { validDocIds.contains($0.docId) }
+            let filtered = env.chunks.filter { validDocIds.contains($0.docId) }
             let cachedDocIds = Set(filtered.map(\.docId))
             var combined = filtered
             for doc in docs where !cachedDocIds.contains(doc.id) {

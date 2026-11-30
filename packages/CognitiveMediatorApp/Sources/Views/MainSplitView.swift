@@ -683,7 +683,7 @@ struct AISettingsSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Router Endpoint")
                     .font(.caption)
-                TextField("http://127.0.0.1:8081/v1/chat/completions", text: $state.routerEndpointURL)
+                TextField("Optional (e.g. http://127.0.0.1:8081/v1/chat/completions)", text: $state.routerEndpointURL)
                     .textFieldStyle(.roundedBorder)
                 Text("Embedding Endpoint")
                     .font(.caption.weight(.semibold))
@@ -717,6 +717,12 @@ struct AISettingsSheet: View {
                     .foregroundStyle(.secondary)
                 TextField("Auto-detect", text: $state.embedModelID)
                     .textFieldStyle(.roundedBorder)
+            }
+
+            if state.hasRemoteEndpoint {
+                Label("Remote endpoint configured — document excerpts will leave this Mac.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
 
             HStack(spacing: 12) {
