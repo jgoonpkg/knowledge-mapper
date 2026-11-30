@@ -108,6 +108,11 @@ public final class AppState: ObservableObject {
         ?? "" {
         didSet { UserDefaults.standard.set(aiModelID, forKey: "cm_ai_model") }
     }
+    @Published public var routerEndpointURL: String = UserDefaults.standard.string(forKey: "cm_router_endpoint") ?? "http://127.0.0.1:8081/v1/chat/completions"
+    {
+        didSet { UserDefaults.standard.set(routerEndpointURL, forKey: "cm_router_endpoint") }
+    }
+
     @Published public var embedEndpointURL: String = UserDefaults.standard.string(forKey: "cm_embed_endpoint")
         ?? ProcessInfo.processInfo.environment["CM_EMBED_URL"]
         ?? "http://127.0.0.1:8080/v1/embeddings" {
@@ -796,6 +801,22 @@ public final class AppState: ObservableObject {
         return denom > 0 ? dot / denom : -1
     }
 
+    /// Returns an index snapped to a whitespace boundary so chunks never start or end mid-word.
+    private func wordBoundary(_ s: String, at offset: Int, forward: Bool) -> String.Index {
+        let clamped = min(max(offset, 0), s.count)
+        let idx = s.index(s.startIndex, offsetBy: clamped)
+        if idx == s.startIndex || idx == s.endIndex { return idx }
+        if forward {
+            var i = idx
+            while i < s.endIndex, !s[i].isWhitespace { i = s.index(after: i) }
+            return i < s.endIndex ? s.index(after: i) : s.endIndex
+        } else {
+            var i = idx
+            while i > s.startIndex, !s[s.index(before: i)].isWhitespace { i = s.index(before: i) }
+            return i
+        }
+    }
+
     private func buildChunks(docId: String, docTitle: String, content: String, targetSize: Int = 1000, overlap: Int = 150) -> [DocumentChunk] {
         let blocks = content.components(separatedBy: "\n\n")
         var chunks: [DocumentChunk] = []
@@ -830,17 +851,20 @@ public final class AppState: ObservableObject {
 
             if !buffer.isEmpty && (buffer.count + block.count + 2) > targetSize {
                 flush(buffer)
-                let tail = buffer.count > overlap ? String(buffer.suffix(overlap)) : buffer
+                let tailStart = buffer.count > overlap ? wordBoundary(buffer, at: buffer.count - overlap, forward: true) : buffer.startIndex
+                let tail = String(buffer[tailStart...])
                 buffer = tail + "\n\n" + block
             } else {
                 buffer = buffer.isEmpty ? block : (buffer + "\n\n" + block)
             }
 
             while buffer.count > Int(Double(targetSize) * 1.4) {
-                let cut = String(buffer.prefix(targetSize))
+                let cutEnd = wordBoundary(buffer, at: targetSize, forward: false)
+                let cut = String(buffer[..<cutEnd])
                 flush(cut)
                 let dropCount = max(1, targetSize - overlap)
-                buffer = String(buffer.dropFirst(dropCount))
+                let nextStart = wordBoundary(buffer, at: dropCount, forward: true)
+                buffer = String(buffer[nextStart...])
             }
         }
         if !buffer.isEmpty { flush(buffer) }
@@ -987,20 +1011,40 @@ public final class AppState: ObservableObject {
         func expandWithNeighbors(sortedScored: [(Double, Int)], maxTotal: Int = 12) -> [String] {
             guard let topScore = sortedScored.first?.0 else { return [] }
             var picked = Set<Int>()
+            // Absolute relevance floor: below this, a chunk is not evidence for the question.
+            // Gate: if the best match is weak, the library does not cover the question.
+            if topScore < 0.85 {
+                Task { @MainActor in self.latestSemanticExcerpts = [] }
+                return []
+            }
+            // Keep chunks near the top score; the 0.35 floor is a fallback only.
+            let absoluteFloor = max(0.35, topScore - 0.08)
             if selectedDocId == nil {
-                let floor = max(0.30, topScore * 0.75)
+                // Keep only the best documents, then give each a quota so one manual can't crowd out the others.
+                var bestByDoc: [String: Double] = [:]
+                for (score, idx) in sortedScored {
+                    let d = chunks[idx].docId
+                    if bestByDoc[d] == nil { bestByDoc[d] = score }
+                }
+                let keptDocs = Set(bestByDoc.sorted { $0.value > $1.value }
+                    .prefix(3)
+                    .filter { $0.value >= absoluteFloor }
+                    .map { $0.key })
                 var perDoc: [String: Int] = [:]
-                for (score, idx) in sortedScored where score >= floor {
-                    let docId = chunks[idx].docId
-                    if perDoc[docId, default: 0] < 2 && picked.count < maxTotal {
+                for (score, idx) in sortedScored where score >= absoluteFloor {
+                    let d = chunks[idx].docId
+                    guard keptDocs.contains(d) else { continue }
+                    if perDoc[d, default: 0] < 4 && picked.count < maxTotal {
                         picked.insert(idx)
-                        perDoc[docId, default: 0] += 1
+                        perDoc[d, default: 0] += 1
                     }
                 }
+            } else {
+                for (score, seed) in sortedScored.prefix(6) where score >= absoluteFloor && picked.count < maxTotal {
+                    picked.insert(seed)
+                }
             }
-            for (_, seed) in sortedScored.prefix(6) where picked.count < maxTotal {
-                picked.insert(seed)
-            }
+            if picked.isEmpty { Task { @MainActor in self.latestSemanticExcerpts = [] }; return [] }
             for (_, seed) in sortedScored.prefix(2) {
                 for offset in [-1, 1, 2, 3] {
                     let j = seed + offset
@@ -1055,6 +1099,36 @@ public final class AppState: ObservableObject {
         return topFallback.map(\.1)
     }
 
+    /// Asks the router model which loaded document the question is about. Returns nil on any failure,
+    /// so retrieval falls back to cross-document search. The router narrows scope only; the score gate decides relevance.
+    private func routeScope(question: String, docs: [StoredDocument]) async -> String? {
+        let endpoint = await MainActor.run { self.routerEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !endpoint.isEmpty, let url = URL(string: endpoint), !docs.isEmpty else { return nil }
+        let titles = docs.map { "\($0.title) (id: \($0.id))" }.joined(separator: "\n")
+        let body: [String: Any] = [
+            "messages": [
+                ["role": "system", "content": "Pick the single document the user's question is about. Reply with JSON only: {\"scope\": \"<document id or title>\"} or {\"scope\": null} if no document clearly applies."],
+                ["role": "user", "content": "Documents:\n\(titles)\n\nQuestion: \(question)"]
+            ],
+            "max_tokens": 40, "temperature": 0
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        req.timeoutInterval = 5
+        guard let (respData, _) = try? await URLSession.shared.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let content = (choices.first?["message"] as? [String: Any])?["content"] as? String,
+              let start = content.firstIndex(of: "{"), let end = content.lastIndex(of: "}"),
+              let parsed = try? JSONSerialization.jsonObject(with: Data(content[start...end].utf8)) as? [String: Any],
+              let scope = parsed["scope"] as? String else { return nil }
+        let needle = scope.lowercased()
+        return docs.first { $0.id.lowercased() == needle || $0.title.lowercased() == needle }?.id
+    }
+
     private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil) async -> (String?, String?) {
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, nil) }
@@ -1067,7 +1141,8 @@ public final class AppState: ObservableObject {
 
         var usedSemanticFallback = false
         if !docs.isEmpty {
-            let semantic = await topSemanticChunks(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId)
+            let routed = selectedDocId == nil ? await routeScope(question: question, docs: docs) : nil
+            let semantic = await topSemanticChunks(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId ?? routed)
             if !semantic.isEmpty {
                 usedSemanticFallback = true
                 contextParts.append("Semantic Excerpts:\n" + semantic.joined(separator: "\n---\n"))
@@ -1081,7 +1156,7 @@ public final class AppState: ObservableObject {
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
         var msgs: [[String: String]] = [[
             "role": "system",
-            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation, citing page numbers (e.g. [p. 123]) when present in the excerpts. If the context does not contain enough information to answer, clearly say what is missing instead of guessing."
+            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation. The excerpts may come from several documents; cite the document name and page for each claim, e.g. [push3-manual-en · p. 12]. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
         ]]
         for msg in history {
             msgs.append(["role": msg.isUser ? "user" : "assistant", "content": msg.text])

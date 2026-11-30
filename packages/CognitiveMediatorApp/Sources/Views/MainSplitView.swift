@@ -640,6 +640,10 @@ struct AISettingsSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
+                Text("Router Endpoint")
+                    .font(.caption)
+                TextField("http://127.0.0.1:8081/v1/chat/completions", text: $state.routerEndpointURL)
+                    .textFieldStyle(.roundedBorder)
                 Text("Embedding Endpoint")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
