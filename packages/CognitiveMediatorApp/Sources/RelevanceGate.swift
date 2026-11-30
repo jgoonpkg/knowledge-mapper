@@ -35,7 +35,8 @@ public func evaluateRelevanceGate(
     scoredChunks: [ScoredChunkInput],
     minAbsoluteScore: Double = 0.76,
     minZScore: Double = 2.5,
-    maxDocs: Int = 3
+    maxDocs: Int = 3,
+    priorDocIds: Set<String> = []
 ) -> RelevanceGateResult {
     guard !scoredChunks.isEmpty else {
         return RelevanceGateResult(passed: false, decisions: [], keptDocIds: [], topScore: nil, topZScore: nil)
@@ -74,7 +75,9 @@ public func evaluateRelevanceGate(
     }
 
     decisions.sort { $0.topScore > $1.topScore }
-    let kept = Set(decisions.filter { $0.passed }.prefix(maxDocs).map { $0.docId })
+    let passing = decisions.filter { $0.passed }
+    let prioritized = passing.filter { priorDocIds.contains($0.docId) } + passing.filter { !priorDocIds.contains($0.docId) }
+    let kept = Set(prioritized.prefix(maxDocs).map { $0.docId })
     return RelevanceGateResult(
         passed: !kept.isEmpty,
         decisions: decisions,

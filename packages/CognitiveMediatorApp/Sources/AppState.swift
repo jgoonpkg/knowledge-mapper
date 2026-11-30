@@ -807,7 +807,9 @@ public final class AppState: ObservableObject {
                 ? (self.latestTrace?.tracePath.filter { $0.docId == activeDocId }.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" } ?? [])
                 : spans
             let historyCopy = Array(self.chatMessages.dropLast().suffix(4))
-            let retrievalQ = prevUserQ != nil ? "\(prevUserQ!) \(q)" : q
+            let qTokens = q.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            let isFollowUp = qTokens.count <= 6 || !Set(["it", "that", "this", "those", "them", "they", "same", "above", "more"]).isDisjoint(with: qTokens)
+            let retrievalQ = (isFollowUp && prevUserQ != nil) ? "\(prevUserQ!) \(q)" : q
 
             Task.detached(priority: .userInitiated) {
                 let (ans, note) = await self.synthesizeAnswerWithLocalStack(
@@ -1173,7 +1175,7 @@ public final class AppState: ObservableObject {
             }
 
             let gateInputs = sortedScored.map { ScoredChunkInput(index: $0.1, docId: chunks[$0.1].docId, docTitle: chunks[$0.1].docTitle, score: $0.0) }
-            let gate = evaluateRelevanceGate(scoredChunks: gateInputs)
+            let gate = evaluateRelevanceGate(scoredChunks: gateInputs, priorDocIds: priorDocIds)
             if !gate.passed && !bypassGate {
                 let closest = sortedScored.prefix(4).map { chunks[$0.1] }.map {
                     SemanticExcerpt(id: $0.id, docTitle: $0.docTitle, page: $0.page, text: $0.text)
