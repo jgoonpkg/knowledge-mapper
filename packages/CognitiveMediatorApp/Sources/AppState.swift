@@ -594,6 +594,18 @@ public final class AppState: ObservableObject {
     @MainActor
     public func autoSave() {
         saveWorkspace(to: autosaveURL)
+        exportGraphForMCP()
+    }
+
+    @MainActor
+    public func exportGraphForMCP() {
+        guard let json = try? engine.exportJson() else { return }
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".knowledge_mapper", isDirectory: true)
+        let outURL = dir.appendingPathComponent("graph.json")
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? json.data(using: .utf8)?.write(to: outURL, options: .atomic)
+        }
     }
 
     @MainActor
