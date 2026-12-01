@@ -1055,6 +1055,48 @@ const RELATION_PATTERNS: &[RelationPattern] = &[
         target_hint: Some("Location"),
     },
     RelationPattern {
+        phrase: "was published by",
+        rel_type: "PUBLISHED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Organization"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "published by",
+        rel_type: "PUBLISHED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Organization"),
+        target_hint: Some("Artifact"),
+    },
+    RelationPattern {
+        phrase: "was engineered by",
+        rel_type: "ENGINEERED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "engineered by",
+        rel_type: "ENGINEERED",
+        direction: PatternDirection::PassiveAgentAsSource,
+        source_hint: Some("Person"),
+        target_hint: Some("Technology"),
+    },
+    RelationPattern {
+        phrase: "is headquartered in",
+        rel_type: "HEADQUARTERED_IN",
+        direction: PatternDirection::Active,
+        source_hint: Some("Organization"),
+        target_hint: Some("Location"),
+    },
+    RelationPattern {
+        phrase: "headquartered in",
+        rel_type: "HEADQUARTERED_IN",
+        direction: PatternDirection::Active,
+        source_hint: Some("Organization"),
+        target_hint: Some("Location"),
+    },
+    RelationPattern {
         phrase: "is based in",
         rel_type: "BASED_IN",
         direction: PatternDirection::Active,
@@ -2284,7 +2326,7 @@ fn looks_like_date(s: &str) -> bool {
     // 4-digit year or ordinal day like "1st", "2nd", "3rd", "14th" or ISO date.
     lower.split_whitespace().any(|w| {
         let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-        (w.len() == 4 && w.chars().all(|c| c.is_ascii_digit()))
+        (w.len() == 4 && w.parse::<u16>().is_ok_and(|y| (1900..=2100).contains(&y)))
             || w.ends_with("st") && w[..w.len() - 2].chars().all(|c| c.is_ascii_digit())
             || w.ends_with("nd") && w[..w.len() - 2].chars().all(|c| c.is_ascii_digit())
             || w.ends_with("rd") && w[..w.len() - 2].chars().all(|c| c.is_ascii_digit())
@@ -2301,15 +2343,42 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
     }
 
     const ORG_MARKERS: &[&str] = &[
-        "inc", "corp", "llc", "ltd", "labs", "lab", "university", "institute", "foundation",
-        "company", "group", "team", "center", "association", "org",
+        "inc", "corp", "llc", "ltd", "gmbh", "ag", "sa", "sarl", "labs", "lab",
+        "university", "institute", "foundation", "company", "association", "org",
     ];
     if !lower.contains("group track")
         && lower
-            .split_whitespace()
-            .any(|w| ORG_MARKERS.contains(&w.trim_matches('.')))
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| ORG_MARKERS.contains(&w))
     {
         return "Organization";
+    }
+
+    const LOCATION_MARKERS: &[&str] = &[
+        "allee", "strasse", "avenue", "boulevard", "berlin", "germany", "london",
+        "tokyo", "munich", "zurich", "austin", "boston", "uk", "japan", "france",
+        "switzerland", "california", "texas", "york", "francisco",
+    ];
+    const LOCATION_PHRASES: &[&str] = &["united states", "united kingdom", "new york", "san francisco", "los angeles"];
+    if LOCATION_PHRASES.iter().any(|p| lower.contains(p))
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| LOCATION_MARKERS.contains(&w))
+    {
+        return "Location";
+    }
+
+    if let Some(hint) = role_hint {
+        if !matches!(hint, "Concept" | "Artifact" | "Entity") {
+            return match hint {
+                "Person" => "Person",
+                "Organization" => "Organization",
+                "Location" => "Location",
+                "Technology" => "Technology",
+                "Date" => "Date",
+                _ => "Entity",
+            };
+        }
     }
 
     const TECH_MARKERS: &[&str] = &[
@@ -2326,19 +2395,6 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
         return "Technology";
     }
 
-    if let Some(hint) = role_hint {
-        return match hint {
-            "Person" => "Person",
-            "Organization" => "Organization",
-            "Location" => "Location",
-            "Technology" => "Technology",
-            "Date" => "Date",
-            "Artifact" => "Artifact",
-            "Concept" => "Concept",
-            _ => "Entity",
-        };
-    }
-
     if lower.starts_with("dr.")
         || lower.starts_with("prof.")
         || lower.starts_with("mr.")
@@ -2348,8 +2404,12 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
         return "Person";
     }
 
-    if role_hint == Some("Person") {
-        return "Person";
+    if let Some(hint) = role_hint {
+        return match hint {
+            "Artifact" => "Artifact",
+            "Concept" => "Concept",
+            _ => "Concept",
+        };
     }
 
     "Concept"
@@ -2819,5 +2879,22 @@ mod offset_tests {
                 assert_eq!(&doc.as_bytes()[e.attribution.start..e.attribution.end], e.attribution.excerpt.as_bytes());
             }
         }
+    }
+
+    #[test]
+    fn test_entity_type_precision() {
+        assert_eq!(infer_entity_type("Acme AG", Some("Person")), "Organization");
+        assert_eq!(infer_entity_type("Schönhauser Allee", None), "Location");
+        assert_eq!(infer_entity_type("Berlin Germany", None), "Location");
+        assert_eq!(infer_entity_type("Port 8080", None), "Concept");
+        assert_eq!(infer_entity_type("Nov 30, 2026", None), "Date");
+        assert_eq!(infer_entity_type("Group Tracks", None), "Technology");
+        assert_eq!(infer_entity_type("MIDI Port", None), "Technology");
+        assert_eq!(infer_entity_type("Studio Mode", None), "Concept");
+
+        let sample = "Widget 12 was published by Acme AG. Acme AG is headquartered in Berlin.";
+        let rep = extract_graph_data_diagnosed_at(sample, "d-daw", 1, 0);
+        assert!(rep.graph_data.entities.iter().any(|e| e.name == "Acme AG" && e.entity_type == "Organization"));
+        assert!(rep.graph_data.entities.iter().any(|e| e.name == "Berlin" && e.entity_type == "Location"));
     }
 }
