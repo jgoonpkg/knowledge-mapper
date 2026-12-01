@@ -566,9 +566,20 @@ impl Graph {
         Ok(graph)
     }
 
+    pub fn data_dir() -> std::path::PathBuf {
+        if let Some(custom) = std::env::var_os("KM_DATA_DIR") {
+            return std::path::PathBuf::from(custom);
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            std::path::PathBuf::from(home).join(".knowledge_mapper")
+        } else {
+            std::path::PathBuf::from(".knowledge_mapper")
+        }
+    }
+
     /// Returns the default persistent storage path (`~/.knowledge_mapper/graph.json`).
     pub fn default_storage_path() -> std::path::PathBuf {
-        Self::workspace_path("default")
+        Self::data_dir().join("graph.json")
     }
 
     /// Returns the storage path for a named workspace (`~/.knowledge_mapper/workspaces/<name>.json`).
@@ -579,14 +590,7 @@ impl Graph {
         } else {
             format!("{}.json", safe_name)
         };
-        if let Some(home) = std::env::var_os("HOME") {
-            std::path::PathBuf::from(home)
-                .join(".knowledge_mapper")
-                .join("workspaces")
-                .join(file_name)
-        } else {
-            std::path::PathBuf::from(file_name)
-        }
+        Self::data_dir().join("workspaces").join(file_name)
     }
 
     /// Lists available saved workspace names.
@@ -624,9 +628,18 @@ impl Graph {
                 fs::create_dir_all(parent)?;
             }
         }
+        use std::io::Write;
         let json = self.to_json()?;
+        if path.exists() {
+            let bak = path.with_extension("json.bak");
+            let _ = fs::copy(path, &bak);
+        }
         let tmp_path = path.with_extension("json.tmp");
-        fs::write(&tmp_path, &json)?;
+        {
+            let mut f = fs::File::create(&tmp_path)?;
+            f.write_all(json.as_bytes())?;
+            f.sync_all()?;
+        }
         fs::rename(&tmp_path, path)?;
         Ok(())
     }
@@ -675,6 +688,105 @@ fn should_replace_kind(existing: Option<&str>, incoming: Option<&str>) -> bool {
             let generic = ["Entity", "Concept", "Artifact"];
             generic.contains(&cur) && !generic.contains(&inc)
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedSpan {
+    pub before: String,
+    pub matched: String,
+    pub after: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpanError {
+    MissingDocument(String),
+    OutOfRange { start: usize, end: usize, len: usize },
+    InvalidUtf8Boundary { start: usize, end: usize },
+    ExcerptMismatch { expected: String, actual: String },
+}
+
+pub fn normalize_text(input: &str) -> String {
+    input.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Safely resolves a [`SourceSpan`] against `graph.documents`, returning surrounding context lines
+/// without panicking on stale offsets or invalid UTF-8 boundaries.
+pub fn resolve_span(graph: &Graph, span: &SourceSpan, context_lines: usize) -> Result<ResolvedSpan, SpanError> {
+    let doc = graph
+        .documents
+        .get(&span.doc_id)
+        .ok_or_else(|| SpanError::MissingDocument(span.doc_id.clone()))?;
+    let content = &doc.content;
+    if span.start > span.end || span.end > content.len() {
+        return Err(SpanError::OutOfRange { start: span.start, end: span.end, len: content.len() });
+    }
+    if !content.is_char_boundary(span.start) || !content.is_char_boundary(span.end) {
+        return Err(SpanError::InvalidUtf8Boundary { start: span.start, end: span.end });
+    }
+    let Some(matched) = content.get(span.start..span.end) else {
+        return Err(SpanError::OutOfRange { start: span.start, end: span.end, len: content.len() });
+    };
+    if matched != span.excerpt {
+        return Err(SpanError::ExcerptMismatch {
+            expected: span.excerpt.clone(),
+            actual: matched.to_string(),
+        });
+    }
+    let line = content[..span.start].matches('\n').count() + 1;
+    let before = if context_lines == 0 {
+        String::new()
+    } else {
+        let line_start = content[..span.start].rfind('\n').map_or(0, |i| i + 1);
+        let prefix_lines: Vec<&str> = content[..line_start].lines().collect();
+        let keep = prefix_lines.len().saturating_sub(context_lines);
+        let mut s = prefix_lines[keep..].join("\n");
+        if !s.is_empty() { s.push('\n'); }
+        s.push_str(&content[line_start..span.start]);
+        s
+    };
+    let after = if context_lines == 0 {
+        String::new()
+    } else {
+        let rest = &content[span.end..];
+        let mut taken = Vec::new();
+        for (idx, l) in rest.split('\n').enumerate() {
+            if idx > context_lines { break; }
+            taken.push(l);
+        }
+        taken.join("\n")
+    };
+    Ok(ResolvedSpan {
+        before,
+        matched: matched.to_string(),
+        after,
+        line,
+    })
+}
+
+impl Graph {
+    /// Verifies every attribution span in the graph against stored document contents.
+    pub fn verify(&self) -> (usize, Vec<String>) {
+        let mut checked = 0usize;
+        let mut errors = Vec::new();
+        for node in &self.nodes {
+            for span in &node.attributions {
+                checked += 1;
+                if let Err(e) = resolve_span(self, span, 0) {
+                    errors.push(format!("node '{}': {:?}", node.label, e));
+                }
+            }
+        }
+        for edge in &self.edges {
+            for span in &edge.attributions {
+                checked += 1;
+                if let Err(e) = resolve_span(self, span, 0) {
+                    errors.push(format!("edge '{} -> {}': {:?}", edge.from, edge.to, e));
+                }
+            }
+        }
+        (checked, errors)
     }
 }
 
@@ -736,5 +848,29 @@ mod tests {
         let loaded = Graph::load_from_file(&tmp_path).expect("load from file");
         let _ = std::fs::remove_file(&tmp_path);
         assert_eq!(graph, loaded);
+    }
+
+    #[test]
+    fn test_resolve_span_unicode_crlf_and_bounds() {
+        let raw = "Line 1: café 🎹\r\nLine 2: 東京 e\u{0301} test\r\nLine 3: end";
+        let norm = normalize_text(raw);
+        let mut g = Graph::new();
+        g.documents.insert("d1".into(), DocumentRecord { id: "d1".into(), title: "Test".into(), content: norm.clone() });
+        let needle = "東京";
+        let start = norm.find(needle).unwrap();
+        let end = start + needle.len();
+        let span = SourceSpan::new(2, start, end, needle).with_doc_id("d1");
+        let resolved = resolve_span(&g, &span, 1).expect("unicode span resolves");
+        assert_eq!(resolved.matched, "東京");
+        assert_eq!(resolved.line, 2);
+        assert!(resolved.before.contains("café"));
+
+        // Bad UTF-8 boundary must return Err, never panic
+        let bad_utf8 = SourceSpan::new(2, start + 1, end, needle).with_doc_id("d1");
+        assert!(matches!(resolve_span(&g, &bad_utf8, 0), Err(SpanError::InvalidUtf8Boundary { .. })));
+
+        // Out-of-range must return Err, never panic
+        let oob = SourceSpan::new(1, 0, norm.len() + 10, needle).with_doc_id("d1");
+        assert!(matches!(resolve_span(&g, &oob, 0), Err(SpanError::OutOfRange { .. })));
     }
 }
