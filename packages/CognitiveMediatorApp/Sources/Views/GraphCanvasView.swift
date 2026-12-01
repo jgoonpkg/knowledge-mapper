@@ -33,20 +33,13 @@ struct GraphCanvasView: View {
         return ids
     }
 
-    private func nearestNode(to pt: CGPoint, in size: CGSize, maxDist: CGFloat) -> NodeBridge? {
-        let scale = max(state.canvasScale, 0.15)
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let ux = pt.x - state.canvasOffset.width
-        let uy = pt.y - state.canvasOffset.height
-        let mx = center.x + (ux - center.x) / scale
-        let my = center.y + (uy - center.y) / scale
-
+    private func nearestNode(to pt: CGPoint, maxDist: CGFloat) -> NodeBridge? {
         var best: NodeBridge? = nil
         var bestD2 = maxDist * maxDist
         for node in state.nodes {
             guard let pos = state.nodePositions[node.id] else { continue }
-            let dx = pos.x - mx
-            let dy = pos.y - my
+            let dx = pos.x - pt.x
+            let dy = pos.y - pt.y
             let d2 = dx * dx + dy * dy
             if d2 <= bestD2 {
                 bestD2 = d2
@@ -164,7 +157,7 @@ struct GraphCanvasView: View {
                             let hitRadius = 20.0 / max(state.canvasScale, 0.25)
                             if dragState.activeNodeID == nil,
                                abs(val.translation.width) < 4, abs(val.translation.height) < 4,
-                               let hit = nearestNode(to: val.startLocation, in: geo.size, maxDist: hitRadius),
+                               let hit = nearestNode(to: val.startLocation, maxDist: hitRadius),
                                let pos = state.nodePositions[hit.id] {
                                 dragState.activeNodeID = hit.id
                                 dragState.startPos = pos
@@ -181,7 +174,7 @@ struct GraphCanvasView: View {
                             let moved = hypot(val.translation.width, val.translation.height)
                             if moved < 5 {
                                 let hitRadius = 22.0 / max(state.canvasScale, 0.25)
-                                if let hit = nearestNode(to: val.location, in: geo.size, maxDist: hitRadius) {
+                                if let hit = nearestNode(to: val.location, maxDist: hitRadius) {
                                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = hit
                                         state.showInspector = true
