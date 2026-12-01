@@ -2368,6 +2368,20 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
         return "Location";
     }
 
+    const TECH_MARKERS: &[&str] = &[
+        "llm", "llms", "api", "sdk", "cli", "gui", "nlp", "rag", "sql", "json", "rust",
+        "python", "database", "engine", "system", "service", "application", "mapper",
+        "protocol", "framework", "model", "transformer", "graph", "search", "cloud",
+        "audio", "midi", "synth", "synthesizer", "plugin", "units", "editor", "player",
+        "chooser", "surface", "fx", "logic", "mac", "macos", "siri", "track", "tracks", "mixer",
+    ];
+    if lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| TECH_MARKERS.contains(&w))
+    {
+        return "Technology";
+    }
+
     if let Some(hint) = role_hint {
         if !matches!(hint, "Concept" | "Artifact" | "Entity") {
             return match hint {
@@ -2379,20 +2393,6 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
                 _ => "Entity",
             };
         }
-    }
-
-    const TECH_MARKERS: &[&str] = &[
-        "llm", "llms", "api", "sdk", "cli", "gui", "nlp", "rag", "sql", "json", "rust",
-        "python", "database", "engine", "system", "service", "application", "mapper",
-        "protocol", "framework", "model", "transformer", "graph", "search",
-        "audio", "midi", "synth", "synthesizer", "plugin", "units", "editor", "player",
-        "chooser", "surface", "fx", "logic", "mac", "macos", "siri", "track", "tracks", "mixer",
-    ];
-    if lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| TECH_MARKERS.contains(&w))
-    {
-        return "Technology";
     }
 
     if lower.starts_with("dr.")
@@ -2891,6 +2891,7 @@ mod offset_tests {
         assert_eq!(infer_entity_type("Group Tracks", None), "Technology");
         assert_eq!(infer_entity_type("MIDI Port", None), "Technology");
         assert_eq!(infer_entity_type("Studio Mode", None), "Concept");
+        assert_eq!(infer_entity_type("Ableton Cloud", Some("Location")), "Technology");
 
         let sample = "Widget 12 was published by Acme AG. Acme AG is headquartered in Berlin.";
         let rep = extract_graph_data_diagnosed_at(sample, "d-daw", 1, 0);
