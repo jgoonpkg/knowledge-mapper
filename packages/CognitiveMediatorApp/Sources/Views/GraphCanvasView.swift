@@ -33,13 +33,21 @@ struct GraphCanvasView: View {
         return ids
     }
 
-    private func nearestNode(to pt: CGPoint, maxDist: CGFloat) -> NodeBridge? {
+    private func nearestNode(to pt: CGPoint, in size: CGSize, maxDist: CGFloat) -> NodeBridge? {
+        let scale = max(state.canvasScale, 0.15)
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        // Convert view point back to pre-scale/offset canvas coordinates
+        let unshiftedX = pt.x - state.canvasOffset.width
+        let unshiftedY = pt.y - state.canvasOffset.height
+        let mappedX = center.x + (unshiftedX - center.x) / scale
+        let mappedY = center.y + (unshiftedY - center.y) / scale
+
         var best: NodeBridge? = nil
         var bestD2 = maxDist * maxDist
         for node in state.nodes {
             guard let pos = state.nodePositions[node.id] else { continue }
-            let dx = pos.x - pt.x
-            let dy = pos.y - pt.y
+            let dx = pos.x - mappedX
+            let dy = pos.y - mappedY
             let d2 = dx * dx + dy * dy
             if d2 <= bestD2 {
                 bestD2 = d2
@@ -157,7 +165,7 @@ struct GraphCanvasView: View {
                             let hitRadius = 20.0 / max(state.canvasScale, 0.25)
                             if dragState.activeNodeID == nil,
                                abs(val.translation.width) < 4, abs(val.translation.height) < 4,
-                               let hit = nearestNode(to: val.startLocation, maxDist: hitRadius),
+                               let hit = nearestNode(to: val.startLocation, in: geo.size, maxDist: hitRadius),
                                let pos = state.nodePositions[hit.id] {
                                 dragState.activeNodeID = hit.id
                                 dragState.startPos = pos
@@ -174,7 +182,7 @@ struct GraphCanvasView: View {
                             let moved = hypot(val.translation.width, val.translation.height)
                             if moved < 5 {
                                 let hitRadius = 22.0 / max(state.canvasScale, 0.25)
-                                if let hit = nearestNode(to: val.location, maxDist: hitRadius) {
+                                if let hit = nearestNode(to: val.location, in: geo.size, maxDist: hitRadius) {
                                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = hit
                                         state.showInspector = true
@@ -299,6 +307,10 @@ struct GraphCanvasView: View {
                 arrangeNodes(in: geo.size)
             }
             .onChange(of: state.nodes.count) { _ in arrangeNodes(in: geo.size) }
+            .onChange(of: geo.size) { newSize in
+                state.canvasSize = newSize
+                arrangeNodes(in: newSize)
+            }
             .gesture(
                 MagnificationGesture()
                     .onChanged { val in state.canvasScale = max(0.15, min(3.5, state.lastScale * val)) }
