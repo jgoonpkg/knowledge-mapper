@@ -109,6 +109,7 @@ struct GraphCanvasView: View {
                     }
 
                     // Nodes (dots + smart labels)
+                    var drawnLabelRects: [CGRect] = []
                     for node in state.nodes {
                         guard let pos = state.nodePositions[node.id] else { continue }
                         let isSelected = selectedID == node.id
@@ -127,11 +128,25 @@ struct GraphCanvasView: View {
                             context.stroke(Path(ellipseIn: dotRect.insetBy(dx: -2.5, dy: -2.5)), with: .color(ringColor), lineWidth: 2)
                         }
 
-                        if (!filterText.isEmpty && matchesFilter) || isSelected || isNeighbor || isMatched || (showAllLabels && !isDimmed) {
-                            let labelText = Text(node.label)
-                                .font(.system(size: isSelected ? 12 : 10, weight: isSelected ? .bold : .medium, design: .rounded))
-                                .foregroundColor(isDimmed ? .secondary.opacity(0.3) : .primary)
-                            context.draw(labelText, at: CGPoint(x: pos.x, y: pos.y + radius + 8), anchor: .center)
+                        let mustShowLabel = (!filterText.isEmpty && matchesFilter) || isSelected || isNeighbor || isMatched
+                        if mustShowLabel || (showAllLabels && !isDimmed) {
+                            let labelPos = CGPoint(x: pos.x, y: pos.y + radius + 8)
+                            let approxWidth = max(28, CGFloat(node.label.count) * (isSelected ? 7.0 : 5.8))
+                            let approxHeight: CGFloat = isSelected ? 16 : 13
+                            let candidateRect = CGRect(
+                                x: labelPos.x - approxWidth / 2,
+                                y: labelPos.y - approxHeight / 2,
+                                width: approxWidth,
+                                height: approxHeight
+                            )
+                            let overlaps = drawnLabelRects.contains { $0.intersects(candidateRect.insetBy(dx: -3, dy: -1)) }
+                            if mustShowLabel || !overlaps {
+                                drawnLabelRects.append(candidateRect)
+                                let labelText = Text(node.label)
+                                    .font(.system(size: isSelected ? 12 : 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                                    .foregroundColor(isDimmed ? .secondary.opacity(0.3) : .primary)
+                                context.draw(labelText, at: labelPos, anchor: .center)
+                            }
                         }
                     }
                 }
@@ -295,17 +310,25 @@ struct GraphCanvasView: View {
     private func arrangeNodes(in size: CGSize) {
         let count = state.nodes.count
         guard count > 0, size.width > 40, size.height > 40 else { return }
+        let marginX: CGFloat = min(110, size.width * 0.14)
+        let marginY: CGFloat = min(44, size.height * 0.10)
+        let usableW = max(80, size.width - marginX * 2)
+        let usableH = max(80, size.height - marginY * 2)
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let goldenAngle = 2.399963229728653
-        let spacingX: CGFloat = 135
-        let spacingY: CGFloat = 68
+        let maxRadius = sqrt(Double(max(count - 1, 1)) + 0.5)
         var pos: [String: CGPoint] = [:]
         for (idx, node) in state.nodes.enumerated() {
-            let r = sqrt(Double(idx) + 0.5)
+            let rNorm = sqrt(Double(idx) + 0.5) / maxRadius
             let theta = Double(idx) * goldenAngle
+            let hash = node.id.unicodeScalars.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1.value) }
+            let jx = CGFloat(((abs(hash) % 29) - 14)) * 0.8
+            let jy = CGFloat(((abs(hash / 31) % 21) - 10)) * 0.8
+            let rawX = center.x + CGFloat(cos(theta) * rNorm) * (usableW * 0.48) + jx
+            let rawY = center.y + CGFloat(sin(theta) * rNorm) * (usableH * 0.48) + jy
             pos[node.id] = CGPoint(
-                x: center.x + CGFloat(cos(theta) * r) * spacingX * 0.55,
-                y: center.y + CGFloat(sin(theta) * r) * spacingY * 0.65
+                x: min(size.width - marginX, max(marginX, rawX)),
+                y: min(size.height - marginY, max(marginY, rawY))
             )
         }
         for _ in 0..<25 {
