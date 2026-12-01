@@ -1,3 +1,4 @@
+mod tui;
 use eframe::egui;
 use knowledge_mapper::{
     chunk_text_for_ingestion, dehyphenate_text, extract_with_config, normalize_id, shift_report, query_knowledge_graph, shutdown_sidecar,
@@ -2196,7 +2197,7 @@ fn run_mcp_stdio() {
                 let text = match name {
                     "query_graph" => {
                         let q = args["question"].as_str().unwrap_or("");
-                        let max_paths = args["max_paths"].as_u64().unwrap_or(3) as usize;
+                        let max_paths = args["max_paths"].as_u64().unwrap_or(3).min(20) as usize;
                         let doc_filter = args["doc_id"].as_str();
                         let graph = Graph::load_from_file(&Graph::default_storage_path()).unwrap_or_else(|_| Graph::new());
                         let terms: Vec<String> = q.split_whitespace().map(|s| s.to_lowercase()).filter(|s| s.len() > 2).collect();
@@ -2211,11 +2212,10 @@ fn run_mcp_stdio() {
                         let top_nodes: Vec<&Node> = hits.into_iter().take(max_paths).map(|(_, n)| n).collect();
                         let matched_ids: std::collections::HashSet<&str> = top_nodes.iter().map(|n| n.id.as_str()).collect();
                         let verify = |a: &SourceSpan| -> serde_json::Value {
-                            let ok = graph.documents.get(&a.doc_id).map_or(false, |doc| {
-                                let b = doc.content.as_bytes();
-                                a.start <= a.end && a.end <= b.len() && &b[a.start..a.end] == a.excerpt.as_bytes()
-                            });
-                            serde_json::json!({ "doc_id": a.doc_id, "line": a.line, "start": a.start, "end": a.end, "excerpt": a.excerpt, "span_verified": ok })
+                            match knowledge_mapper::graph::resolve_span(&graph, a, 1) {
+                                Ok(r) => serde_json::json!({ "doc_id": a.doc_id, "line": r.line, "excerpt": r.matched, "context": format!("{}{}{}", r.before, r.matched, r.after), "span_verified": true }),
+                                Err(_) => serde_json::json!({ "doc_id": a.doc_id, "line": a.line, "excerpt": a.excerpt, "span_verified": false }),
+                            }
                         };
                         let mut neighbor_ids = std::collections::HashSet::new();
                         let edges: Vec<serde_json::Value> = graph.edges.iter().filter(|e| {
@@ -2274,8 +2274,34 @@ fn run_mcp_stdio() {
 }
 
 fn main() -> Result<(), eframe::Error> {
-    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+    let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    let has_tui = cli_args.iter().any(|a| a == "--tui");
+    let has_mcp = cli_args.iter().any(|a| a == "--mcp");
+    if has_tui && has_mcp {
+        eprintln!("Error: --tui and --mcp are mutually exclusive.");
+        std::process::exit(2);
+    }
+    if has_tui {
+        if let Err(e) = tui::run_tui() {
+            eprintln!("TUI error: {}", e);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if has_mcp {
         run_mcp_stdio();
+        return Ok(());
+    }
+    if cli_args.first().map(String::as_str) == Some("verify") {
+        let path = cli_args.get(1).map(std::path::PathBuf::from).unwrap_or_else(Graph::default_storage_path);
+        let graph = Graph::load_from_file(&path).unwrap_or_else(|e| {
+            eprintln!("Failed to load {}: {}", path.display(), e);
+            std::process::exit(1);
+        });
+        let (checked, errors) = graph.verify();
+        println!("Verified {} spans in {}: {} errors", checked, path.display(), errors.len());
+        for err in &errors { eprintln!("  - {}", err); }
+        if !errors.is_empty() { std::process::exit(1); }
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--ingest") {
