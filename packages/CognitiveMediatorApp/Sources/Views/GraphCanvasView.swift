@@ -33,6 +33,17 @@ struct GraphCanvasView: View {
         return ids
     }
 
+    private func toCanvas(_ pt: CGPoint, in size: CGSize) -> CGPoint {
+        let scale = max(state.canvasScale, 0.15)
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let ux = pt.x - state.canvasOffset.width
+        let uy = pt.y - state.canvasOffset.height
+        return CGPoint(
+            x: center.x + (ux - center.x) / scale,
+            y: center.y + (uy - center.y) / scale
+        )
+    }
+
     private func nearestNode(to pt: CGPoint, maxDist: CGFloat) -> NodeBridge? {
         var best: NodeBridge? = nil
         var bestD2 = maxDist * maxDist
@@ -157,7 +168,7 @@ struct GraphCanvasView: View {
                             let hitRadius = 20.0 / max(state.canvasScale, 0.25)
                             if dragState.activeNodeID == nil,
                                abs(val.translation.width) < 4, abs(val.translation.height) < 4,
-                               let hit = nearestNode(to: val.startLocation, maxDist: hitRadius),
+                               let hit = nearestNode(to: toCanvas(val.startLocation, in: geo.size), maxDist: hitRadius),
                                let pos = state.nodePositions[hit.id] {
                                 dragState.activeNodeID = hit.id
                                 dragState.startPos = pos
@@ -174,7 +185,7 @@ struct GraphCanvasView: View {
                             let moved = hypot(val.translation.width, val.translation.height)
                             if moved < 5 {
                                 let hitRadius = 22.0 / max(state.canvasScale, 0.25)
-                                if let hit = nearestNode(to: val.location, maxDist: hitRadius) {
+                                if let hit = nearestNode(to: toCanvas(val.location, in: geo.size), maxDist: hitRadius) {
                                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = hit
                                         state.showInspector = true
