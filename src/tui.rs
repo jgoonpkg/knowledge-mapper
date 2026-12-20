@@ -122,12 +122,63 @@ fn build_graphrag_context(graph: &Graph, trace: &QueryTrace) -> String {
     out
 }
 
+fn resolve_local_ai_model(endpoint: &str) -> Result<String, String> {
+    let trimmed = endpoint.trim_end_matches('/');
+    let models_url = if let Some(base) = trimmed.strip_suffix("/chat/completions") {
+        format!("{base}/models")
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/models")
+    } else {
+        return Err(format!(
+            "cannot derive /models URL from '{endpoint}' — set KNOWLEDGE_MAPPER_AI_MODEL"
+        ));
+    };
+    let output = Command::new("curl")
+        .args(["-sS", "--max-time", "10", "--", &models_url])
+        .output()
+        .map_err(|e| format!("failed to query {models_url}: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "GET {models_url} failed ({}) — set KNOWLEDGE_MAPPER_AI_MODEL",
+            err.trim()
+        ));
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        let preview: String = raw.chars().take(120).collect();
+        format!("invalid JSON from {models_url} ({e}): {preview}")
+    })?;
+    let list = parsed["data"].as_array().ok_or_else(|| {
+        let preview: String = raw.chars().take(120).collect();
+        format!("no 'data' array from {models_url}: {preview}")
+    })?;
+    let non_embed = list.iter().find(|entry| {
+        entry["id"]
+            .as_str()
+            .is_some_and(|id| !id.to_lowercase().contains("embed"))
+    });
+    non_embed
+        .or_else(|| list.first())
+        .and_then(|entry| entry["id"].as_str())
+        .filter(|id| !id.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| {
+            format!("no model id returned by {models_url} — set KNOWLEDGE_MAPPER_AI_MODEL")
+        })
+}
+
 fn call_local_ai_chat(endpoint: &str, model: &str, question: &str, context: &str) -> Result<String, String> {
     if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
         return Err("Invalid AI endpoint URL (must start with http:// or https://)".to_string());
     }
+    let effective_model = if model.trim().is_empty() || model == "default" {
+        resolve_local_ai_model(endpoint)?
+    } else {
+        model.to_string()
+    };
     let payload = serde_json::json!({
-        "model": model,
+        "model": effective_model,
         "messages": [
             {
                 "role": "system",
@@ -139,7 +190,7 @@ fn call_local_ai_chat(endpoint: &str, model: &str, question: &str, context: &str
             }
         ],
         "temperature": 0.2,
-        "max_tokens": 512
+        "max_tokens": 1024
     });
 
     let body = serde_json::to_string(&payload).map_err(|e| format!("JSON encode error: {}", e))?;
@@ -147,7 +198,7 @@ fn call_local_ai_chat(endpoint: &str, model: &str, question: &str, context: &str
         .args([
             "-sS",
             "--max-time",
-            "30",
+            "60",
             "-H",
             "Content-Type: application/json",
             "-d",
@@ -167,15 +218,32 @@ fn call_local_ai_chat(endpoint: &str, model: &str, question: &str, context: &str
     let parsed: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid AI JSON response: {}", e))?;
 
-    if let Some(err_msg) = parsed["error"]["message"].as_str() {
+    if let Some(err_msg) = parsed["error"]["message"]
+        .as_str()
+        .or_else(|| parsed["detail"].as_str())
+    {
         return Err(format!("AI server error: {}", err_msg));
     }
 
-    parsed["choices"][0]["message"]["content"]
+    let msg = &parsed["choices"][0]["message"];
+    let content = msg["content"]
         .as_str()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Empty response from local AI server".to_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let reasoning = msg["reasoning_content"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    content
+        .or(reasoning)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| {
+            let finish = parsed["choices"][0]["finish_reason"]
+                .as_str()
+                .unwrap_or("unknown");
+            format!("Empty response from local AI server (finish_reason: {finish})")
+        })
 }
 
 fn tui_loop(
