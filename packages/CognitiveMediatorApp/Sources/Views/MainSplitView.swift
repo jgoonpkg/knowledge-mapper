@@ -19,6 +19,7 @@ public enum AppTab: String, CaseIterable, Identifiable {
 
 struct MainSplitView: View {
     @ObservedObject var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     
     private var colorSchemeOverride: ColorScheme? {
         switch state.appearanceMode {
@@ -76,6 +77,7 @@ struct MainSplitView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(doc.title)")
                             }
                         }
                     }
@@ -103,6 +105,7 @@ struct MainSplitView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Delete query \(session.title)")
                                 .help("Delete query permanently")
                             }
                         }
@@ -166,6 +169,7 @@ struct MainSplitView: View {
                                     .font(.caption2)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Clear document scope for \(doc.title)")
                             .help("Clear document scope")
                         }
                         .padding(.horizontal, 8)
@@ -214,7 +218,7 @@ struct MainSplitView: View {
                         InspectorPaneView(state: state)
                             .frame(width: 320)
                             .background(.regularMaterial)
-                            .transition(.move(edge: .trailing))
+                            .transition(reduceMotion ? .identity : .move(edge: .trailing))
                     }
                 }
             }
@@ -254,14 +258,20 @@ struct MainSplitView: View {
                 }
                 Picker("View", selection: $state.selectedTab) {
                     ForEach(AppTab.allCases) { tab in
-                        Image(systemName: tab.icon).tag(tab)
+                        Image(systemName: tab.icon)
+                            .accessibilityLabel(tab.rawValue)
+                            .tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
                 
                 Button(action: { 
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    if reduceMotion {
                         state.showInspector.toggle()
+                    } else {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                            state.showInspector.toggle()
+                        }
                     }
                 }) {
                     Label("Toggle Inspector", systemImage: "sidebar.trailing")
@@ -371,6 +381,7 @@ struct InspectorPaneView: View {
 
 struct QueryTraceDetailView: View {
     @ObservedObject var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -493,7 +504,11 @@ struct QueryTraceDetailView: View {
                 }.padding(24)
             }
             .onChange(of: state.chatMessages.count) { _ in
-                withAnimation { proxy.scrollTo("chatBottom", anchor: .bottom) }
+                if reduceMotion {
+                    proxy.scrollTo("chatBottom", anchor: .bottom)
+                } else {
+                    withAnimation { proxy.scrollTo("chatBottom", anchor: .bottom) }
+                }
             }
         }
     }

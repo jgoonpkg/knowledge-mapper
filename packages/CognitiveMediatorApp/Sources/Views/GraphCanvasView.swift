@@ -4,7 +4,27 @@ import CognitiveMediatorCore
 
 struct GraphCanvasView: View {
     @ObservedObject var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var dragState = NodeDragTracker()
+
+    private func withMotion(_ animation: Animation, _ action: () -> Void) {
+        if reduceMotion {
+            action()
+        } else {
+            withAnimation(animation, action)
+        }
+    }
+
+    private func nodeAccessibilityValue(for node: NodeBridge) -> String {
+        let connectionCount = state.edges.reduce(0) { count, edge in
+            count + ((edge.from == node.id || edge.to == node.id) ? 1 : 0)
+        }
+        let connectionsText = connectionCount == 1 ? "1 connection" : "\(connectionCount) connections"
+        if let kind = node.kind, !kind.isEmpty {
+            return "\(kind), \(connectionsText)"
+        }
+        return connectionsText
+    }
 
     private final class NodeDragTracker: ObservableObject {
         var activeNodeID: String? = nil
@@ -194,12 +214,12 @@ struct GraphCanvasView: View {
                             if moved < 5 {
                                 let hitRadius = 22.0 / max(state.canvasScale, 0.25)
                                 if let hit = nearestNode(to: toCanvas(val.location, in: geo.size), maxDist: hitRadius) {
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = hit
                                         state.showInspector = true
                                     }
                                 } else {
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = nil
                                         state.selectedDocId = nil
                                         state.showInspector = false
@@ -212,6 +232,28 @@ struct GraphCanvasView: View {
                             state.isDraggingNode = false
                         }
                 )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Knowledge graph canvas")
+                .accessibilityValue("\(state.nodes.count) nodes, \(state.edges.count) edges")
+                .accessibilityChildren {
+                    let visibleNodes = state.nodes.filter { node in
+                        guard state.nodePositions[node.id] != nil else { return false }
+                        if filterText.isEmpty { return true }
+                        return node.label.lowercased().contains(filterText)
+                            || (node.kind?.lowercased().contains(filterText) ?? false)
+                    }
+                    ForEach(visibleNodes, id: \.id) { node in
+                        Button(node.label) {
+                            withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                state.selectedNode = node
+                                state.showInspector = true
+                            }
+                        }
+                        .accessibilityLabel(node.label)
+                        .accessibilityValue(nodeAccessibilityValue(for: node))
+                        .accessibilityAddTraits(selectedID == node.id ? .isSelected : [])
+                    }
+                }
 
                 if state.nodes.isEmpty {
                     VStack(spacing: 10) {
@@ -234,7 +276,7 @@ struct GraphCanvasView: View {
                         .tint(.blue.opacity(0.8))
 
                         Button(action: {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                            withMotion(.spring(response: 0.35, dampingFraction: 0.8)) {
                                 state.canvasScale = 1.0
                                 state.canvasOffset = .zero
                                 state.lastScale = 1.0
@@ -368,6 +410,6 @@ struct GraphCanvasView: View {
                 }
             }
         }
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = pos }
+        withMotion(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = pos }
     }
 }
