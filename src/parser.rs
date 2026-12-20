@@ -725,6 +725,7 @@ fn extract_graph_data_diagnosed_inner(
     let mut clause_count = 0usize;
     let mut last_subject: Option<String> = None;
     let mut last_person: Option<String> = None;
+    let mut anchored_entities: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for sent_range in sentences {
         let sent_text = chunk[sent_range.clone()].trim();
@@ -743,6 +744,7 @@ fn extract_graph_data_diagnosed_inner(
             if ent.entity_type == "Person" {
                 last_person = Some(ent.name.clone());
             }
+            anchored_entities.insert(normalize_entity_name(&ent.name).to_ascii_lowercase());
             push_entity_unique(&mut entities, ent);
         }
         for rel in implied.relationships {
@@ -781,6 +783,7 @@ fn extract_graph_data_diagnosed_inner(
                 if ent.entity_type == "Person" {
                     last_person = Some(ent.name.clone());
                 }
+                anchored_entities.insert(normalize_entity_name(&ent.name).to_ascii_lowercase());
                 push_entity_unique(&mut entities, ent);
             }
             for rel in extracted.relationships {
@@ -794,7 +797,7 @@ fn extract_graph_data_diagnosed_inner(
             if kind == "Person" && last_person.is_none() {
                 last_person = Some(phrase.clone());
             }
-            if !is_noisy_entity(&phrase) && !entities_contains(&entities, &phrase) {
+            if !is_noisy_entity(&phrase, NoiseProfile::Strict) && !entities_contains(&entities, &phrase) {
                 entities.push(Entity {
                     name: phrase.clone(),
                     entity_type: kind.to_string(),
@@ -834,7 +837,12 @@ fn extract_graph_data_diagnosed_inner(
     let mut dedup_entities: Vec<Entity> = Vec::with_capacity(entities.len());
     for mut e in entities {
         e.name = normalize_entity_name(&e.name);
-        if !is_noisy_entity(&e.name) && !entities_contains(&dedup_entities, &e.name) {
+        let profile = if anchored_entities.contains(&e.name.to_ascii_lowercase()) {
+            NoiseProfile::Anchored
+        } else {
+            NoiseProfile::Strict
+        };
+        if !is_noisy_entity(&e.name, profile) && !entities_contains(&dedup_entities, &e.name) {
             dedup_entities.push(e);
         }
     }
@@ -844,7 +852,9 @@ fn extract_graph_data_diagnosed_inner(
     for mut r in relationships {
         r.source = normalize_entity_name(&r.source);
         r.target = normalize_entity_name(&r.target);
-        if !is_noisy_entity(&r.source) && !is_noisy_entity(&r.target) {
+        if !is_noisy_entity(&r.source, NoiseProfile::Anchored)
+            && !is_noisy_entity(&r.target, NoiseProfile::Anchored)
+        {
             push_relationship_unique(&mut dedup_rels, r);
         }
     }
@@ -1466,7 +1476,8 @@ fn extract_clause_relations(
         if let Some((left_raw, match_start, match_end, right_raw)) =
             find_phrase_boundary(clause, pat.phrase)
         {
-            let mut left_clean = clean_noun_phrase(left_raw);
+            let left_stripped = strip_leading_appositive(left_raw);
+            let mut left_clean = clean_noun_phrase(left_stripped);
             let mut used_pronoun = false;
             if is_pronoun(&left_clean) {
                 if let Some(ant) = antecedent {
@@ -2612,15 +2623,63 @@ fn normalize_entity_name(raw: &str) -> String {
         .join(" ")
 }
 
-fn is_noisy_entity(name: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoiseProfile {
+    Strict,
+    Anchored,
+}
+
+/// Strips a single inline appositive phrase from a clause subject when the head is a
+/// proper noun and the comma-delimited middle opens with a determiner ("the", "a", "an")
+/// and closes right before the verb.
+///
+/// Leaves coordination lists ("Alice, Bob, and Carol") and date/prepositional lead-ins
+/// ("In 2019, Jane Doe") untouched.
+fn strip_leading_appositive(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let Some(without_trailing) = trimmed.strip_suffix(',') else {
+        return raw;
+    };
+    let Some((head_raw, middle_raw)) = without_trailing.split_once(',') else {
+        return raw;
+    };
+    // Ensure there isn't a second comma inside the appositive tail mismatching the clause.
+    if middle_raw.contains(',') {
+        return raw;
+    }
+    let head = head_raw.trim();
+    let middle = middle_raw.trim();
+    if head.is_empty() || middle.is_empty() {
+        return raw;
+    }
+    let head_starts_upper = head.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    let head_has_digit = head.chars().any(|c| c.is_ascii_digit());
+    let head_words: Vec<&str> = head.split_whitespace().collect();
+    let head_first_lower = head_words[0].to_ascii_lowercase();
+    let is_lead_prep = matches!(
+        head_first_lower.as_str(),
+        "in" | "on" | "at" | "by" | "for" | "during" | "after" | "before" | "since" | "from"
+            | "under" | "over" | "between"
+    );
+    if !head_starts_upper || head_has_digit || head_words.len() > 4 || is_lead_prep {
+        return raw;
+    }
+    let middle_lower = middle.to_ascii_lowercase();
+    if middle_lower.starts_with("the ")
+        || middle_lower.starts_with("a ")
+        || middle_lower.starts_with("an ")
+    {
+        return head;
+    }
+    raw
+}
+
+fn is_noisy_entity(name: &str, profile: NoiseProfile) -> bool {
     let trimmed = name.trim();
     if trimmed.len() < 2 || trimmed.len() > 42 {
         return true;
     }
     let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if words.len() > 4 {
-        return true;
-    }
     if trimmed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',') {
         return true;
     }
@@ -2628,17 +2687,55 @@ fn is_noisy_entity(name: &str) -> bool {
     if words.len() >= 2 && words.last().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
         return true;
     }
-    // Drop lowercase sentence fragments like "dragging them into the note"
-    if trimmed.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+    let lower = trimmed.to_ascii_lowercase();
+    // Hard rule: citation/figure junk like "see Fig. 3", "Smith et al., 2019", "p. 12", "pp. 12-14"
+    if lower.contains("et al")
+        || lower.starts_with("fig.")
+        || lower.starts_with("fig ")
+        || lower.contains(" fig.")
+        || lower.contains(" fig ")
+        || lower.starts_with("p. ")
+        || lower.starts_with("pp. ")
+        || lower.starts_with("see ")
+        || lower.starts_with("and ")
+        || lower.starts_with("or ")
+    {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    // Hard rule: bare pronouns / UI verbs / directions
     if matches!(
         lower.as_str(),
         "you" | "we" | "they" | "it" | "this" | "that" | "these" | "those" | "other"
-            | "add" | "use" | "see" | "view" | "show" | "edit" | "open" | "click" | "save" | "note" | "left" | "right" | "top" | "bottom" | "none"
-    ) || lower.starts_with("see ") || lower.starts_with("and ") || lower.starts_with("or ") {
+            | "add" | "use" | "see" | "view" | "show" | "edit" | "open" | "click" | "save"
+            | "note" | "left" | "right" | "top" | "bottom" | "none"
+    ) {
         return true;
+    }
+    let starts_lower = trimmed.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+    // Hard rule: pronoun embedded in a lowercase-starting span like "dragging them into the note"
+    if starts_lower
+        && words.iter().any(|w| {
+            let w_clean = w.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_lowercase();
+            matches!(
+                w_clean.as_str(),
+                "them" | "their" | "him" | "her" | "ourselves" | "themselves"
+            )
+        })
+    {
+        return true;
+    }
+    // Soft rules: relaxed only for structurally anchored spans (explicit relation / implied patterns)
+    match profile {
+        NoiseProfile::Strict => {
+            if words.len() > 4 || starts_lower {
+                return true;
+            }
+        }
+        NoiseProfile::Anchored => {
+            if words.len() > 6 {
+                return true;
+            }
+        }
     }
     false
 }
@@ -2667,7 +2764,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "legacy lowercase expectation superseded by PDF noise filters"]
     fn test_extract_sample_sentence_with_exact_spans() {
         let text = "The Knowledge Mapper was conceived by Jane Doe on Nov 1st, and it addresses the limitation of black-box LLMs";
         let data = extract_graph_data_with_doc(text, "doc-1", 1);
@@ -2700,7 +2796,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "legacy lowercase expectation superseded by PDF noise filters"]
     fn test_extract_arbitrary_unstructured_prose() {
         let text = "Dr. Alice Chen founded GraphCore Labs in Zurich.\nGraphCore Labs develops a Rust engine for semantic search.";
         let data = extract_graph_data(text, 1);
@@ -2726,7 +2821,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "legacy lowercase expectation superseded by PDF noise filters"]
     fn test_extract_implied_relations_and_coreference() {
         let text = "Jane Doe, the lead architect of Meridian Labs, built Knowledge Mapper (a local reasoning engine). She also maintains Meridian Labs's prototype.";
         let report = extract_graph_data_diagnosed(text, "doc-imp", 1);
@@ -2747,6 +2841,42 @@ mod tests {
         assert!(data.relationships.iter().any(|r| {
             r.source == "Jane Doe" && r.rel_type == "MAINTAINS"
         }));
+    }
+
+    #[test]
+    fn test_noise_filter_hard_rules_reject_junk_under_both_profiles() {
+        for junk in [
+            "dragging them into the note",
+            "Browser 100",
+            "score 840",
+            "see Fig. 3",
+            "Smith et al., 2019",
+        ] {
+            assert!(
+                is_noisy_entity(junk, NoiseProfile::Strict),
+                "expected Strict to reject '{junk}'"
+            );
+            assert!(
+                is_noisy_entity(junk, NoiseProfile::Anchored),
+                "expected Anchored to reject '{junk}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_strip_leading_appositive_characterization() {
+        assert_eq!(
+            strip_leading_appositive("Jane Doe, the lead architect of Meridian Labs, "),
+            "Jane Doe"
+        );
+        assert_eq!(
+            strip_leading_appositive("Alice, Bob, and Carol "),
+            "Alice, Bob, and Carol "
+        );
+        assert_eq!(
+            strip_leading_appositive("In 2019, Jane Doe "),
+            "In 2019, Jane Doe "
+        );
     }
 
     #[test]
