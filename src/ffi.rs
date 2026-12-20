@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use crate::graph::{Edge as CoreEdge, Graph as CoreGraph, Node as CoreNode, SourceSpan as CoreSourceSpan};
 use crate::parser::{
-    chunk_text_for_ingestion, extract_graph_data_diagnosed, extract_graph_data_diagnosed_at, extract_with_config, shift_report,
+    chunk_text_for_ingestion, extract_graph_data_diagnosed_at, extract_with_config, shift_report,
     ExtractorBackend as CoreExtractorBackend, ExtractorConfig as CoreExtractorConfig,
 };
 use crate::query::{query_knowledge_graph, search_graph, QueryError as CoreQueryError};
