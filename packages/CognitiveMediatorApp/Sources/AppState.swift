@@ -474,13 +474,15 @@ public final class AppState: ObservableObject {
                     }
                 }
 
+                let contentToIngest = finalContent
+                let noteSuffix = suffix
                 await MainActor.run {
                     self.ingestedTitle = title
                     // Keep SwiftUI preview bounded so 700-page PDFs never freeze the text editor
-                    self.ingestedContent = finalContent.count > 20_000
-                        ? String(finalContent.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
-                        : finalContent
-                    self.ingestText(docId: docId, title: title, content: finalContent, noteSuffix: suffix)
+                    self.ingestedContent = contentToIngest.count > 20_000
+                        ? String(contentToIngest.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
+                        : contentToIngest
+                    self.ingestText(docId: docId, title: title, content: contentToIngest, noteSuffix: noteSuffix)
                 }
             } catch {
                 await MainActor.run {
@@ -1122,14 +1124,15 @@ public final class AppState: ObservableObject {
                 guard let vecs = await self.fetchEmbeddingsBatch(texts: texts, embedURL: embedURL, model: embedModel) else {
                     return
                 }
+                indexedCount += batchIdx.count
+                let currentIndexedCount = indexedCount
                 await MainActor.run {
                     for (offset, chunkIdx) in batchIdx.enumerated() where chunkIdx < self.documentChunks.count {
                         if self.documentChunks[chunkIdx].id == snapshot[chunkIdx].id {
                             self.documentChunks[chunkIdx].embedding = vecs[offset]
                         }
                     }
-                    indexedCount += batchIdx.count
-                    self.ingestionMessage = "Indexed \(indexedCount)/\(pendingIndices.count) chunks for semantic search..."
+                    self.ingestionMessage = "Indexed \(currentIndexedCount)/\(pendingIndices.count) chunks for semantic search..."
                 }
             }
             await MainActor.run {
