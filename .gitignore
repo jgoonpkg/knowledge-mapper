@@ -5,3 +5,4 @@ target/
 *.app/
 *.dmg
 *.bak*
+graphify-out/
