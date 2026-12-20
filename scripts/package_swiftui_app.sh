@@ -6,9 +6,9 @@ APP_NAME="CognitiveMediator"
 APP_DIR="${ROOT_DIR}/target/release/${APP_NAME}.app"
 SWIFT_APP_DIR="${ROOT_DIR}/packages/CognitiveMediatorApp"
 
-echo "==> Step 1: Building Rust core in release mode..."
+echo "==> Step 1: Building Rust core and MCP binary in release mode..."
 cd "${ROOT_DIR}"
-cargo build --lib --release
+cargo build --lib --bin knowledge-mapper --release
 
 echo "==> Step 2: Building SwiftUI application in release mode..."
 cd "${SWIFT_APP_DIR}"
@@ -22,8 +22,9 @@ mkdir -p "${APP_DIR}/Contents/MacOS"
 mkdir -p "${APP_DIR}/Contents/Frameworks"
 mkdir -p "${APP_DIR}/Contents/Resources"
 
-# 1. Copy Swift binary
+# 1. Copy Swift binary and standalone MCP/CLI binary
 cp "${SWIFT_BIN}" "${APP_DIR}/Contents/MacOS/${APP_NAME}"
+cp "${ROOT_DIR}/target/release/knowledge-mapper" "${APP_DIR}/Contents/MacOS/knowledge-mapper"
 
 # 2. Copy embedded Rust dynamic library
 cp "${ROOT_DIR}/target/release/libknowledge_mapper.dylib" "${APP_DIR}/Contents/Frameworks/"
@@ -47,7 +48,7 @@ cat << 'EOF' > "${APP_DIR}/Contents/Info.plist"
     <key>CFBundleExecutable</key>
     <string>CognitiveMediator</string>
     <key>CFBundleIdentifier</key>
-    <string>com.meridianlabs.cognitivemediator</string>
+    <string>com.knowledgemapper.cognitivemediator</string>
     <key>CFBundleName</key>
     <string>Cognitive Mediator</string>
     <key>CFBundleDisplayName</key>
@@ -55,9 +56,9 @@ cat << 'EOF' > "${APP_DIR}/Contents/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>1.4.0</string>
     <key>CFBundleVersion</key>
-    <string>200</string>
+    <string>140</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>

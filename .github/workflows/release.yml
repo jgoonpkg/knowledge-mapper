@@ -1,0 +1,69 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build and package SwiftUI app
+        run: bash scripts/package_swiftui_app.sh
+
+      - name: Create .zip and .dmg archives
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VERSION="dev"
+          fi
+          APP_PATH="target/release/CognitiveMediator.app"
+          ZIP_PATH="target/release/CognitiveMediator-${VERSION}-macOS.zip"
+          DMG_PATH="target/release/CognitiveMediator-${VERSION}-macOS.dmg"
+
+          ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${ZIP_PATH}"
+
+          STAGING_DIR="$(mktemp -d)"
+          cp -R "${APP_PATH}" "${STAGING_DIR}/"
+          ln -s /Applications "${STAGING_DIR}/Applications"
+          hdiutil create \
+            -volname "Cognitive Mediator" \
+            -srcfolder "${STAGING_DIR}" \
+            -ov -format UDZO \
+            "${DMG_PATH}"
+          rm -rf "${STAGING_DIR}"
+
+          echo "ZIP_PATH=${ZIP_PATH}" >> "$GITHUB_ENV"
+          echo "DMG_PATH=${DMG_PATH}" >> "$GITHUB_ENV"
+
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.ZIP_PATH }}
+            ${{ env.DMG_PATH }}
+          generate_release_notes: true
+
+      - name: Upload workflow artifacts (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CognitiveMediator-macOS
+          path: |
+            ${{ env.ZIP_PATH }}
+            ${{ env.DMG_PATH }}

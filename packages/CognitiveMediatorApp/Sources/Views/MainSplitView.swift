@@ -81,9 +81,9 @@ struct MainSplitView: View {
                     }
                 }
 
-                Section("Chat History") {
+                Section("Query History") {
                     if state.chatSessions.isEmpty {
-                        Text("No saved chats")
+                        Text("No saved queries")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -103,7 +103,7 @@ struct MainSplitView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
-                                .help("Delete chat permanently")
+                                .help("Delete query permanently")
                             }
                         }
                         Button(action: { state.deleteAllChats() }) {
@@ -146,7 +146,7 @@ struct MainSplitView: View {
                         .foregroundStyle(.blue)
                         .font(.title3)
                     
-                    TextField(state.useAIExtract ? "Chat with your library..." : "Query your knowledge graph...", text: $state.currentQuery)
+                    TextField(state.useAIExtract ? "Search or query your library..." : "Query your knowledge graph...", text: $state.currentQuery)
                         .textFieldStyle(.plain)
                         .font(.system(.body, design: .rounded))
                         .onSubmit {
@@ -177,13 +177,13 @@ struct MainSplitView: View {
                     Toggle("AI", isOn: $state.useAIExtract)
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                        .help("Use local MLX (:8080) + Embedder for extraction and grounded answers")
+                        .help("Use optional local AI + embedder for extraction and grounded answers")
 
                     if state.isQuerying {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Button(state.useAIExtract ? "Send" : "Query") {
+                        Button("Query") {
                             state.executeQuery()
                         }
                         .buttonStyle(.borderedProminent)
@@ -379,15 +379,15 @@ struct QueryTraceDetailView: View {
                     if !state.chatMessages.isEmpty {
                         HStack {
                             Label(
-                                state.useAIExtract ? "Library Chat" : "Deterministic Graph Trace",
-                                systemImage: state.useAIExtract ? "bubble.left.and.bubble.right" : "point.3.connected.trianglepath.dotted"
+                                state.useAIExtract ? "Evidence Trace" : "Deterministic Graph Trace",
+                                systemImage: state.useAIExtract ? "text.magnifyingglass" : "point.3.connected.trianglepath.dotted"
                             ).font(.headline).foregroundStyle(.secondary)
                             Spacer()
                             Button(action: { state.copyTraceAsMarkdown() }) {
                                 Label("Copy Markdown", systemImage: "doc.on.doc")
                             }.buttonStyle(.bordered).controlSize(.small)
                             Button(action: { state.clearChat() }) {
-                                Label("New Chat", systemImage: "plus.bubble")
+                                Label("New Query", systemImage: "plus.bubble")
                             }.buttonStyle(.bordered).controlSize(.small)
                         }
                         VStack(alignment: .leading, spacing: 12) {
@@ -485,8 +485,8 @@ struct QueryTraceDetailView: View {
                     } else if state.chatMessages.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: state.useAIExtract ? "bubble.left.and.bubble.right" : "magnifyingglass").font(.largeTitle).foregroundStyle(.secondary)
-                            Text(state.useAIExtract ? "Start a Library Chat" : "No Active Query").font(.headline)
-                            Text("Ask a question above to chat across your loaded documents with grounded page citations and graph traces.")
+                            Text(state.useAIExtract ? "Run a Query" : "No Active Query").font(.headline)
+                            Text("Query your loaded documents above to inspect grounded page citations, matched triples, and graph evidence traces.")
                                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }.frame(maxWidth: .infinity).padding(.top, 40)
                     }
@@ -595,8 +595,8 @@ struct AISettingsSheet: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Picker("Query Mode", selection: $state.useAIExtract) {
-                    Text("Local AI Chat").tag(true)
-                    Text("Deterministic Graph Only").tag(false)
+                    Text("Deterministic + Local AI").tag(true)
+                    Text("Deterministic Only").tag(false)
                 }
                 .pickerStyle(.segmented)
             }
@@ -704,9 +704,9 @@ struct AISettingsSheet: View {
                     Text("Starts on launch if offline, and stops on quit only if launched by this app.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    TextField("Start command (e.g. ~/local-ai/bin/start-ai)", text: $state.serverStartCommand)
+                    TextField("Start command (e.g. /path/to/start-server)", text: $state.serverStartCommand)
                         .textFieldStyle(.roundedBorder)
-                    TextField("Stop command (e.g. ~/local-ai/bin/stop-ai)", text: $state.serverStopCommand)
+                    TextField("Stop command (e.g. /path/to/stop-server)", text: $state.serverStopCommand)
                         .textFieldStyle(.roundedBorder)
                 }
             }

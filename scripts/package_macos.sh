@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
+# DEPRECATED: Legacy packaging script for the older Rust eframe binary and MLX sidecar scripts.
+# For the current macOS SwiftUI app, use: bash scripts/package_swiftui_app.sh
 set -euo pipefail
 
+echo "WARNING: scripts/package_macos.sh is deprecated. Use scripts/package_swiftui_app.sh for the SwiftUI app." >&2
 cargo build --release
 
 APP_DIR="target/release/CognitiveMediator.app"

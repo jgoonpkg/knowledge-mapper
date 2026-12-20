@@ -81,6 +81,13 @@ struct GraphCanvasView: View {
                     )
 
                 Canvas { context, size in
+                    let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                    let scale = max(state.canvasScale, 0.15)
+                    let offset = state.canvasOffset
+                    context.translateBy(x: center.x + offset.width, y: center.y + offset.height)
+                    context.scaleBy(x: scale, y: scale)
+                    context.translateBy(x: -center.x, y: -center.y)
+
                     // Dot-grid background
                     let spacing: CGFloat = 28
                     let cols = Int(size.width / spacing) + 40
@@ -175,9 +182,10 @@ struct GraphCanvasView: View {
                                 state.isDraggingNode = true
                             }
                             if let id = dragState.activeNodeID {
+                                let scale = max(state.canvasScale, 0.15)
                                 state.nodePositions[id] = CGPoint(
-                                    x: dragState.startPos.x + val.translation.width,
-                                    y: dragState.startPos.y + val.translation.height
+                                    x: dragState.startPos.x + val.translation.width / scale,
+                                    y: dragState.startPos.y + val.translation.height / scale
                                 )
                             }
                         }
@@ -204,8 +212,6 @@ struct GraphCanvasView: View {
                             state.isDraggingNode = false
                         }
                 )
-                .scaleEffect(state.canvasScale)
-                .offset(state.canvasOffset)
 
                 if state.nodes.isEmpty {
                     VStack(spacing: 10) {

@@ -2143,6 +2143,25 @@ fn kind_color(kind: Option<&str>) -> egui::Color32 {
     }
 }
 
+fn ingest_into_default_graph(doc_id: String, title: String, content: String) -> Result<serde_json::Value, String> {
+    let path = Graph::default_storage_path();
+    let mut graph = Graph::load_from_file(&path).unwrap_or_else(|_| Graph::new());
+    let mut merged = knowledge_mapper::graph::GraphData::default();
+    for (range, base_line) in chunk_text_for_ingestion(&content, 3000) {
+        let rep = knowledge_mapper::parser::extract_graph_data_diagnosed_at(&content[range.clone()], &doc_id, base_line, range.start);
+        merged.entities.extend(rep.graph_data.entities);
+        merged.relationships.extend(rep.graph_data.relationships);
+    }
+    graph.upsert_document_data(doc_id.clone(), title, content, merged);
+    graph.save_to_file(&path).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "doc_id": doc_id,
+        "nodes": graph.nodes.len(),
+        "edges": graph.edges.len()
+    }))
+}
+
 fn run_mcp_stdio() {
     use std::io::{BufRead, Write};
     let stdin = std::io::stdin();
@@ -2165,7 +2184,7 @@ fn run_mcp_stdio() {
                 "tools": [
                     {
                         "name": "query_graph",
-                        "description": "Search the local knowledge graph with byte-verified source attributions and one-hop neighbors.",
+                        "description": "Deterministic search over ingested source documents in ~/.knowledge_mapper/graph.json with entity relationships, one-hop neighbors, and byte-verified line attributions. For short personal notes or fuzzy semantic recall, use search_memory instead.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -2178,7 +2197,7 @@ fn run_mcp_stdio() {
                     },
                     {
                         "name": "ingest_document",
-                        "description": "Ingest a text/Markdown file path or raw prose into ~/.knowledge_mapper/graph.json.",
+                        "description": "Ingest a plain-text/Markdown file (.txt/.md) or raw prose into ~/.knowledge_mapper/graph.json to extract entities, edges, and source spans. For PDFs, extract text first (e.g., via read_pdf). For short personal notes or preferences, use save_memory instead.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -2248,17 +2267,10 @@ fn run_mcp_stdio() {
                             let t = args["title"].as_str().unwrap_or("MCP Note").to_string();
                             (id, t, raw_in.to_string())
                         };
-                        let path = Graph::default_storage_path();
-                        let mut graph = Graph::load_from_file(&path).unwrap_or_else(|_| Graph::new());
-                        let mut merged = knowledge_mapper::graph::GraphData::default();
-                        for (range, base_line) in chunk_text_for_ingestion(&content, 3000) {
-                            let rep = knowledge_mapper::parser::extract_graph_data_diagnosed_at(&content[range.clone()], &doc_id, base_line, range.start);
-                            merged.entities.extend(rep.graph_data.entities);
-                            merged.relationships.extend(rep.graph_data.relationships);
+                        match ingest_into_default_graph(doc_id, title, content) {
+                            Ok(val) => val.to_string(),
+                            Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
                         }
-                        graph.upsert_document_data(doc_id.clone(), title, content, merged);
-                        let _ = graph.save_to_file(&path);
-                        serde_json::json!({ "ok": true, "doc_id": doc_id, "nodes": graph.nodes.len(), "edges": graph.edges.len() }).to_string()
                     }
                     _ => serde_json::json!({ "error": format!("Unknown tool: {}", name) }).to_string()
                 };
@@ -2312,17 +2324,8 @@ fn main() -> Result<(), eframe::Error> {
         let doc_id = v["doc_id"].as_str().unwrap_or("mcp-doc").to_string();
         let title = v["title"].as_str().unwrap_or(&doc_id).to_string();
         let content = v["content"].as_str().unwrap_or("").to_string();
-        let path = Graph::default_storage_path();
-        let mut graph = Graph::load_from_file(&path).unwrap_or_else(|_| Graph::new());
-        let mut merged = knowledge_mapper::graph::GraphData::default();
-        for (range, base_line) in chunk_text_for_ingestion(&content, 3000) {
-            let rep = knowledge_mapper::parser::extract_graph_data_diagnosed_at(&content[range.clone()], &doc_id, base_line, range.start);
-            merged.entities.extend(rep.graph_data.entities);
-            merged.relationships.extend(rep.graph_data.relationships);
-        }
-        graph.upsert_document_data(doc_id.clone(), title, content, merged);
-        graph.save_to_file(&path).expect("failed to save graph.json");
-        println!("{{\"ok\":true,\"doc_id\":\"{}\",\"nodes\":{},\"edges\":{}}}", doc_id, graph.nodes.len(), graph.edges.len());
+        let res = ingest_into_default_graph(doc_id, title, content).expect("failed to save graph.json");
+        println!("{}", res);
         return Ok(());
     }
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1240.0, 800.0]);

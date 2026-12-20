@@ -171,10 +171,10 @@ public final class AppState: ObservableObject {
     @Published public var manageServerLifecycle: Bool = UserDefaults.standard.bool(forKey: "cm_manage_server") {
         didSet { UserDefaults.standard.set(manageServerLifecycle, forKey: "cm_manage_server") }
     }
-    @Published public var serverStartCommand: String = UserDefaults.standard.string(forKey: "cm_server_start_cmd") ?? "~/local-ai/bin/start-ai" {
+    @Published public var serverStartCommand: String = UserDefaults.standard.string(forKey: "cm_server_start_cmd") ?? "" {
         didSet { UserDefaults.standard.set(serverStartCommand, forKey: "cm_server_start_cmd") }
     }
-    @Published public var serverStopCommand: String = UserDefaults.standard.string(forKey: "cm_server_stop_cmd") ?? "~/local-ai/bin/stop-ai" {
+    @Published public var serverStopCommand: String = UserDefaults.standard.string(forKey: "cm_server_stop_cmd") ?? "" {
         didSet { UserDefaults.standard.set(serverStopCommand, forKey: "cm_server_stop_cmd") }
     }
     public var didStartManagedServer: Bool = false
@@ -245,13 +245,13 @@ public final class AppState: ObservableObject {
         if useAIExtract {
             self.ingestionTask?.cancel()
             self.isIngesting = true
-            self.ingestionMessage = "Extracting entities via MLX (:8080)..."
+            self.ingestionMessage = "Extracting entities via local AI..."
             self.ingestionTask = Task {
                 let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(content.prefix(6000)))
                 if Task.isCancelled { return }
                 await MainActor.run {
                     let finalContent = extracted.map { $0 + "\n\n" + content } ?? content
-                    let suffix = tokPerSec != nil ? " (\(tokPerSec!))" : (extracted == nil ? " (MLX offline; used standard parser)" : "")
+                    let suffix = tokPerSec != nil ? " (\(tokPerSec!))" : (extracted == nil ? " (local AI offline; used standard parser)" : "")
                     self.ingestText(docId: docId, title: finalTitle, content: finalContent, noteSuffix: suffix)
                 }
             }
@@ -462,7 +462,7 @@ public final class AppState: ObservableObject {
 
                 if runAI && !Task.isCancelled {
                     await MainActor.run {
-                        self.ingestionMessage = "Extracting entities from '\(title)' via MLX (:8080)..."
+                        self.ingestionMessage = "Extracting entities from '\(title)' via local AI..."
                     }
                     let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(rawText.prefix(6000)))
                     if Task.isCancelled { return }
@@ -470,7 +470,7 @@ public final class AppState: ObservableObject {
                         finalContent = extracted + "\n\n" + rawText
                         if let rate = tokPerSec { suffix += " (\(rate))" }
                     } else {
-                        suffix += " (MLX offline; used standard parser)"
+                        suffix += " (local AI offline; used standard parser)"
                     }
                 }
 
@@ -600,8 +600,15 @@ public final class AppState: ObservableObject {
     @MainActor
     public func copyMCPConfig() {
         let fm = FileManager.default
-        let releaseBin = fm.homeDirectoryForCurrentUser.appendingPathComponent("knowledge-mapper/target/release/knowledge-mapper").path
-        let cmdPath = fm.isExecutableFile(atPath: releaseBin) ? releaseBin : "knowledge-mapper"
+        let bundleDir = Bundle.main.bundleURL
+        let candidates = [
+            bundleDir.appendingPathComponent("Contents/MacOS/knowledge-mapper").path,
+            bundleDir.deletingLastPathComponent().appendingPathComponent("knowledge-mapper").path,
+            "/opt/homebrew/bin/knowledge-mapper",
+            "/usr/local/bin/knowledge-mapper",
+            fm.homeDirectoryForCurrentUser.appendingPathComponent(".cargo/bin/knowledge-mapper").path
+        ]
+        let cmdPath = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) ?? "knowledge-mapper"
         let json = """
         {
           "knowledge-mapper": {
@@ -1305,21 +1312,12 @@ public final class AppState: ObservableObject {
 
     private func matchDocumentTitles(question: String, docs: [StoredDocument]) -> Set<String> {
         let q = question.lowercased()
-        let qClean = q.replacingOccurrences(of: " ", with: "")
         var matched = Set<String>()
         for doc in docs {
             let t = doc.title.lowercased()
-            if (t.contains("live12") || t.contains("live 12") || t.contains("live_12")) && (q.contains("live 12") || qClean.contains("live12")) {
+            let tokens = t.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 4 && $0 != "manual" && $0 != "english" }
+            if tokens.contains(where: { q.contains($0) }) {
                 matched.insert(doc.id)
-            } else if (t.contains("live_8") || t.contains("live 8") || t.contains("live8")) && (q.contains("live 8") || qClean.contains("live8")) {
-                matched.insert(doc.id)
-            } else if (t.hasPrefix("l9") || t.contains("live 9") || t.contains("live_9")) && (q.contains("live 9") || q.contains("l9")) {
-                matched.insert(doc.id)
-            } else if t.contains("push") && q.contains("push") {
-                matched.insert(doc.id)
-            } else {
-                let tokens = t.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 4 && $0 != "manual" && $0 != "english" }
-                if tokens.contains(where: { q.contains($0) }) { matched.insert(doc.id) }
             }
         }
         return matched
@@ -1456,7 +1454,7 @@ public final class AppState: ObservableObject {
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
         var msgs: [[String: String]] = [[
             "role": "system",
-            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation. The excerpts may come from several documents; cite the document name and page for each claim, e.g. [push3-manual-en · p. 12]. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
+            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation. The excerpts may come from several documents; cite the document name and page for each claim, e.g. [Document Title · p. 12]. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
         ]]
         for msg in history {
             msgs.append(["role": msg.isUser ? "user" : "assistant", "content": msg.text])
