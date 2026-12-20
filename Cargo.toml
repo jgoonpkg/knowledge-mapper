@@ -1,6 +1,6 @@
 [package]
 name = "knowledge-mapper"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 description = "Cognitive Mediator — Offline-first knowledge graph builder with deterministic evidence trails and optional local AI"
 

@@ -1959,8 +1959,13 @@ pub fn dehyphenate_text(text: &str) -> String {
 /// Checks whether a candidate string is an invalid orphan fragment or grammatical suffix
 /// (e.g. "tion", "ing", "ment", "ed", single letters, or broken symbols).
 pub fn is_invalid_entity_fragment(name: &str) -> bool {
-    let s = name.trim().to_ascii_lowercase();
+    let trimmed = name.trim();
+    let s = trimmed.to_ascii_lowercase();
     if s.len() < 2 {
+        return true;
+    }
+    // Reject leaked Markdown formatting or colon-terminated heading artifacts (e.g. "Clarify the MCP Path:** Remind")
+    if s.contains("**") || s.contains("__") || s.contains('`') || s.contains(':') {
         return true;
     }
     // Discard interrogatives, prepositions, articles, pronouns, and keyboard/UI modifiers erroneously parsed as entities
@@ -1972,18 +1977,47 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         "this", "that", "these", "those", "there", "here", "its", "their", "our", "your", "my",
         "ctrl", "alt", "cmd", "command", "shift", "opt", "option", "esc", "tab", "pc", "mac",
         "possible", "approaches",
+        "watch out", "heads up", "next steps", "key takeaways", "bottom line", "short answer",
     ];
     if STOP_AND_INTERROGATIVES.contains(&s.as_str()) {
         return true;
     }
-    // Reject phrases starting with interrogatives or prepositions (e.g. "What's New in Live", "on choosers in their chain lists")
+    // Reject phrases starting with interrogatives, prepositions, or filler adverbs
     const INVALID_PREFIXES: &[&str] = &[
         "what ", "what's ", "whats ", "who ", "where ", "when ", "why ", "how ", "which ",
         "on ", "in ", "at ", "to ", "for ", "with ", "from ", "by ", "into ", "onto ", "about ",
+        "already ", "really ", "very ", "still ", "just ",
     ];
     for prefix in INVALID_PREFIXES {
         if s.starts_with(prefix) {
             return true;
+        }
+    }
+    // Reject English negative contractions inside fragment labels (e.g. "Wall Don't Fight It")
+    const CONTRACTIONS: &[&str] = &[
+        "don't", "won't", "can't", "isn't", "aren't", "wasn't", "weren't",
+        "doesn't", "didn't", "haven't", "hasn't", "hadn't", "shouldn't", "couldn't", "wouldn't",
+    ];
+    if s.split_whitespace().any(|w| {
+        let clean = w.trim_matches(|c: char| !c.is_ascii_alphabetic() && c != '\'');
+        CONTRACTIONS.contains(&clean)
+    }) {
+        return true;
+    }
+    // Reject dangling auxiliary/participle endings (e.g. "Ship Over Collecting Having")
+    if let Some(last_word) = s.split_whitespace().last() {
+        let last_clean = last_word.trim_matches(|c: char| !c.is_alphanumeric());
+        if matches!(last_clean, "having" | "being" | "doing" | "getting") {
+            return true;
+        }
+    }
+    // Reject lowercase-starting gerund verb phrases (e.g. "losing game of whack-a-mole")
+    if trimmed.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+        if let Some(first_word) = s.split_whitespace().next() {
+            let first_clean = first_word.trim_matches(|c: char| !c.is_alphanumeric());
+            if first_clean.len() > 4 && first_clean.ends_with("ing") {
+                return true;
+            }
         }
     }
 
@@ -2617,7 +2651,7 @@ fn extract_implied_relations(
 }
 
 fn normalize_entity_name(raw: &str) -> String {
-    raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '-' | '•' | '`' | '#' | '"' | '\''))
+    raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '-' | '•' | '`' | '#' | '"' | '\'' | ':'))
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -2700,6 +2734,10 @@ fn is_noisy_entity(name: &str, profile: NoiseProfile) -> bool {
         || lower.starts_with("and ")
         || lower.starts_with("or ")
     {
+        return true;
+    }
+    // Hard rule: Markdown/fragment rules shared with is_invalid_entity_fragment
+    if is_invalid_entity_fragment(trimmed) {
         return true;
     }
     // Hard rule: bare pronouns / UI verbs / directions
@@ -2930,6 +2968,31 @@ mod tests {
         assert!(is_invalid_entity_fragment("tion approaches zero"));
         assert!(!is_invalid_entity_fragment("Ableton Live"));
         assert!(!is_invalid_entity_fragment("Impulse"));
+    }
+
+    #[test]
+    fn test_filter_markdown_and_note_fragment_noise() {
+        for noise in [
+            "Clarify the MCP Path:** Remind",
+            "Wall Don't Fight It",
+            "Watch Out",
+            "Ship Over Collecting Having",
+            "already solid",
+            "What's Already Strong",
+            "losing game of whack-a-mole",
+        ] {
+            assert!(
+                is_invalid_entity_fragment(noise),
+                "expected fragment filter to reject '{noise}'"
+            );
+            assert!(
+                is_noisy_entity(noise, NoiseProfile::Anchored),
+                "expected Anchored noise filter to reject '{noise}'"
+            );
+        }
+        for valid in ["Knowledge Mapper", "Meridian Labs", "Dr. Alice Chen", "black-box LLMs"] {
+            assert!(!is_invalid_entity_fragment(valid), "unexpectedly rejected '{valid}'");
+        }
     }
 
 }
