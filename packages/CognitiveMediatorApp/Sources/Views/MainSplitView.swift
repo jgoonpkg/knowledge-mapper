@@ -20,6 +20,7 @@ public enum AppTab: String, CaseIterable, Identifiable {
 struct MainSplitView: View {
     @ObservedObject var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showClearConfirmation = false
     
     private var colorSchemeOverride: ColorScheme? {
         switch state.appearanceMode {
@@ -250,8 +251,17 @@ struct MainSplitView: View {
                     Label("Save As", systemImage: "square.and.arrow.down")
                 }
                 .keyboardShortcut("s", modifiers: .command)
-                Button(action: { state.clearGraph() }) {
+                Button(action: { showClearConfirmation = true }) {
                     Label("Clear", systemImage: "trash")
+                }
+                .confirmationDialog("Clear the graph?", isPresented: $showClearConfirmation) {
+                    Button("Clear App Documents") { state.clearGraph() }
+                    Button("Clear Everything, Including MCP Documents", role: .destructive) {
+                        state.clearGraph(includeMCPDocs: true)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Documents added through MCP stay in graph.json unless you clear everything.")
                 }
                 Button(action: { state.showSettings = true }) {
                     Label("AI Settings", systemImage: "gearshape")
@@ -758,8 +768,10 @@ struct AISettingsSheet: View {
             HStack(spacing: 8) {
                 Button("Copy MCP Config") { state.copyMCPConfig() }
                 Button("Sync Graph Now") {
-                    state.exportGraphForMCP()
-                    state.aiConnectionStatus = "Synced ~/.knowledge_mapper/graph.json"
+                    state.aiConnectionStatus = "Syncing..."
+                    state.exportGraphForMCP { ok in
+                        if ok { state.aiConnectionStatus = "Synced ~/.knowledge_mapper/graph.json" }
+                    }
                 }
                 Button("Open Logs Folder") { state.openLogsFolder() }
             }

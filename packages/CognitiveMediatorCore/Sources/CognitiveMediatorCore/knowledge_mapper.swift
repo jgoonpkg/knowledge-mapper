@@ -503,6 +503,30 @@ fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterString: FfiConverter {
     typealias SwiftType = String
     typealias FfiType = RustBuffer
@@ -1985,6 +2009,19 @@ public func detectMlxModelPath() -> String?  {
 })
 }
 /**
+ * Merges an app graph snapshot into the shared `graph.json`; see [`CoreGraph::merge_into_store`].
+ */
+public func mergeGraphIntoStore(appGraphJson: String, storePath: String, removedDocIds: [String], wipeUnmanaged: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_knowledge_mapper_fn_func_merge_graph_into_store(
+        FfiConverterString.lower(appGraphJson),
+        FfiConverterString.lower(storePath),
+        FfiConverterSequenceString.lower(removedDocIds),
+        FfiConverterBool.lower(wipeUnmanaged),uniffiCallStatus
+    )
+}
+}
+/**
  * Standalone helper to chunk raw text for chunked ingestion or previewing.
  */
 public func splitTextChunks(text: String, targetChars: UInt64) -> [TextChunkBridge]  {
@@ -2013,6 +2050,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
     if (uniffi_knowledge_mapper_checksum_func_detect_mlx_model_path() != 9100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_knowledge_mapper_checksum_func_merge_graph_into_store() != 11294) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_knowledge_mapper_checksum_func_split_text_chunks() != 5862) {

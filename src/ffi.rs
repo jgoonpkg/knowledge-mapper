@@ -378,8 +378,173 @@ pub fn split_text_chunks(text: String, target_chars: u64) -> Vec<TextChunkBridge
         .collect()
 }
 
+/// Merges an app graph snapshot into the shared `graph.json`; see [`CoreGraph::merge_into_store`].
+#[uniffi::export]
+pub fn merge_graph_into_store(
+    app_graph_json: String,
+    store_path: String,
+    removed_doc_ids: Vec<String>,
+    wipe_unmanaged: bool,
+) -> Result<(), FfiError> {
+    let app = CoreGraph::from_json(&app_graph_json)
+        .map_err(|e| FfiError::Internal(format!("Failed to parse graph JSON: {e}")))?;
+    CoreGraph::merge_into_store(std::path::Path::new(&store_path), app, &removed_doc_ids, wipe_unmanaged)
+        .map_err(FfiError::Internal)
+}
+
 /// Standalone helper to auto-detect MLX model paths on macOS.
 #[uniffi::export]
 pub fn detect_mlx_model_path() -> Option<String> {
     CoreExtractorConfig::auto_detect_mlx_path()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Store(PathBuf);
+
+    impl Store {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("km-ffi-{}-{}", std::process::id(), name));
+            let _ = std::fs::remove_dir_all(&dir);
+            Store(dir)
+        }
+        fn path(&self) -> PathBuf {
+            self.0.join("graph.json")
+        }
+        fn sync(&self, app: &Arc<KnowledgeGraphEngine>, removed: &[&str], wipe: bool) -> Result<(), FfiError> {
+            merge_graph_into_store(
+                app.export_json().unwrap(),
+                self.path().to_string_lossy().into_owned(),
+                removed.iter().map(|s| s.to_string()).collect(),
+                wipe,
+            )
+        }
+        fn load(&self) -> CoreGraph {
+            CoreGraph::load_from_file(self.path()).unwrap()
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const MCP: &str = "Acme Corporation acquired Beta Labs.\n";
+    const APP: &str = "Alice Johnson works at Acme Corporation.\n";
+
+    fn engine(docs: &[(&str, &str)]) -> Arc<KnowledgeGraphEngine> {
+        let engine = KnowledgeGraphEngine::new();
+        for (id, text) in docs {
+            engine.ingest_document(id.to_string(), id.to_string(), text.to_string(), None).unwrap();
+        }
+        engine
+    }
+
+    fn doc_ids(graph: &CoreGraph) -> Vec<&str> {
+        graph.documents.keys().map(String::as_str).collect()
+    }
+
+    /// Every attribution belonging to `doc_id`, sorted.
+    fn spans(graph: &CoreGraph, doc_id: &str) -> Vec<String> {
+        let nodes = graph.nodes.iter().flat_map(|n| n.attributions.iter().map(move |s| (n.id.clone(), s)));
+        let edges = graph.edges.iter().flat_map(|e| {
+            e.attributions.iter().map(move |s| (format!("{} {} {}", e.from, e.relation, e.to), s))
+        });
+        let mut out: Vec<String> = nodes
+            .chain(edges)
+            .filter(|(_, s)| s.doc_id == doc_id)
+            .map(|(owner, s)| format!("{owner} {}..{} {}", s.start, s.end, s.excerpt))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// A store holding one document ingested outside the app.
+    fn seeded(name: &str) -> (Store, Vec<String>) {
+        let store = Store::new(name);
+        store.sync(&engine(&[("mcp", MCP)]), &[], false).unwrap();
+        let before = spans(&store.load(), "mcp");
+        assert!(!before.is_empty());
+        (store, before)
+    }
+
+    #[test]
+    fn app_save_preserves_mcp_document() {
+        let (store, mcp) = seeded("preserve");
+        store.sync(&engine(&[("app", APP)]), &[], false).unwrap();
+        let graph = store.load();
+        assert_eq!(doc_ids(&graph), ["app", "mcp"]);
+        assert_eq!(spans(&graph, "mcp"), mcp);
+        let shared = graph.find_node("Acme Corporation").unwrap();
+        for id in ["app", "mcp"] {
+            assert!(shared.attributions.iter().any(|s| s.doc_id == id), "{id}");
+        }
+        assert_eq!(graph.verify().1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn app_update_replaces_only_that_documents_spans() {
+        let (store, mcp) = seeded("update");
+        store.sync(&engine(&[("app", APP), ("other", "Carol Smith founded Delta Works.\n")]), &[], false).unwrap();
+        let other = spans(&store.load(), "other");
+        let updated = engine(&[("app", "Bob Stone founded Gamma Industries.\n"), ("other", "Carol Smith founded Delta Works.\n")]);
+        store.sync(&updated, &[], false).unwrap();
+        let graph = store.load();
+        assert_eq!(spans(&graph, "mcp"), mcp);
+        assert_eq!(spans(&graph, "other"), other);
+        assert!(spans(&graph, "app").iter().all(|s| !s.contains("Alice")));
+        assert!(graph.find_node("Alice Johnson").is_none());
+        assert!(graph.find_node("Bob Stone").is_some());
+        assert_eq!(graph.verify().1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn removing_a_document_drops_only_that_document() {
+        let (store, mcp) = seeded("remove");
+        store.sync(&engine(&[("app", APP), ("keep", "Carol Smith founded Delta Works.\n")]), &[], false).unwrap();
+        store.sync(&engine(&[("keep", "Carol Smith founded Delta Works.\n")]), &["app"], false).unwrap();
+        let graph = store.load();
+        assert_eq!(doc_ids(&graph), ["keep", "mcp"]);
+        assert_eq!(spans(&graph, "mcp"), mcp);
+        assert!(spans(&graph, "app").is_empty());
+        assert!(graph.find_node("Alice Johnson").is_none());
+    }
+
+    #[test]
+    fn clearing_keeps_mcp_documents_unless_wiped() {
+        let (store, mcp) = seeded("clear");
+        store.sync(&engine(&[("app", APP)]), &[], false).unwrap();
+        store.sync(&engine(&[]), &["app"], false).unwrap();
+        assert_eq!(doc_ids(&store.load()), ["mcp"]);
+        assert_eq!(spans(&store.load(), "mcp"), mcp);
+        store.sync(&engine(&[]), &[], true).unwrap();
+        assert_eq!(store.load(), CoreGraph::new());
+    }
+
+    #[test]
+    fn unchanged_save_does_not_rewrite_the_store() {
+        let (store, _) = seeded("unchanged");
+        let app = engine(&[("app", APP)]);
+        store.sync(&app, &[], false).unwrap();
+        let backup = store.path().with_extension("json.bak");
+        let _ = std::fs::remove_file(&backup);
+        store.sync(&app, &[], false).unwrap();
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn corrupt_store_is_not_overwritten() {
+        let store = Store::new("corrupt");
+        std::fs::create_dir_all(&store.0).unwrap();
+        std::fs::write(store.path(), "{not json").unwrap();
+        for wipe in [false, true] {
+            let err = store.sync(&engine(&[("app", APP)]), &["mcp"], wipe).unwrap_err();
+            assert!(err.to_string().contains("left untouched"), "{err}");
+            assert_eq!(std::fs::read_to_string(store.path()).unwrap(), "{not json");
+        }
+    }
 }
