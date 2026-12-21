@@ -4,7 +4,10 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { appState?.stopManagedServerSync() }
+    func applicationWillTerminate(_ notification: Notification) {
+        appState?.flushGraphExport()
+        appState?.stopManagedServerSync()
+    }
 }
 
 @main

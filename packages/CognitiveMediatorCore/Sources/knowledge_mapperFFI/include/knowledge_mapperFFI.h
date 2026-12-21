@@ -315,6 +315,11 @@ RustBuffer uniffi_knowledge_mapper_fn_func_detect_mlx_model_path(RustCallStatus 
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_FN_FUNC_MERGE_GRAPH_INTO_STORE
+#define UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_FN_FUNC_MERGE_GRAPH_INTO_STORE
+void uniffi_knowledge_mapper_fn_func_merge_graph_into_store(RustBuffer app_graph_json, RustBuffer store_path, RustBuffer removed_doc_ids, int8_t wipe_unmanaged, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_FN_FUNC_SPLIT_TEXT_CHUNKS
 #define UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_FN_FUNC_SPLIT_TEXT_CHUNKS
 RustBuffer uniffi_knowledge_mapper_fn_func_split_text_chunks(RustBuffer text, uint64_t target_chars, RustCallStatus *_Nonnull out_status
@@ -583,6 +588,12 @@ void ffi_knowledge_mapper_rust_future_complete_void(uint64_t handle, RustCallSta
 #ifndef UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_CHECKSUM_FUNC_DETECT_MLX_MODEL_PATH
 #define UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_CHECKSUM_FUNC_DETECT_MLX_MODEL_PATH
 uint16_t uniffi_knowledge_mapper_checksum_func_detect_mlx_model_path(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_CHECKSUM_FUNC_MERGE_GRAPH_INTO_STORE
+#define UNIFFI_FFIDEF_UNIFFI_KNOWLEDGE_MAPPER_CHECKSUM_FUNC_MERGE_GRAPH_INTO_STORE
+uint16_t uniffi_knowledge_mapper_checksum_func_merge_graph_into_store(void
     
 );
 #endif

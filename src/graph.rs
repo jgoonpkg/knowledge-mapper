@@ -2,7 +2,7 @@ use crate::error::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Links an extracted entity or relationship back to its exact origin in a source document.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -315,6 +315,30 @@ impl Graph {
             .retain(|n| !n.attributions.is_empty() || active_ids.contains(&n.id));
 
         true
+    }
+
+    /// Writes `app`'s documents into the shared store at `path` without touching the others.
+    /// Documents named in `removed` are dropped; `wipe_unmanaged` drops everything not in `app`.
+    /// A store that cannot be loaded is returned as an error and left as it is.
+    pub fn merge_into_store(
+        path: &Path,
+        app: Graph,
+        removed: &[String],
+        wipe_unmanaged: bool,
+    ) -> Result<(), String> {
+        let _lock = lock_store(path)?;
+        let stored = load_graph(path)?;
+        let mut merged = if wipe_unmanaged { Graph::new() } else { stored.clone() };
+        for doc_id in removed.iter().chain(app.documents.keys()) {
+            merged.remove_document(doc_id);
+        }
+        merged.merge(app);
+        if merged == stored && path.exists() {
+            return Ok(());
+        }
+        merged
+            .save_to_file(path)
+            .map_err(|e| format!("cannot save {}: {}", path.display(), e))
     }
 
     /// Finds a node by normalized ID, label, or alias.
@@ -649,6 +673,31 @@ impl Graph {
         let content = fs::read_to_string(path)?;
         Self::from_json(&content)
     }
+}
+
+/// Missing file means an empty graph; an unreadable or corrupt one is an error,
+/// so it is never replaced by an empty graph on the next save.
+pub fn load_graph(path: &Path) -> Result<Graph, String> {
+    if !path.try_exists().map_err(|e| format!("cannot access {}: {}", path.display(), e))? {
+        return Ok(Graph::new());
+    }
+    Graph::load_from_file(path).map_err(|e| {
+        format!("cannot load {} ({}); it was left untouched. Restore it from graph.json.bak or repair it.", path.display(), e)
+    })
+}
+
+/// Serialises read-modify-write between concurrent processes. Released on drop.
+pub fn lock_store(path: &Path) -> Result<fs::File, String> {
+    let lock_path: PathBuf = path.with_extension("json.lock");
+    let open = || -> std::io::Result<fs::File> {
+        if let Some(dir) = lock_path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let file = fs::File::options().create(true).truncate(false).write(true).open(&lock_path)?;
+        file.lock()?;
+        Ok(file)
+    };
+    open().map_err(|e| format!("cannot lock {}: {}", lock_path.display(), e))
 }
 
 /// Normalizes an entity label into a canonical snake_case identifier.

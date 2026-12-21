@@ -181,6 +181,10 @@ public final class AppState: ObservableObject {
     private var ingestionTask: Task<Void, Never>? = nil
     private var embeddingIndexTask: Task<Void, Never>? = nil
     private var documentChunks: [DocumentChunk] = []
+    /// Documents the app dropped that must still be removed from the shared graph.json.
+    private var pendingStoreRemovals: Set<String> = []
+    /// Serial, so graph.json writes land in the order they were requested.
+    private let graphExportQueue = DispatchQueue(label: "cm.graph-export", qos: .utility)
 
     private var autosaveURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -546,6 +550,7 @@ public final class AppState: ObservableObject {
     public func removeDocument(docId: String) {
         let remaining = loadedDocuments.filter { $0.id != docId }
         let savedPositions = nodePositions
+        self.pendingStoreRemovals.insert(docId)
         self.engine = KnowledgeGraphEngine()
         self.loadedDocuments = remaining
         if self.selectedDocId == docId { self.selectedDocId = nil }
@@ -565,7 +570,8 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
-    public func clearGraph() {
+    public func clearGraph(includeMCPDocs: Bool = false) {
+        self.pendingStoreRemovals.formUnion(loadedDocuments.map(\.id))
         self.engine = KnowledgeGraphEngine()
         self.nodes = []
         self.edges = []
@@ -589,14 +595,14 @@ public final class AppState: ObservableObject {
         self.canvasOffset = .zero
         self.lastScale = 1.0
         self.lastPanOffset = .zero
-        self.ingestionMessage = "Cleared graph."
-        self.autoSave()
+        self.ingestionMessage = includeMCPDocs ? "Cleared graph, including MCP documents." : "Cleared app documents."
+        self.autoSave(wipeMCPDocs: includeMCPDocs)
     }
 
     @MainActor
-    public func autoSave() {
+    public func autoSave(wipeMCPDocs: Bool = false) {
         saveWorkspace(to: autosaveURL)
-        exportGraphForMCP()
+        exportGraphForMCP(wipeMCPDocs: wipeMCPDocs)
     }
 
     @MainActor
@@ -631,15 +637,41 @@ public final class AppState: ObservableObject {
         NSWorkspace.shared.open(dir)
     }
 
+    /// Merges the app's documents into ~/.knowledge_mapper/graph.json, leaving MCP-only documents alone.
     @MainActor
-    public func exportGraphForMCP() {
-        guard let json = try? engine.exportJson() else { return }
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".knowledge_mapper", isDirectory: true)
-        let outURL = dir.appendingPathComponent("graph.json")
-        Task.detached(priority: .utility) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? json.data(using: .utf8)?.write(to: outURL, options: .atomic)
+    public func exportGraphForMCP(wipeMCPDocs: Bool = false, completion: (@MainActor (Bool) -> Void)? = nil) {
+        guard let json = try? engine.exportJson() else {
+            completion?(false)
+            return
         }
+        let outURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".knowledge_mapper/graph.json")
+        let removed = pendingStoreRemovals
+        // Only touched back on the main actor.
+        nonisolated(unsafe) let state = self
+        graphExportQueue.async {
+            let result = Result {
+                try mergeGraphIntoStore(appGraphJson: json, storePath: outURL.path, removedDocIds: Array(removed), wipeUnmanaged: wipeMCPDocs)
+            }
+            Task { @MainActor in
+                var failure: String? = nil
+                if case .failure(let error) = result {
+                    failure = String(describing: error)
+                    print("Warning: graph.json not updated: \(error)")
+                }
+                if let failure {
+                    state.ingestionMessage = "graph.json not updated: \(failure)"
+                    state.aiConnectionStatus = "graph.json not updated: \(failure)"
+                } else {
+                    state.pendingStoreRemovals.subtract(removed)
+                }
+                completion?(failure == nil)
+            }
+        }
+    }
+
+    /// Waits for queued graph.json writes, so quitting does not drop one.
+    public func flushGraphExport() {
+        graphExportQueue.sync {}
     }
 
     @MainActor
@@ -690,6 +722,7 @@ public final class AppState: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
             let payload = try JSONDecoder().decode(SavedWorkspace.self, from: data)
+            self.pendingStoreRemovals.formUnion(Set(loadedDocuments.map(\.id)).subtracting(payload.documents.map(\.id)))
             self.engine = KnowledgeGraphEngine()
             self.loadedDocuments = payload.documents
             self.selectedNode = nil

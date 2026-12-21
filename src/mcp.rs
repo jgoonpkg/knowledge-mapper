@@ -1,18 +1,17 @@
 //! MCP stdio server (`--mcp`) and the shared ingestion path for `--ingest`.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::File;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use knowledge_mapper::graph::{resolve_span, Graph, GraphData, SourceSpan};
+use knowledge_mapper::graph::{load_graph, lock_store, resolve_span, Graph, GraphData, SourceSpan};
 use knowledge_mapper::parser::{chunk_text_for_ingestion, extract_graph_data_diagnosed_at};
 use serde_json::{json, Value};
 
 const MAX_CITES: usize = 3;
 const MAX_LINE_CHARS: usize = 200;
 
-const SYNC_CAVEAT: &str = "Store: ~/.knowledge_mapper/graph.json. Sync with the Cognitive Mediator desktop app is one-way: the SwiftUI app keeps its own autosave.json and overwrites graph.json with it, so documents added here never appear in that app and are erased on its next save.";
+const SYNC_CAVEAT: &str = "Store: ~/.knowledge_mapper/graph.json. The Cognitive Mediator desktop app merges its own documents into this file and keeps the ones added here, though they do not appear in the app. For a doc_id the app has loaded, the app's copy wins.";
 
 const STOP_WORDS: &[&str] = &[
     "a", "about", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by", "can", "could",
@@ -21,31 +20,6 @@ const STOP_WORDS: &[&str] = &[
     "their", "them", "then", "there", "these", "they", "this", "those", "to", "was", "we", "were",
     "what", "when", "where", "which", "who", "whom", "why", "will", "with", "would", "you", "your",
 ];
-
-/// Missing file means an empty graph; an unreadable or corrupt one is an error,
-/// so it is never replaced by an empty graph on the next save.
-fn load_graph(path: &Path) -> Result<Graph, String> {
-    if !path.try_exists().map_err(|e| format!("cannot access {}: {}", path.display(), e))? {
-        return Ok(Graph::new());
-    }
-    Graph::load_from_file(path).map_err(|e| {
-        format!("cannot load {} ({}); it was left untouched. Restore it from graph.json.bak or repair it.", path.display(), e)
-    })
-}
-
-/// Serialises read-modify-write between concurrent server processes. Released on drop.
-fn lock_store(path: &Path) -> Result<File, String> {
-    let lock_path: PathBuf = path.with_extension("json.lock");
-    let open = || -> std::io::Result<File> {
-        if let Some(dir) = lock_path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let file = File::options().create(true).truncate(false).write(true).open(&lock_path)?;
-        file.lock()?;
-        Ok(file)
-    };
-    open().map_err(|e| format!("cannot lock {}: {}", lock_path.display(), e))
-}
 
 fn upsert(graph: &mut Graph, doc_id: &str, title: String, content: String) {
     let mut merged = GraphData::default();
@@ -391,7 +365,7 @@ fn tool_specs() -> Value {
             "List ingested documents with id, title, size and entity count.".to_string(),
             json!({}), &[]),
         tool("remove_document",
-            "Permanently remove one document and the entities and edges supported only by it. The desktop app may restore or overwrite graph.json from its own copy.".to_string(),
+            "Permanently remove one document and the entities and edges supported only by it. The desktop app restores a document it still has loaded on its next save.".to_string(),
             json!({ "doc_id": { "type": "string" } }), &["doc_id"]),
         tool("verify_graph",
             "Check every citation span against the stored document text.".to_string(),
