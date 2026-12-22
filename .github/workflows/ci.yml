@@ -1,17 +1,38 @@
 name: CI
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: # also runs the macOS jobs
+
+permissions:
+  contents: read
+
 jobs:
+  security:
+    uses: jgoonpkg/ci-templates/.github/workflows/security.yml@b61a31f8ebab2dc633c9399b3fdfa4d659898843 # main
+
   rust:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    needs: security
+    uses: jgoonpkg/ci-templates/.github/workflows/rust.yml@b61a31f8ebab2dc633c9399b3fdfa4d659898843 # main
+    with:
+      runs-on: '["ubuntu-latest"]'
+
+  # Started by hand only: macOS runners often never arrive.
+  rust-macos:
+    if: github.event_name == 'workflow_dispatch'
+    needs: security
+    uses: jgoonpkg/ci-templates/.github/workflows/rust.yml@b61a31f8ebab2dc633c9399b3fdfa4d659898843 # main
+    with:
+      runs-on: '["macos-latest"]'
+
+  mcp-smoke:
+    needs: security
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked
       - run: cargo build --locked --release --bin knowledge-mapper
-      - name: MCP stdio smoke test
-        run: |
+      - run: |
           printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | \
             ./target/release/knowledge-mapper --mcp | python3 -c 'import sys,json; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert len(lines)==2'
