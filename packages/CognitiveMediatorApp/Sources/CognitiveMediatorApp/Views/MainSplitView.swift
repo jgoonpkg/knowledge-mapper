@@ -31,31 +31,9 @@ struct MainSplitView: View {
         }
     }
 
-    private var themeAccentColor: Color {
-        switch state.accentTheme {
-        case "teal": return .teal
-        case "purple": return .purple
-        case "orange": return .orange
-        default: return .blue
-        }
-    }
-
     var body: some View {
         NavigationSplitView {
             List {
-                Section("Navigation") {
-                    ForEach(AppTab.allCases) { tab in
-                        Button(action: { state.selectedTab = tab }) {
-                            HStack {
-                                Image(systemName: tab.icon)
-                                Text(tab.rawValue)
-                            }
-                            .foregroundColor(state.selectedTab == tab ? .blue : .primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                
                 Section("Loaded Documents") {
                     if state.loadedDocuments.isEmpty {
                         Text("None yet")
@@ -132,26 +110,6 @@ struct MainSplitView: View {
                     }
                 }
 
-                Section("Knowledge Metrics") {
-                    LabeledContent("Documents", value: "\(state.documentsCount)")
-                    LabeledContent("Entities", value: "\(state.nodesCount)")
-                    LabeledContent("Relations", value: "\(state.edgesCount)")
-                }
-                
-                Section("Hardware Acceleration") {
-                    HStack {
-                        Image(systemName: "cpu.fill")
-                            .foregroundStyle(.green)
-                        VStack(alignment: .leading) {
-                            Text("Native Rust + SwiftUI")
-                                .font(.subheadline.weight(.medium))
-                            Text("OpenAI-Compatible AI Ready")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
             }
             .navigationTitle("Cognitive Mediator")
             .listStyle(.sidebar)
@@ -256,11 +214,19 @@ struct MainSplitView: View {
             }
         }
         .preferredColorScheme(colorSchemeOverride)
-        .tint(themeAccentColor)
         .sheet(isPresented: $state.showSettings) {
             AISettingsSheet(state: state)
         }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("View", selection: $state.selectedTab) {
+                    ForEach(AppTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(action: { state.openWorkspace() }) {
                     Label("Open", systemImage: "folder")
@@ -285,15 +251,6 @@ struct MainSplitView: View {
                 Button(action: { state.showSettings = true }) {
                     Label("AI Settings", systemImage: "gearshape")
                 }
-                Picker("View", selection: $state.selectedTab) {
-                    ForEach(AppTab.allCases) { tab in
-                        Image(systemName: tab.icon)
-                            .accessibilityLabel(tab.rawValue)
-                            .tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                
                 Button(action: { 
                     if reduceMotion {
                         state.showInspector.toggle()
@@ -675,6 +632,7 @@ struct DocumentStudioView: View {
 
 struct AISettingsSheet: View {
     @ObservedObject var state: AppState
+    @State private var showAdvanced = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -700,63 +658,20 @@ struct AISettingsSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Appearance & Theme")
+                Text("Appearance")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                HStack(spacing: 12) {
-                    Picker("Appearance", selection: $state.appearanceMode) {
-                        Text("Auto").tag("auto")
-                        Text("Light").tag("light")
-                        Text("Dark").tag("dark")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 200)
-
-                    Picker("Theme", selection: $state.accentTheme) {
-                        Text("Blue").tag("blue")
-                        Text("Teal").tag("teal")
-                        Text("Purple").tag("purple")
-                        Text("Orange").tag("orange")
-                    }
-                    .pickerStyle(.menu)
+                Picker("Appearance", selection: $state.appearanceMode) {
+                    Text("Auto").tag("auto")
+                    Text("Light").tag("light")
+                    Text("Dark").tag("dark")
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 200)
             }
 
             Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Quick Presets")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Button("MLX (:8080)") {
-                        state.aiEndpointURL = "http://127.0.0.1:8080/v1/chat/completions"
-                        state.embedEndpointURL = "http://127.0.0.1:8080/v1/embeddings"
-                        state.aiModelID = ""
-                        state.embedModelID = ""
-                    }
-                    Button("Ollama (:11434)") {
-                        state.aiEndpointURL = "http://127.0.0.1:11434/v1/chat/completions"
-                        state.embedEndpointURL = "http://127.0.0.1:11434/v1/embeddings"
-                        state.aiModelID = ""
-                        state.embedModelID = ""
-                    }
-                    Button("LM Studio (:1234)") {
-                        state.aiEndpointURL = "http://127.0.0.1:1234/v1/chat/completions"
-                        state.embedEndpointURL = "http://127.0.0.1:1234/v1/embeddings"
-                        state.aiModelID = ""
-                        state.embedModelID = ""
-                    }
-                    Button("llama.cpp (:8082)") {
-                        state.aiEndpointURL = "http://127.0.0.1:8082/v1/chat/completions"
-                        state.embedEndpointURL = "http://127.0.0.1:8082/v1/embeddings"
-                        state.aiModelID = ""
-                        state.embedModelID = ""
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("OpenAI-Compatible Chat Endpoint")
@@ -764,54 +679,10 @@ struct AISettingsSheet: View {
                     .foregroundStyle(.secondary)
                 TextField("http://127.0.0.1:8080/v1/chat/completions", text: $state.aiEndpointURL)
                     .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Chat Model ID (blank = auto-detect)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("Auto-detect", text: $state.aiModelID)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Router Endpoint")
-                    .font(.caption)
-                TextField("Optional (e.g. http://127.0.0.1:8081/v1/chat/completions)", text: $state.routerEndpointURL)
-                    .textFieldStyle(.roundedBorder)
                 Text("Embedding Endpoint")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 TextField("http://127.0.0.1:8080/v1/embeddings", text: $state.embedEndpointURL)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("Save retrieval trace log (JSONL)", isOn: $state.saveRetrievalTraceLog)
-                Toggle("Run local AI server only while app is open", isOn: $state.manageServerLifecycle)
-                    .onChange(of: state.manageServerLifecycle) { enabled in
-                        if enabled { state.startManagedServerIfNeeded() }
-                    }
-                if state.manageServerLifecycle {
-                    Text("Starts on launch if offline, and stops on quit only if launched by this app.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    TextField("Start command (e.g. /path/to/start-server)", text: $state.serverStartCommand)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Stop command (e.g. /path/to/stop-server)", text: $state.serverStopCommand)
-                        .textFieldStyle(.roundedBorder)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Embedding Model ID (blank = auto-detect)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("Auto-detect", text: $state.embedModelID)
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -825,7 +696,6 @@ struct AISettingsSheet: View {
                 Button("Test Connection") {
                     state.testAIConnection()
                 }
-                Button("Test Router") { state.testRouterConnection() }
                 .buttonStyle(.bordered)
 
                 if !state.aiConnectionStatus.isEmpty {
@@ -844,10 +714,37 @@ struct AISettingsSheet: View {
                         if ok { state.aiConnectionStatus = "Synced ~/.knowledge_mapper/graph.json" }
                     }
                 }
-                Button("Open Logs Folder") { state.openLogsFolder() }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+
+            DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Router Endpoint")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("Optional (e.g. http://127.0.0.1:8081/v1/chat/completions)", text: $state.routerEndpointURL)
+                        .textFieldStyle(.roundedBorder)
+                    Text("Chat Model ID (blank = auto-detect)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("Auto-detect", text: $state.aiModelID)
+                        .textFieldStyle(.roundedBorder)
+                    Text("Embedding Model ID (blank = auto-detect)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("Auto-detect", text: $state.embedModelID)
+                        .textFieldStyle(.roundedBorder)
+                    Toggle("Save retrieval trace log (JSONL)", isOn: $state.saveRetrievalTraceLog)
+                    HStack(spacing: 8) {
+                        Button("Test Router") { state.testRouterConnection() }
+                        Button("Open Logs Folder") { state.openLogsFolder() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.top, 8)
+            }
         }
         .padding(20)
         .frame(width: 500)
