@@ -153,7 +153,9 @@ public final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(serverStopCommand, forKey: "cm_server_stop_cmd") }
     }
     public var didStartManagedServer: Bool = false
-    private var ingestionTask: Task<Void, Never>? = nil
+    private let imports = SerialTaskQueue()
+    /// Serial, so an older chunk cache never lands on top of a newer one.
+    private let cacheQueue = DispatchQueue(label: "cm.chunk-cache", qos: .utility)
     private var embeddingIndexTask: Task<Void, Never>? = nil
     private var documentChunks: [DocumentChunk] = []
     /// Documents the app dropped that must still be removed from the shared graph.json.
@@ -166,12 +168,14 @@ public final class AppState: ObservableObject {
     private var chunksCacheURL: URL { paths.chunksCacheURL }
     private var chatsCacheURL: URL { paths.chatsCacheURL }
 
-    public init(paths: WorkspacePaths = WorkspacePaths()) {
+    /// `startServices` is off in tests, so they never start or probe real AI servers.
+    public init(paths: WorkspacePaths = WorkspacePaths(), startServices: Bool = true) {
         self.paths = paths
         self.engine = KnowledgeGraphEngine()
         DispatchQueue.main.async {
             self.loadAutoSave()
             self.loadChats()
+            guard startServices else { return }
             self.startManagedServerIfNeeded()
             self.autoDetectLocalAIIfNeeded()
         }
@@ -195,8 +199,7 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func cancelIngestion() {
-        ingestionTask?.cancel()
-        ingestionTask = nil
+        imports.cancelAll()
         isIngesting = false
         ingestionMessage = "Ingestion cancelled."
     }
@@ -213,21 +216,21 @@ public final class AppState: ObservableObject {
         let slug = finalTitle.lowercased().replacingOccurrences(of: " ", with: "-")
         let docId = "doc-\(slug)-\(Int(Date().timeIntervalSince1970))"
 
-        if useAIExtract {
-            self.ingestionTask?.cancel()
-            self.isIngesting = true
-            self.ingestionMessage = "Extracting entities via local AI..."
-            self.ingestionTask = Task {
+        let runAI = useAIExtract
+        enqueueImport(runAI ? "Extracting entities via local AI..." : "Ingesting '\(finalTitle)'...") {
+            var finalContent = content
+            var suffix = ""
+            if runAI {
                 let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(content.prefix(6000)))
                 if Task.isCancelled { return }
-                await MainActor.run {
-                    let finalContent = extracted.map { $0 + "\n\n" + content } ?? content
-                    let suffix = tokPerSec != nil ? " (\(tokPerSec!))" : (extracted == nil ? " (local AI offline; used standard parser)" : "")
-                    self.ingestText(docId: docId, title: finalTitle, content: finalContent, noteSuffix: suffix)
+                if let extracted {
+                    finalContent = extracted + "\n\n" + content
+                    suffix = tokPerSec.map { " (\($0))" } ?? ""
+                } else {
+                    suffix = " (local AI offline; used standard parser)"
                 }
             }
-        } else {
-            ingestText(docId: docId, title: finalTitle, content: content)
+            await self.ingestText(docId: docId, title: finalTitle, content: finalContent, noteSuffix: suffix)
         }
     }
 
@@ -363,122 +366,116 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    private func enqueueImport(_ message: String, _ operation: @escaping @MainActor () async -> Void) {
+        if !isIngesting { ingestionMessage = message }
+        isIngesting = true
+        imports.onIdle = { [weak self] in self?.isIngesting = false }
+        imports.enqueue(operation)
+    }
+
+    @MainActor
     public func ingestFile(url: URL) {
-        self.ingestionTask?.cancel()
-        self.isIngesting = true
-        self.ingestionMessage = "Reading \(url.lastPathComponent)..."
         self.selectedTab = .graph
         let runAI = self.useAIExtract
+        enqueueImport("Reading \(url.lastPathComponent)...") {
+            await self.importFile(url, runAI: runAI)
+        }
+    }
 
-        self.ingestionTask = Task.detached(priority: .userInitiated) {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer {
-                if accessing { url.stopAccessingSecurityScopedResource() }
+    /// Extracts a file's text off the main thread. Returns nil if the import was cancelled.
+    private nonisolated func readFile(_ url: URL) async throws -> (text: String, pageNote: String)? {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessing { url.stopAccessingSecurityScopedResource() }
+        }
+        guard url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) else {
+            return (try String(contentsOf: url, encoding: .utf8), "")
+        }
+        let totalPages = pdf.pageCount
+        var pages: [String] = []
+        for idx in 0..<totalPages {
+            if Task.isCancelled { return nil }
+            if idx % 100 == 0 && totalPages > 100 {
+                await MainActor.run {
+                    self.ingestionMessage = "Reading \(url.lastPathComponent) (page \(idx + 1)/\(totalPages))..."
+                }
             }
-            do {
-                let rawText: String
-                var pageCountNote = ""
-                if url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url) {
-                    let totalPages = pdf.pageCount
-                    var pages: [String] = []
-                    for idx in 0..<totalPages {
-                        if Task.isCancelled { return }
-                        if idx % 100 == 0 && totalPages > 100 {
-                            await MainActor.run {
-                                self.ingestionMessage = "Reading \(url.lastPathComponent) (page \(idx + 1)/\(totalPages))..."
-                            }
-                        }
-                        if let rawPage = pdf.page(at: idx)?.string {
-                            let cleanPage = stripTOCLines(rawPage) ?? rawPage.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !cleanPage.isEmpty {
-                                pages.append("[Page \(idx + 1)]\n\(cleanPage)")
-                            }
-                        }
-                    }
-                    rawText = pages.joined(separator: "\n\n")
-                    pageCountNote = " (\(totalPages) pages)"
+            if let rawPage = pdf.page(at: idx)?.string {
+                let cleanPage = stripTOCLines(rawPage) ?? rawPage.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanPage.isEmpty {
+                    pages.append("[Page \(idx + 1)]\n\(cleanPage)")
+                }
+            }
+        }
+        return (pages.joined(separator: "\n\n"), " (\(totalPages) pages)")
+    }
+
+    @MainActor
+    private func importFile(_ url: URL, runAI: Bool) async {
+        do {
+            self.ingestionMessage = "Reading \(url.lastPathComponent)..."
+            guard let (rawText, pageCountNote) = try await readFile(url), !Task.isCancelled else { return }
+
+            let title = url.deletingPathExtension().lastPathComponent
+            let docId = "file-\(url.lastPathComponent)"
+            var finalContent = rawText
+            var suffix = pageCountNote
+
+            if runAI {
+                self.ingestionMessage = "Extracting entities from '\(title)' via local AI..."
+                let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(rawText.prefix(6000)))
+                if Task.isCancelled { return }
+                if let extracted = extracted {
+                    finalContent = extracted + "\n\n" + rawText
+                    if let rate = tokPerSec { suffix += " (\(rate))" }
                 } else {
-                    rawText = try String(contentsOf: url, encoding: .utf8)
-                }
-
-                let title = url.deletingPathExtension().lastPathComponent
-                let docId = "file-\(url.lastPathComponent)"
-                var finalContent = rawText
-                var suffix = pageCountNote
-
-                if runAI && !Task.isCancelled {
-                    await MainActor.run {
-                        self.ingestionMessage = "Extracting entities from '\(title)' via local AI..."
-                    }
-                    let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(rawText.prefix(6000)))
-                    if Task.isCancelled { return }
-                    if let extracted = extracted {
-                        finalContent = extracted + "\n\n" + rawText
-                        if let rate = tokPerSec { suffix += " (\(rate))" }
-                    } else {
-                        suffix += " (local AI offline; used standard parser)"
-                    }
-                }
-
-                let contentToIngest = finalContent
-                let noteSuffix = suffix
-                await MainActor.run {
-                    self.ingestedTitle = title
-                    // Keep SwiftUI preview bounded so 700-page PDFs never freeze the text editor
-                    self.ingestedContent = contentToIngest.count > 20_000
-                        ? String(contentToIngest.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
-                        : contentToIngest
-                    self.ingestText(docId: docId, title: title, content: contentToIngest, noteSuffix: noteSuffix)
-                }
-            } catch {
-                await MainActor.run {
-                    self.isIngesting = false
-                    self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+                    suffix += " (local AI offline; used standard parser)"
                 }
             }
+
+            self.ingestedTitle = title
+            // Keep SwiftUI preview bounded so 700-page PDFs never freeze the text editor
+            self.ingestedContent = finalContent.count > 20_000
+                ? String(finalContent.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
+                : finalContent
+            await self.ingestText(docId: docId, title: title, content: finalContent, noteSuffix: suffix)
+        } catch {
+            self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
         }
     }
 
     @MainActor
-    private func ingestText(docId: String, title: String, content: String, noteSuffix: String = "") {
-        self.isIngesting = true
+    private func ingestText(docId: String, title: String, content: String, noteSuffix: String = "") async {
         let eng = self.engine
-        self.ingestionTask?.cancel()
-        self.ingestionTask = Task.detached(priority: .userInitiated) {
-            do {
-                // Keep Rust visual graph responsive on 700+ page manuals; full text is still chunked & indexed below
-                let graphContent = content.count > 150_000 ? String(content.prefix(150_000)) : content
-                let stats = try eng.ingestDocument(
-                    docId: docId,
-                    title: title,
-                    content: graphContent,
-                    config: nil
-                )
-                let newChunks = buildChunks(docId: docId, docTitle: title, content: content)
-                await MainActor.run {
-                    self.isIngesting = false
-                    if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
-                        self.loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content)
-                    } else {
-                        self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
-                    }
-                    self.documentChunks.removeAll { $0.docId == docId }
-                    self.documentChunks.append(contentsOf: newChunks)
-                    self.saveChunksCache()
-                    self.ingestionMessage = "Ingested '\(title)': \(stats.entityCount) entities, \(newChunks.count) chunks\(noteSuffix)"
-                    self.refreshGraph()
-                    self.autoSave()
-                    self.startBackgroundEmbeddingIndex()
-                    if !self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        self.executeQuery()
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    self.isIngesting = false
-                    self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
-                }
+        // Keep Rust visual graph responsive on 700+ page manuals; full text is still chunked & indexed below
+        let graphContent = content.count > 150_000 ? String(content.prefix(150_000)) : content
+        do {
+            let (stats, newChunks) = try await Task.detached(priority: .userInitiated) {
+                let stats = try eng.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
+                return (stats, buildChunks(docId: docId, docTitle: title, content: content))
+            }.value
+            if Task.isCancelled { return }
+            // Removing a document rebuilds the engine; add this one to the current engine then.
+            if eng !== self.engine {
+                _ = try self.engine.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
             }
+            if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
+                self.loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content)
+            } else {
+                self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
+            }
+            self.documentChunks.removeAll { $0.docId == docId }
+            self.documentChunks.append(contentsOf: newChunks)
+            self.saveChunksCache()
+            self.ingestionMessage = "Ingested '\(title)': \(stats.entityCount) entities, \(newChunks.count) chunks\(noteSuffix)"
+            self.refreshGraph()
+            self.autoSave()
+            self.startBackgroundEmbeddingIndex()
+            if !self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.executeQuery()
+            }
+        } catch {
+            self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
         }
     }
 
@@ -507,6 +504,7 @@ public final class AppState: ObservableObject {
         self.refreshGraph()
         let validIds = Set(self.nodes.map(\.id))
         self.nodePositions = savedPositions.filter { validIds.contains($0.key) }
+        self.startBackgroundEmbeddingIndex()
         self.ingestionMessage = "Removed document."
         self.autoSave()
     }
@@ -517,6 +515,8 @@ public final class AppState: ObservableObject {
         self.engine = KnowledgeGraphEngine()
         self.nodes = []
         self.edges = []
+        self.imports.cancelAll()
+        self.isIngesting = false
         self.embeddingIndexTask?.cancel()
         self.loadedDocuments = []
         self.documentChunks = []
@@ -613,13 +613,21 @@ public final class AppState: ObservableObject {
 
     /// Waits for queued graph.json writes, so quitting does not drop one.
     public func flushGraphExport() {
+        cacheQueue.sync {}
         graphExportQueue.sync {}
     }
 
     @MainActor
     public func loadAutoSave() {
         guard FileManager.default.fileExists(atPath: autosaveURL.path) else { return }
-        loadWorkspace(from: autosaveURL)
+        if loadWorkspace(from: autosaveURL) { return }
+        // The next autosave would replace the file that failed to load.
+        do {
+            let kept = try setAsideUnreadable(autosaveURL)
+            self.ingestionMessage = "Your saved library could not be read. It is kept as \(kept.lastPathComponent) in the logs folder."
+        } catch {
+            self.ingestionMessage = "Your saved library could not be read or moved: \(error.localizedDescription)"
+        }
     }
 
     @MainActor
@@ -641,9 +649,18 @@ public final class AppState: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
-            loadWorkspace(from: url)
-            self.ingestionMessage = "Opened \(url.lastPathComponent)"
+            open(workspaceAt: url)
         }
+    }
+
+    @MainActor
+    func open(workspaceAt url: URL) {
+        imports.cancelAll()
+        isIngesting = false
+        guard loadWorkspace(from: url) else { return }
+        if let selected = selectedDocId, !loadedDocuments.contains(where: { $0.id == selected }) { selectedDocId = nil }
+        self.ingestionMessage = "Opened \(url.lastPathComponent)"
+        autoSave()
     }
 
     @MainActor
@@ -658,9 +675,11 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
-    private func loadWorkspace(from url: URL) {
+    private func loadWorkspace(from url: URL) -> Bool {
+        var decoded = false
         do {
             let payload = try SavedWorkspace.read(from: url)
+            decoded = true
             self.pendingStoreRemovals.formUnion(Set(loadedDocuments.map(\.id)).subtracting(payload.documents.map(\.id)))
             self.engine = KnowledgeGraphEngine()
             self.loadedDocuments = payload.documents
@@ -677,6 +696,8 @@ public final class AppState: ObservableObject {
         } catch {
             self.ingestionMessage = "Failed to load workspace: \(error.localizedDescription)"
         }
+        // Once decoded, the documents are in memory and safe to save again.
+        return decoded
     }
 
     @MainActor
@@ -945,7 +966,7 @@ public final class AppState: ObservableObject {
     private func saveChunksCache() {
         let snapshot = self.documentChunks
         let url = self.chunksCacheURL
-        Task.detached(priority: .utility) {
+        cacheQueue.async {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let env = ChunkCacheEnvelope(version: 3, chunks: snapshot)
             if let data = try? JSONEncoder().encode(env) {
@@ -956,20 +977,15 @@ public final class AppState: ObservableObject {
 
     @MainActor
     private func loadOrRebuildChunksCache(for docs: [StoredDocument]) {
-        if let data = try? Data(contentsOf: chunksCacheURL),
-           let env = try? JSONDecoder().decode(ChunkCacheEnvelope.self, from: data),
-           env.version == 3 {
-            let validDocIds = Set(docs.map(\.id))
-            let filtered = env.chunks.filter { validDocIds.contains($0.docId) }
-            let cachedDocIds = Set(filtered.map(\.docId))
-            var combined = filtered
-            for doc in docs where !cachedDocIds.contains(doc.id) {
-                combined.append(contentsOf: buildChunks(docId: doc.id, docTitle: doc.title, content: doc.content))
-            }
-            self.documentChunks = combined
+        let fresh = docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
+        cacheQueue.sync {}
+        guard let data = try? Data(contentsOf: chunksCacheURL),
+              let env = try? JSONDecoder().decode(ChunkCacheEnvelope.self, from: data),
+              env.version == 3 else {
+            self.documentChunks = fresh
             return
         }
-        self.documentChunks = docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
+        self.documentChunks = reusingEmbeddings(fresh, from: env.chunks)
     }
 
     private func fetchEmbeddingsBatch(texts: [String], embedURL: URL, model: String) async -> [[Float]]? {
@@ -1442,6 +1458,11 @@ public final class AppState: ObservableObject {
     }
 
     private func autoDetectLocalAIIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard shouldAutoDetectEndpoints(
+            savedChat: defaults.string(forKey: "cm_ai_endpoint") ?? ProcessInfo.processInfo.environment["CM_AI_URL"],
+            savedEmbed: defaults.string(forKey: "cm_embed_endpoint") ?? ProcessInfo.processInfo.environment["CM_EMBED_URL"]
+        ) else { return }
         let currentCheck = modelsCheckURL()
         Task.detached(priority: .utility) {
             if let url = currentCheck, await self.isEndpointReachable(url) {
