@@ -95,9 +95,6 @@ public final class AppState: ObservableObject {
     @Published public var embedHealth: ServerHealth = .unknown
     private var isIndexing = false
 
-    @Published public var documentsCount: UInt64 = 0
-    @Published public var nodesCount: UInt64 = 0
-    @Published public var edgesCount: UInt64 = 0
 
     @Published public var canvasScale: CGFloat = 1.0
     @Published public var canvasOffset: CGSize = .zero
@@ -106,9 +103,6 @@ public final class AppState: ObservableObject {
     @Published public var showSettings: Bool = false
     @Published public var appearanceMode: String = UserDefaults.standard.string(forKey: "cm_appearance") ?? "auto" {
         didSet { UserDefaults.standard.set(appearanceMode, forKey: "cm_appearance") }
-    }
-    @Published public var accentTheme: String = UserDefaults.standard.string(forKey: "cm_accent_theme") ?? "blue" {
-        didSet { UserDefaults.standard.set(accentTheme, forKey: "cm_accent_theme") }
     }
     @Published public var aiConnectionStatus: String = ""
     @Published public var aiEndpointURL: String = UserDefaults.standard.string(forKey: "cm_ai_endpoint")
@@ -148,16 +142,6 @@ public final class AppState: ObservableObject {
     public var scrollMonitor: Any? = nil
     public var panMonitor: Any? = nil
     public var panDragOrigin: CGPoint? = nil
-    @Published public var manageServerLifecycle: Bool = UserDefaults.standard.bool(forKey: "cm_manage_server") {
-        didSet { UserDefaults.standard.set(manageServerLifecycle, forKey: "cm_manage_server") }
-    }
-    @Published public var serverStartCommand: String = UserDefaults.standard.string(forKey: "cm_server_start_cmd") ?? "" {
-        didSet { UserDefaults.standard.set(serverStartCommand, forKey: "cm_server_start_cmd") }
-    }
-    @Published public var serverStopCommand: String = UserDefaults.standard.string(forKey: "cm_server_stop_cmd") ?? "" {
-        didSet { UserDefaults.standard.set(serverStopCommand, forKey: "cm_server_stop_cmd") }
-    }
-    public var didStartManagedServer: Bool = false
     private let imports = SerialTaskQueue()
     /// Serial, so an older chunk cache never lands on top of a newer one.
     private let cacheQueue = DispatchQueue(label: "cm.chunk-cache", qos: .utility)
@@ -181,7 +165,6 @@ public final class AppState: ObservableObject {
             self.loadAutoSave()
             self.loadChats()
             guard startServices else { return }
-            self.startManagedServerIfNeeded()
             self.autoDetectLocalAIIfNeeded()
         }
     }
@@ -191,12 +174,6 @@ public final class AppState: ObservableObject {
         do {
             self.nodes = try engine.getNodes()
             self.edges = try engine.getEdges()
-            let counts = try engine.summaryCounts()
-            if counts.count >= 3 {
-                self.documentsCount = counts[0]
-                self.nodesCount = counts[1]
-                self.edgesCount = counts[2]
-            }
         } catch {
             print("Failed to refresh graph: \(error)")
         }
@@ -582,9 +559,6 @@ public final class AppState: ObservableObject {
         self.aiAnswerNote = nil
         self.latestSemanticExcerpts = []
         self.chatMessages = []
-        self.documentsCount = 0
-        self.nodesCount = 0
-        self.edgesCount = 0
         self.canvasScale = 1.0
         self.canvasOffset = .zero
         self.lastScale = 1.0
@@ -1625,54 +1599,5 @@ public final class AppState: ObservableObject {
         let reply = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 2))
         return serverHealth(status: (reply?.1 as? HTTPURLResponse)?.statusCode, body: reply?.0,
                             needsEmbedder: needsEmbedder, chosenModel: needsEmbedder ? embedModelID : "")
-    }
-
-    private func runShell(_ cmd: String) async -> Int32 {
-        await Task.detached(priority: .utility) { () -> Int32 in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            p.arguments = ["-lc", cmd]
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            do { try p.run(); p.waitUntilExit(); return p.terminationStatus } catch { return -1 }
-        }.value
-    }
-
-    public func startManagedServerIfNeeded() {
-        guard manageServerLifecycle else { return }
-        let cmd = serverStartCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cmd.isEmpty else { return }
-        Task {
-            if let url = modelsCheckURL(), await isEndpointReachable(url) {
-                await MainActor.run {
-                    self.didStartManagedServer = false
-                    if self.aiConnectionStatus.isEmpty { self.aiConnectionStatus = "Connected to running AI server" }
-                }
-                return
-            }
-            await MainActor.run {
-                self.didStartManagedServer = true
-                self.aiConnectionStatus = "Starting local AI server..."
-            }
-            let code = await self.runShell(cmd)
-            await MainActor.run {
-                if code == 0 { self.aiConnectionStatus = "Local AI server started" }
-                else { self.didStartManagedServer = false; self.aiConnectionStatus = "Failed to start server (exit \(code))" }
-            }
-        }
-    }
-
-    public func stopManagedServerSync() {
-        guard manageServerLifecycle, didStartManagedServer else { return }
-        let cmd = serverStopCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cmd.isEmpty else { return }
-        didStartManagedServer = false
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-lc", cmd]
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try? p.run()
-        p.waitUntilExit()
     }
 }
