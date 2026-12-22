@@ -1627,24 +1627,6 @@ public final class AppState: ObservableObject {
                             needsEmbedder: needsEmbedder, chosenModel: needsEmbedder ? embedModelID : "")
     }
 
-    /// The "Start Servers" button. Runs the start command from AI Settings.
-    @MainActor
-    public func startServers() {
-        let cmd = serverStartCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cmd.isEmpty else {
-            aiConnectionStatus = "Enter a start command first, then press Start Servers."
-            showSettings = true
-            return
-        }
-        if manageServerLifecycle { didStartManagedServer = true }
-        aiConnectionStatus = "Starting local AI server..."
-        Task {
-            let code = await runShell(cmd)
-            aiConnectionStatus = code == 0 ? "Local AI server started" : "Failed to start server (exit \(code))"
-            await refreshServerStatus()
-        }
-    }
-
     private func runShell(_ cmd: String) async -> Int32 {
         await Task.detached(priority: .utility) { () -> Int32 in
             let p = Process()

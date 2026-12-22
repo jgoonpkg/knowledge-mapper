@@ -95,14 +95,6 @@ struct MainSplitView: View {
                 Section("AI Servers") {
                     ServerRow(name: "Chat", health: state.chatHealth)
                     ServerRow(name: "Embedding", health: state.embedHealth)
-                    if state.chatHealth == .offline || state.embedHealth == .offline {
-                        Button(action: { state.startServers() }) {
-                            Label("Start Servers", systemImage: "play.fill")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.blue)
-                    }
                 }
 
                 Section("Query History") {
@@ -804,12 +796,12 @@ struct AISettingsSheet: View {
                     .onChange(of: state.manageServerLifecycle) { enabled in
                         if enabled { state.startManagedServerIfNeeded() }
                     }
-                TextField("Start command (e.g. /path/to/start-server)", text: $state.serverStartCommand)
-                    .textFieldStyle(.roundedBorder)
                 if state.manageServerLifecycle {
                     Text("Starts on launch if offline, and stops on quit only if launched by this app.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    TextField("Start command (e.g. /path/to/start-server)", text: $state.serverStartCommand)
+                        .textFieldStyle(.roundedBorder)
                     TextField("Stop command (e.g. /path/to/stop-server)", text: $state.serverStopCommand)
                         .textFieldStyle(.roundedBorder)
                 }
