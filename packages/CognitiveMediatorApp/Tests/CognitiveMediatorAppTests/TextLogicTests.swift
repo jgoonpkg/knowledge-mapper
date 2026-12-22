@@ -66,6 +66,26 @@ final class TextLogicTests: XCTestCase {
         XCTAssertTrue(buildChunks(docId: "d", docTitle: "Doc", content: "").isEmpty)
     }
 
+    // MARK: - evidence labels
+
+    private let paged = StoredDocument(id: "file-a.pdf", title: "a", content: "Preface\n\n[Page 1]\nfirst\n\n[Page 7]\nseventh")
+
+    func testPageNumberFollowsTheLastHeaderAtOrBeforeTheLine() {
+        XCTAssertNil(pageNumber(atLine: 1, in: paged.content))
+        XCTAssertEqual(pageNumber(atLine: 3, in: paged.content), 1)
+        XCTAssertEqual(pageNumber(atLine: 4, in: paged.content), 1)
+        XCTAssertEqual(pageNumber(atLine: 7, in: paged.content), 7)
+        XCTAssertEqual(pageNumber(atLine: 999, in: paged.content), 7)
+        XCTAssertNil(pageNumber(atLine: 0, in: paged.content))
+    }
+
+    func testEvidenceLabelUsesPageWhenKnownAndLineOtherwise() {
+        let plain = StoredDocument(id: "n", title: "notes", content: "one\ntwo")
+        XCTAssertEqual(evidenceLabel(docId: "file-a.pdf", line: 7, docs: [paged, plain]), "[a · p.7]")
+        XCTAssertEqual(evidenceLabel(docId: "n", line: 2, docs: [paged, plain]), "[notes · line 2]")
+        XCTAssertEqual(evidenceLabel(docId: "gone", line: 5, docs: [paged]), "[gone · line 5]")
+    }
+
     // MARK: - stripTOCLines
 
     func testStripTOCLinesSkipsContentsPage() {

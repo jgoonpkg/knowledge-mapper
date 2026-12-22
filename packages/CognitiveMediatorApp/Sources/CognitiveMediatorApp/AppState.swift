@@ -777,6 +777,11 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
+    private func evidenceSpans(_ path: [SourceSpanBridge]) -> [String] {
+        path.map { "\(evidenceLabel(docId: $0.docId, line: Int($0.line), docs: loadedDocuments)) \($0.excerpt)" }
+    }
+
+    @MainActor
     public func executeQuery() {
         if self.selectedTab == .ingest { self.selectedTab = .query }
         let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -805,7 +810,7 @@ public final class AppState: ObservableObject {
             }
             self.zoomToFitMatchedNodes()
             triples = trace.matchedTriples.map { "\($0.source) -\($0.relation)-> \($0.target)" }
-            spans = trace.tracePath.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" }
+            spans = evidenceSpans(trace.tracePath)
             if !useAIExtract {
                 self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: trace.answer, note: "Deterministic Graph", scopeTitle: scopeTitle))
                 self.syncActiveChat()
@@ -822,7 +827,7 @@ public final class AppState: ObservableObject {
             let docs = activeDocId != nil ? self.loadedDocuments.filter { $0.id == activeDocId } : self.loadedDocuments
             let tCopy = triples
             let sCopy = activeDocId != nil
-                ? (self.latestTrace?.tracePath.filter { $0.docId == activeDocId }.map { "[\($0.docId):L\($0.line)] \($0.excerpt)" } ?? [])
+                ? evidenceSpans(self.latestTrace?.tracePath.filter { $0.docId == activeDocId } ?? [])
                 : spans
             let historyCopy = Array(self.chatMessages.dropLast().suffix(4))
             let qTokens = q.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
@@ -1320,7 +1325,7 @@ public final class AppState: ObservableObject {
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
         var msgs: [[String: String]] = [[
             "role": "system",
-            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation. The excerpts may come from several documents; cite the document name and page for each claim, e.g. [Document Title · p. 12]. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
+            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation. The excerpts may come from several documents; cite each claim with the source label exactly as it appears in the context, e.g. [Document Title · p.12] or [Document Title · line 40]. A line number is not a page number. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
         ]]
         for msg in history {
             msgs.append(["role": msg.isUser ? "user" : "assistant", "content": msg.text])
