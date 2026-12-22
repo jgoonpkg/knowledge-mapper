@@ -82,6 +82,9 @@ struct KnowledgeMapperApp {
     workspace_name: String,
     save_path: String,
     graph: Graph,
+    /// The graph as last read from or written to `save_path`.
+    saved: Graph,
+    save_error: Option<String>,
     undo_stack: Vec<Graph>,
     active_doc_id: Option<String>,
     selected_span: Option<SourceSpan>,
@@ -120,6 +123,8 @@ impl Default for KnowledgeMapperApp {
             workspace_name: "default".to_string(),
             save_path: save_path.clone(),
             graph: Graph::new(),
+            saved: Graph::new(),
+            save_error: None,
             undo_stack: Vec::new(),
             active_doc_id: None,
             selected_span: None,
@@ -143,6 +148,7 @@ impl Default for KnowledgeMapperApp {
         if default_path.exists() {
             match Graph::load_from_file(&default_path) {
                 Ok(loaded) => {
+                    app.saved = loaded.clone();
                     app.graph = loaded;
                     app.active_doc_id = app.graph.documents.keys().next().cloned();
                     if !app.graph.nodes.is_empty() {
@@ -195,6 +201,8 @@ impl KnowledgeMapperApp {
         if path.exists() {
             match Graph::load_from_file(&path) {
                 Ok(loaded) => {
+                    self.saved = loaded.clone();
+                    self.save_error = None;
                     self.graph = loaded;
                     self.active_doc_id = self.graph.documents.keys().next().cloned();
                     self.selected_span = None;
@@ -210,6 +218,7 @@ impl KnowledgeMapperApp {
             }
         } else {
             self.graph = Graph::new();
+            self.saved = Graph::new();
             self.active_doc_id = None;
             self.selected_span = None;
             self.last_query_response = None;
@@ -321,8 +330,9 @@ impl KnowledgeMapperApp {
                 self.focus_query_next_frame = true;
             }
             if cmd && i.key_pressed(egui::Key::S) {
-                let _ = self.graph.save_to_file(&self.save_path);
-                self.status_message = format!("Saved to '{}'.", self.save_path);
+                if self.auto_save() {
+                    self.status_message = format!("Saved to '{}'.", self.save_path);
+                }
             }
             if cmd && i.key_pressed(egui::Key::N) {
                 self.doc_title = format!("Document {}", self.graph.documents.len() + 1);
@@ -368,10 +378,15 @@ impl KnowledgeMapperApp {
         self.canvas.pan = -center_world * self.canvas.zoom;
     }
 
-    fn auto_save(&mut self) {
-        if let Err(e) = self.graph.save_to_file(&self.save_path) {
-            self.status_message = format!("Auto-save warning: {}", e);
+    fn auto_save(&mut self) -> bool {
+        let before = (self.graph.nodes.len(), self.graph.edges.len());
+        let path = std::path::PathBuf::from(&self.save_path);
+        self.save_error = self.graph.save_over(&path, &mut self.saved).err();
+        // Saving may have brought in what another program added.
+        if (self.graph.nodes.len(), self.graph.edges.len()) != before {
+            self.sync_canvas_layout();
         }
+        self.save_error.is_none()
     }
 
     #[allow(dead_code)]
@@ -539,7 +554,6 @@ impl KnowledgeMapperApp {
         self.extraction_progress = None;
 
         let config = self.extractor_config.clone();
-        let text = self.ingest_text.clone();
         let tx = self.tx.clone();
         let doc_id_clone = doc_id.clone();
         let title_clone = title.clone();
@@ -550,7 +564,7 @@ impl KnowledgeMapperApp {
             config.backend
         };
 
-        let clean_text = dehyphenate_text(&text);
+        let clean_text = dehyphenate_text(&self.ingest_text);
         let chunks = chunk_text_for_ingestion(&clean_text, 3500);
         let total_chunks = chunks.len();
 
@@ -641,7 +655,7 @@ impl KnowledgeMapperApp {
             let _ = tx.send(AsyncWorkerMessage::ExtractionDone {
                 doc_id: doc_id_clone,
                 title: title_clone,
-                text,
+                text: clean_text,
                 report: combined_report,
             });
         });
@@ -2079,7 +2093,11 @@ impl eframe::App for KnowledgeMapperApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Status:").strong().size(12.0));
-                    ui.label(egui::RichText::new(&self.status_message).italics().size(12.0));
+                    let status = match &self.save_error {
+                        Some(e) => format!("Not saved: {e}"),
+                        None => self.status_message.clone(),
+                    };
+                    ui.label(egui::RichText::new(status).italics().size(12.0));
                 });
             });
 
@@ -2146,6 +2164,12 @@ fn main() -> Result<(), eframe::Error> {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     let has_tui = cli_args.iter().any(|a| a == "--tui");
     let has_mcp = cli_args.iter().any(|a| a == "--mcp");
+    // macOS may pass -psn_… when launching from Finder.
+    let known = |a: &str| !a.starts_with('-') || ["--tui", "--mcp", "--ingest"].contains(&a) || a.starts_with("-psn");
+    if let Some(option) = cli_args.iter().find(|a| !known(a)) {
+        eprintln!("Usage: knowledge-mapper [--tui | --mcp | --ingest | verify [path]]\nWith no arguments it opens the desktop window.");
+        std::process::exit(if option == "--help" || option == "-h" { 0 } else { 2 });
+    }
     if has_tui && has_mcp {
         eprintln!("Error: --tui and --mcp are mutually exclusive.");
         std::process::exit(2);
@@ -2176,13 +2200,17 @@ fn main() -> Result<(), eframe::Error> {
     if std::env::args().nth(1).as_deref() == Some("--ingest") {
         use std::io::Read;
         let mut raw = String::new();
-        std::io::stdin().read_to_string(&mut raw).expect("stdin read failed");
-        let v: serde_json::Value = serde_json::from_str(&raw).expect("invalid JSON");
-        let doc_id = v["doc_id"].as_str().unwrap_or("mcp-doc").to_string();
-        let title = v["title"].as_str().unwrap_or(&doc_id).to_string();
-        let content = v["content"].as_str().unwrap_or("").to_string();
-        let res = mcp::ingest_into_default_graph(doc_id, title, content).expect("failed to save graph.json");
-        println!("{}", res);
+        let result = std::io::stdin()
+            .read_to_string(&mut raw)
+            .map_err(|e| format!("cannot read stdin: {}", e))
+            .and_then(|_| mcp::ingest_cli(&Graph::default_storage_path(), &raw));
+        match result {
+            Ok(res) => println!("{}", res),
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                std::process::exit(1);
+            }
+        }
         return Ok(());
     }
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1240.0, 800.0]);

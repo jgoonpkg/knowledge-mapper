@@ -1824,7 +1824,10 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
         "ltd.", "corp.", "e.g.", "i.e.", "fig.", "no.", "vol.", "jan.", "feb.", "mar.",
         "apr.", "aug.", "sept.", "sep.", "oct.", "nov.", "dec.",
     ];
-    ABBREVS.iter().any(|a| lower.ends_with(a))
+    // Whole words only: "list." is not "st.".
+    ABBREVS.iter().any(|a| {
+        lower.strip_suffix(a).is_some_and(|before| !before.chars().next_back().is_some_and(char::is_alphanumeric))
+    })
 }
 
 fn split_clauses(chunk: &str, sent_range: Range<usize>) -> Vec<Range<usize>> {
@@ -1922,8 +1925,12 @@ pub fn dehyphenate_text(text: &str) -> String {
         out.push('\n');
     }
     // Also handle inline broken syllables like "modula- tion"
-    let mut result = String::with_capacity(out.len());
-    let tokens: Vec<&str> = out.split_whitespace().collect();
+    out.lines().map(join_broken_syllables).collect::<Vec<_>>().join("\n").trim_end().to_string()
+}
+
+fn join_broken_syllables(line: &str) -> String {
+    let mut result = String::with_capacity(line.len());
+    let tokens: Vec<&str> = line.split_whitespace().collect();
     let mut i = 0;
     while i < tokens.len() {
         let tok = tokens[i];
@@ -1931,7 +1938,9 @@ pub fn dehyphenate_text(text: &str) -> String {
             let next = tokens[i + 1];
             let clean_tok = &tok[..tok.len() - 1];
             if clean_tok.chars().all(|c| c.is_ascii_alphabetic())
-                && next.chars().all(|c| c.is_ascii_alphabetic())
+                && next.trim_end_matches(|c: char| c.is_ascii_punctuation()).chars().all(|c| c.is_ascii_alphabetic())
+                // "pre- and post-" is not a broken word.
+                && !matches!(next, "and" | "or")
                 && next.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false)
             {
                 result.push_str(clean_tok);
@@ -1969,6 +1978,9 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         "this", "that", "these", "those", "there", "here", "its", "their", "our", "your", "my",
         "ctrl", "alt", "cmd", "command", "shift", "opt", "option", "esc", "tab", "pc", "mac",
         "possible", "approaches",
+        // Filler words.
+        "all", "only", "each", "every", "any", "some", "one", "more", "most",
+        "other", "such", "also", "if", "not", "no", "off",
         "watch out", "heads up", "next steps", "key takeaways", "bottom line", "short answer",
     ];
     if STOP_AND_INTERROGATIVES.contains(&s.as_str()) {
@@ -1979,6 +1991,7 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         "what ", "what's ", "whats ", "who ", "where ", "when ", "why ", "how ", "which ",
         "on ", "in ", "at ", "to ", "for ", "with ", "from ", "by ", "into ", "onto ", "about ",
         "already ", "really ", "very ", "still ", "just ",
+        "if ", "once ", "only ", "you ", "its ",
     ];
     for prefix in INVALID_PREFIXES {
         if s.starts_with(prefix) {
@@ -2164,36 +2177,49 @@ fn split_trailing_modifiers(right: &str) -> (&str, Vec<(&'static str, String, St
     (core, mods)
 }
 
+/// Words that are nearly always verbs in this form. Anything else never becomes a relation:
+/// guessing from a trailing "s" or "ed" turned nouns ("species") and possessives into verbs.
+/// Words that are as often nouns or adjectives ("samples", "effects", "selected") stay out.
+const COMMON_VERBS: &[&str] = &[
+    "accepts", "achieves", "acquires", "activates", "adds", "affects", "allows", "applies",
+    "appears", "attracts", "avoids", "becomes", "begins", "belongs", "borders", "brings",
+    "builds", "carries", "causes", "collects", "combines", "compares", "completes", "comprises",
+    "connects", "consists", "consumes", "contains", "controls", "converts", "covers", "creates",
+    "defines", "delivers", "depends", "describes", "destroys", "determines", "develops", "eats",
+    "emits", "enables", "encodes", "enhances", "ensures", "establishes", "exceeds", "explains",
+    "exposes", "extends", "feeds", "follows", "forms", "generates", "gives", "governs", "grows",
+    "guides", "handles", "helps", "hosts", "identifies", "illustrates", "implements",
+    "improves", "includes", "increases", "indicates", "influences", "inherits", "introduces",
+    "involves", "invokes", "keeps", "leads", "lets", "makes", "manages", "maps", "measures",
+    "mentors", "modifies", "monitors", "needs", "occupies", "occurs", "offers", "operates",
+    "opens", "owns", "performs", "permits", "plays", "pollinates", "precedes", "prepares",
+    "prevents", "produces", "protects", "provides", "publishes", "raises", "reaches",
+    "receives", "recognizes", "reduces", "refers", "reflects", "regulates", "relates", "relies",
+    "removes", "replaces", "represents", "requires", "resembles", "resets", "resides",
+    "responds", "restores", "retains", "returns", "reveals", "runs", "sells", "sends", "serves",
+    "shares", "shows", "specifies", "stores", "supports", "surrounds", "synchronizes", "takes",
+    "teaches", "treats", "uses", "varies", "writes",
+    // Past forms that are rarely used as adjectives.
+    "acquired", "announced", "joined", "purchased", "became", "began", "brought", "built", "developed", "discovered", "established", "founded",
+    "gave", "introduced", "invented", "launched", "led", "made", "proposed", "published", "ran",
+    "took", "won", "wrote",
+];
+
 fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
     let words: Vec<(usize, usize, &str)> = word_spans(clause);
     if words.len() < 3 {
         return None;
     }
 
-    const STOP_SUBJECT_VERBS: &[&str] = &[
-        "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "by", "for", "with",
-        "from", "as", "it", "this", "that", "they", "he", "she", "we", "you",
-        "who", "who's", "what", "what's", "where", "when", "why", "how", "which",
-    ];
     const TRAILING_PREPS: &[&str] = &["from", "into", "to", "with", "for", "by", "through", "over"];
 
     for idx in 1..words.len() - 1 {
         let (_, _, w) = words[idx];
         let w_lower = w.to_ascii_lowercase();
-        if STOP_SUBJECT_VERBS.contains(&w_lower.as_str()) {
-            continue;
-        }
-        // Verb heuristic: lowercase verb ending in s/ed/ing or known irregulars.
+        // Lowercase only, so a capitalised name is not read as a verb. An exact match also
+        // rules out possessives and contractions, straight or curly.
         let starts_lower = w.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-        let looks_like_verb = starts_lower
-            && (w_lower.ends_with('s')
-                || w_lower.ends_with("ed")
-                || matches!(
-                    w_lower.as_str(),
-                    "make" | "made" | "build" | "run" | "ran" | "give" | "gave" | "take" | "took"
-                ));
-
-        if !looks_like_verb {
+        if !starts_lower || !COMMON_VERBS.contains(&w_lower.as_str()) {
             continue;
         }
 
@@ -2491,7 +2517,7 @@ fn extract_implied_relations(
             let left = clean_noun_phrase(&sent[..open]);
             let inner = clean_noun_phrase(&sent[open + 1..close]);
             // Discard platform annotations like (PC), (Mac), (iOS), (Windows)
-            let is_platform_tag = matches!(inner.to_ascii_lowercase().as_str(), "pc" | "mac" | "windows" | "ios" | "linux" | "android" | "osx");
+            let is_platform_tag = matches!(inner.to_ascii_lowercase().as_str(), "pc" | "mac" | "win" | "windows" | "ios" | "linux" | "android" | "osx");
             let subj_words: Vec<&str> = left
                 .split_whitespace()
                 .rev()

@@ -31,9 +31,12 @@ public struct RelevanceGateResult {
     public let topZScore: Double?
 }
 
+/// The lowest score at which a passage counts as covering a question.
+public let relevanceMinScore = 0.76
+
 public func evaluateRelevanceGate(
     scoredChunks: [ScoredChunkInput],
-    minAbsoluteScore: Double = 0.76,
+    minAbsoluteScore: Double = relevanceMinScore,
     minZScore: Double = 2.5,
     maxDocs: Int = 3,
     priorDocIds: Set<String> = []
@@ -85,4 +88,9 @@ public func evaluateRelevanceGate(
         topScore: decisions.first?.topScore,
         topZScore: decisions.first?.zScore
     )
+}
+
+/// The documents whose chunks get a ranking boost. Boosting all of them only lowers the bar.
+public func boostedDocIds(preferred: Set<String>, searched: Set<String>) -> Set<String> {
+    preferred.isSuperset(of: searched) ? [] : preferred
 }

@@ -6,3 +6,4 @@ target/
 *.dmg
 *.bak*
 graphify-out/
+HANDOFF.md
