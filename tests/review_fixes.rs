@@ -102,7 +102,7 @@ fn clearing_removes_only_what_i_had() {
 
 #[test]
 fn filler_words_are_not_topics() {
-    for junk in ["all", "Only", "Win", "each", "if you", "once saved the sample", "only the samples", "you to preview clips"] {
+    for junk in ["all", "Only", "each", "if you", "once saved the sample", "only the samples", "you to preview clips"] {
         assert!(is_invalid_entity_fragment(junk), "{junk}");
     }
     for real in ["Live", "Windows", "All Ableton Products", "Iffy Labs", "Onyx"] {
@@ -141,4 +141,27 @@ fn only_known_verbs_make_a_connection() {
     ] {
         assert!(relations(text).is_empty(), "{text}: {:?}", relations(text));
     }
+}
+
+#[test]
+fn win_is_only_dropped_as_a_platform_tag() {
+    let names = |text: &str| -> Vec<String> {
+        let data = extract_graph_data_with_doc(text, "d", 1);
+        data.entities.into_iter().map(|e| e.name)
+            .chain(data.relationships.into_iter().flat_map(|r| [r.source, r.target]))
+            .map(|n| n.to_ascii_lowercase())
+            .collect()
+    };
+    for text in [
+        "Press Ctrl F (Win) to search.",
+        "Show Similar Files uses Ctrl Shift F (Win).",
+        "Hold Alt (Win) / Cmd (Mac).",
+        "You can select Show in Explorer (Win).",
+        "Ctrl Alt Z (Win)",
+    ] {
+        assert!(!names(text).iter().any(|n| n == "win"), "{text}: {:?}", names(text));
+    }
+    assert!(!is_invalid_entity_fragment("Win"));
+    let found = names("The Win includes a trophy.");
+    assert!(found.iter().any(|n| n == "win"), "{found:?}");
 }
