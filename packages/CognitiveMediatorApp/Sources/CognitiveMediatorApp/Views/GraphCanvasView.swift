@@ -35,6 +35,13 @@ struct GraphCanvasView: View {
     /// Far enough out to see a graph of a few thousand nodes at once.
     private let minScale: CGFloat = 0.06
 
+    /// Three levels that stay distinct at any zoom: size in the graph, smallest size on screen, colour.
+    private func nodeLevel(links: Int, kind: String) -> (size: CGFloat, onScreen: CGFloat, color: Color) {
+        if links >= 3 { return (13, 7, .pink) }
+        if links == 2 { return (9, 4.5, .orange) }
+        return (5, 2, nodeColor(for: kind))
+    }
+
     private func nodeColor(for kind: String) -> Color {
         switch kind {
         case "Person": return .blue
@@ -193,14 +200,15 @@ struct GraphCanvasView: View {
                         let matchesFilter = filterText.isEmpty || node.label.lowercased().contains(filterText) || (node.kind?.lowercased().contains(filterText.lowercased()) ?? false)
                         let isDimmed = !matchesFilter || (selectedID != nil && !neighbors.contains(node.id))
 
-                        // Better-connected nodes are bigger; never smaller than a speck when zoomed far out.
+                        // Better-connected nodes are bigger and coloured differently, even zoomed far out.
                         let links = degree[node.id] ?? 0
-                        let sized = 4.5 + min(CGFloat(links).squareRoot(), 4) * 1.6
-                        let radius: CGFloat = max(isSelected ? max(sized, 9) : (isMatched || isNeighbor ? max(sized, 7) : sized), 1.5 / scale)
-                        let color = nodeColor(for: node.kind ?? "").opacity(isDimmed ? 0.18 : 0.92)
+                        let level = nodeLevel(links: links, kind: node.kind ?? "")
+                        let sized = max(level.size, level.onScreen / scale)
+                        let radius: CGFloat = isSelected || isMatched || isNeighbor ? max(sized, 9) : sized
+                        let color = level.color.opacity(isDimmed ? 0.18 : 0.92)
                         let dotRect = CGRect(x: pos.x - radius, y: pos.y - radius, width: radius * 2, height: radius * 2)
                         // A flat translucent disc as a glow: far cheaper than a blur or shadow.
-                        if links > 0 && !isDimmed {
+                        if links > 1 && !isDimmed {
                             context.fill(Path(ellipseIn: dotRect.insetBy(dx: -radius * 0.8, dy: -radius * 0.8)), with: .color(color.opacity(0.16)))
                         }
                         context.fill(Path(ellipseIn: dotRect), with: .color(color))
@@ -217,6 +225,21 @@ struct GraphCanvasView: View {
                                 .font(.system(size: isSelected ? 12 : 10, weight: isSelected ? .bold : .medium, design: .rounded))
                                 .foregroundColor(isDimmed ? .secondary.opacity(0.3) : .primary)
                             context.draw(labelText, at: labelPos, anchor: .center)
+                        }
+                    }
+
+                    // Zoomed out, the other names are hidden; still name the hubs, at a readable size.
+                    if !showAllLabels && selectedID == nil {
+                        var used: [CGRect] = []
+                        let hubs = shown.filter { (degree[$0.id] ?? 0) >= 3 }.sorted { (degree[$0.id] ?? 0) > (degree[$1.id] ?? 0) }
+                        for node in hubs {
+                            guard let pos = state.nodePositions[node.id], visible.contains(pos) else { continue }
+                            let at = CGPoint(x: pos.x, y: pos.y + 16 / scale)
+                            let width = CGFloat(node.label.count) * 7 / scale
+                            let box = CGRect(x: at.x - width / 2, y: at.y - 7 / scale, width: width, height: 14 / scale)
+                            if used.contains(where: { $0.intersects(box) }) { continue }
+                            used.append(box)
+                            context.draw(Text(node.label).font(.system(size: 11 / scale, weight: .bold, design: .rounded)).foregroundColor(.primary), at: at, anchor: .center)
                         }
                     }
                 }
@@ -302,6 +325,24 @@ struct GraphCanvasView: View {
                         .font(.caption)
                         .padding(16)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+
+                if !shown.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach([1, 2, 3], id: \.self) { links in
+                            let level = nodeLevel(links: links, kind: "")
+                            HStack(spacing: 4) {
+                                Circle().fill(level.color).frame(width: level.onScreen * 2, height: level.onScreen * 2)
+                                Text(links == 1 ? "1 connection" : links == 2 ? "2" : "3 or more")
+                            }
+                        }
+                    }
+                    .font(.caption)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
                 }
 
                 VStack {
