@@ -802,11 +802,24 @@ public final class AppState: ObservableObject {
         path.map { "\(evidenceLabel(docId: $0.docId, line: Int($0.line), docs: loadedDocuments)) \($0.excerpt)" }
     }
 
+    /// Appends a reply to the chat that asked, even if another one is open now.
+    @MainActor
+    private func deliver(_ message: ChatMessage, to chatId: UUID?) {
+        if activeChatId == chatId {
+            chatMessages.append(message)
+            syncActiveChat()
+        } else if let idx = chatSessions.firstIndex(where: { $0.id == chatId }) {
+            chatSessions[idx].messages.append(message)
+            chatSessions[idx].updatedAt = Date()
+            saveChats()
+        }
+    }
+
     @MainActor
     public func executeQuery() {
         if self.selectedTab == .ingest { self.selectedTab = .query }
         let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        guard !q.isEmpty, !isQuerying else { return }
 
         let prevUserQ = self.chatMessages.last(where: { $0.isUser })?.text
         let activeDocId = self.selectedDocId
@@ -870,6 +883,7 @@ public final class AppState: ObservableObject {
                 sCopy = evidenceSpans(self.latestTrace?.tracePath.filter { versionIds.contains($0.docId) } ?? [])
             }
             let scopedDocs = docs, scopedTriples = tCopy, scopedSpans = sCopy, versionScoped = !versionIds.isEmpty
+            let chatId = self.activeChatId
 
             Task.detached(priority: .userInitiated) {
                 let (ans, note) = await self.synthesizeAnswerWithLocalStack(
@@ -877,14 +891,15 @@ public final class AppState: ObservableObject {
                     triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId, versionScoped: versionScoped
                 )
                 await MainActor.run {
-                    self.aiSynthesizedAnswer = ans
-                    self.aiAnswerNote = note
-                    if let ans = ans {
-                        self.queryError = nil
-                        self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: ans, note: note, scopeTitle: scopeTitle))
-                        self.syncActiveChat()
-                    } else if let note = note {
-                        self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: note, note: "Offline", scopeTitle: scopeTitle))
+                    if self.activeChatId == chatId {
+                        self.aiSynthesizedAnswer = ans
+                        self.aiAnswerNote = note
+                        if ans != nil { self.queryError = nil }
+                    }
+                    if let ans {
+                        self.deliver(ChatMessage(id: UUID(), isUser: false, text: ans, note: note, scopeTitle: scopeTitle), to: chatId)
+                    } else if let note {
+                        self.deliver(ChatMessage(id: UUID(), isUser: false, text: note, note: "Offline", scopeTitle: scopeTitle), to: chatId)
                     }
                     self.isQuerying = false
                 }
@@ -1018,37 +1033,47 @@ public final class AppState: ObservableObject {
     @MainActor
     private func startBackgroundEmbeddingIndex() {
         embeddingIndexTask?.cancel()
-        let pendingIndices = documentChunks.indices.filter { documentChunks[$0].embedding == nil }
-        guard !pendingIndices.isEmpty else { return }
+        let pending = documentChunks.filter { $0.embedding == nil }
+        guard !pending.isEmpty else { return }
 
-        let snapshot = documentChunks
         let embedEndpoint = self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         embeddingIndexTask = Task.detached(priority: .utility) {
             guard let embedModel = await self.resolveEmbeddingModel(embedEndpoint: embedEndpoint),
-                  let embedURL = URL(string: embedEndpoint) else { return }
+                  let embedURL = URL(string: embedEndpoint) else {
+                await MainActor.run {
+                    if Task.isCancelled { return }
+                    self.ingestionMessage = "Semantic search is off: no embedding model at \(embedEndpoint)."
+                }
+                return
+            }
 
             let batchSize = 16
-            var indexedCount = 0
-            for start in stride(from: 0, to: pendingIndices.count, by: batchSize) {
+            for (batch, start) in stride(from: 0, to: pending.count, by: batchSize).enumerated() {
                 if Task.isCancelled { return }
-                let end = min(start + batchSize, pendingIndices.count)
-                let batchIdx = Array(pendingIndices[start..<end])
-                let texts = batchIdx.map { snapshot[$0].text }
-                guard let vecs = await self.fetchEmbeddingsBatch(texts: texts, embedURL: embedURL, model: embedModel) else {
+                let chunks = Array(pending[start..<min(start + batchSize, pending.count)])
+                guard let vecs = await self.fetchEmbeddingsBatch(texts: chunks.map(\.text), embedURL: embedURL, model: embedModel) else {
+                    await MainActor.run {
+                        if Task.isCancelled { return }
+                        self.saveChunksCache()
+                        self.ingestionMessage = "Indexing stopped at \(start) of \(pending.count) chunks: the embedding server did not answer. Reopen the app to resume."
+                    }
                     return
                 }
-                indexedCount += batchIdx.count
-                let currentIndexedCount = indexedCount
                 await MainActor.run {
-                    for (offset, chunkIdx) in batchIdx.enumerated() where chunkIdx < self.documentChunks.count {
-                        if self.documentChunks[chunkIdx].id == snapshot[chunkIdx].id {
-                            self.documentChunks[chunkIdx].embedding = vecs[offset]
+                    if Task.isCancelled { return }
+                    let positions = Dictionary(self.documentChunks.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+                    for (chunk, vec) in zip(chunks, vecs) {
+                        if let idx = positions[chunk.id], self.documentChunks[idx].text == chunk.text {
+                            self.documentChunks[idx].embedding = vec
                         }
                     }
-                    self.ingestionMessage = "Indexed \(currentIndexedCount)/\(pendingIndices.count) chunks for semantic search..."
+                    // Save now and then, so quitting does not throw away the work so far.
+                    if batch % 20 == 19 { self.saveChunksCache() }
+                    self.ingestionMessage = "Indexed \(start + chunks.count)/\(pending.count) chunks for semantic search..."
                 }
             }
             await MainActor.run {
+                if Task.isCancelled { return }
                 self.saveChunksCache()
                 self.ingestionMessage = "Semantic index ready (\(self.documentChunks.count) chunks)."
             }
@@ -1114,13 +1139,29 @@ public final class AppState: ObservableObject {
             .filter { $0.count >= 3 && !stopWords.contains($0) }
 
         if chunksEmbedded > 0 {
+            // Chunks still waiting for the index are embedded now if their words match.
+            var vectors = chunks.map(\.embedding)
+            if chunksEmbedded < chunksTotal {
+                let unindexed = chunks.indices.filter { vectors[$0] == nil }
+                    .map { idx -> (Int, Int) in
+                        let lower = chunks[idx].text.lowercased()
+                        return (idx, qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) })
+                    }
+                    .filter { $0.1 > 0 }
+                    .sorted { $0.1 > $1.1 }
+                for (idx, _) in unindexed.prefix(24) {
+                    vectors[idx] = await fetchEmbedding(text: chunks[idx].text, embedURL: embedURL, model: embedModel)?.map(Float.init)
+                }
+            }
+            let boosted = boostedDocIds(preferred: priorDocIds, searched: Set(chunks.map(\.docId)))
+
             var scoredIndices: [(Double, Int)] = []
             scoredIndices.reserveCapacity(chunks.count)
             for (idx, chunk) in chunks.enumerated() {
-                guard let vec = chunk.embedding else { continue }
+                guard let vec = vectors[idx] else { continue }
                 let lower = chunk.text.lowercased()
                 let hits = qWords.reduce(0) { $0 + (lower.contains($1) ? 1 : 0) }
-                let priorBoost = priorDocIds.contains(chunk.docId) ? 0.04 : 0.0
+                let priorBoost = boosted.contains(chunk.docId) ? 0.04 : 0.0
                 let hybridScore = cosineSimFloat(qVecF, vec) + min(Double(hits) * 0.015, 0.06) + priorBoost
                 scoredIndices.append((hybridScore, idx))
             }
@@ -1272,7 +1313,7 @@ public final class AppState: ObservableObject {
     private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false, versionScoped: Bool = false) async -> (String?, String?) {
         await MainActor.run { self.canTryAnywayQuestion = nil }
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard let url = URL(string: endpoint) else { return (nil, nil) }
+        guard let url = URL(string: endpoint) else { return (nil, "The chat endpoint in AI Settings is not a valid URL.") }
 
         var contextParts: [String] = []
         var usedSemanticFallback = false
@@ -1366,7 +1407,7 @@ public final class AppState: ObservableObject {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             recordTrace(llmMs: 0)
-            return (nil, nil)
+            return (nil, "The question could not be sent to the AI server.")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -1376,10 +1417,14 @@ public final class AppState: ObservableObject {
 
         let started = Date()
         do {
-            let (respData, _) = try await URLSession.shared.data(for: req)
+            let (respData, resp) = try await URLSession.shared.data(for: req)
             let elapsed = max(Date().timeIntervalSince(started), 0.01)
             let llmMs = Int(elapsed * 1000)
             recordTrace(llmMs: llmMs)
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                let detail = String(decoding: respData.prefix(200), as: UTF8.self)
+                return (nil, "The AI server returned an error (HTTP \(http.statusCode)). \(detail)")
+            }
             if let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
                let choices = json["choices"] as? [[String: Any]],
                let msg = choices.first?["message"] as? [String: Any],
@@ -1398,7 +1443,7 @@ public final class AppState: ObservableObject {
             recordTrace(llmMs: Int(Date().timeIntervalSince(started) * 1000))
             return (nil, "Local AI offline — showing deterministic trace only")
         }
-        return (nil, nil)
+        return (nil, "The AI server sent a reply the app could not read.")
     }
 
     @MainActor
@@ -1411,17 +1456,19 @@ public final class AppState: ObservableObject {
         let scopeTitle = activeDocId.flatMap { id in allDocs.first(where: { $0.id == id })?.title }
         let versionIds = activeDocId == nil ? matchVersionedDocuments(question: q, docs: allDocs) : []
         let docs = versionIds.isEmpty ? allDocs : allDocs.filter { versionIds.contains($0.id) }
+        let chatId = activeChatId
         Task.detached(priority: .userInitiated) {
             let (ans, note) = await self.synthesizeAnswerWithLocalStack(
                 question: q, triples: [], spans: [], docs: docs, selectedDocId: activeDocId, bypassGate: true, versionScoped: !versionIds.isEmpty
             )
             await MainActor.run {
                 self.isQuerying = false
-                self.aiSynthesizedAnswer = ans
-                self.aiAnswerNote = note
-                if let ans {
-                    self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: ans, note: note, scopeTitle: scopeTitle))
-                    self.syncActiveChat()
+                if self.activeChatId == chatId {
+                    self.aiSynthesizedAnswer = ans
+                    self.aiAnswerNote = note
+                }
+                if let text = ans ?? note {
+                    self.deliver(ChatMessage(id: UUID(), isUser: false, text: text, note: ans == nil ? "Offline" : note, scopeTitle: scopeTitle), to: chatId)
                 }
             }
         }

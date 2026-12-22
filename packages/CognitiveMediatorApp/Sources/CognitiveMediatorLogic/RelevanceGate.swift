@@ -86,3 +86,8 @@ public func evaluateRelevanceGate(
         topZScore: decisions.first?.zScore
     )
 }
+
+/// The documents whose chunks get a ranking boost. Boosting all of them only lowers the bar.
+public func boostedDocIds(preferred: Set<String>, searched: Set<String>) -> Set<String> {
+    preferred.isSuperset(of: searched) ? [] : preferred
+}

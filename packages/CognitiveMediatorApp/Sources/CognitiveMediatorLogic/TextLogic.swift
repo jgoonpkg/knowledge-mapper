@@ -110,19 +110,23 @@ public func cosineSim(_ a: [Double], _ b: [Double]) -> Double {
 }
 
 /// Returns an index snapped to a whitespace boundary so chunks never start or end mid-word.
+/// Text with no whitespace nearby, such as Chinese or Japanese, is cut where asked.
 func wordBoundary(_ s: String, at offset: Int, forward: Bool) -> String.Index {
     let clamped = min(max(offset, 0), s.count)
     let idx = s.index(s.startIndex, offsetBy: clamped)
     if idx == s.startIndex || idx == s.endIndex { return idx }
-    if forward {
-        var i = idx
-        while i < s.endIndex, !s[i].isWhitespace { i = s.index(after: i) }
-        return i < s.endIndex ? s.index(after: i) : s.endIndex
-    } else {
-        var i = idx
-        while i > s.startIndex, !s[s.index(before: i)].isWhitespace { i = s.index(before: i) }
-        return i
+    var i = idx
+    for _ in 0..<100 {
+        if forward {
+            if i == s.endIndex { return i }
+            if s[i].isWhitespace { return s.index(after: i) }
+            i = s.index(after: i)
+        } else {
+            if i == s.startIndex || s[s.index(before: i)].isWhitespace { return i }
+            i = s.index(before: i)
+        }
     }
+    return idx
 }
 
 /// The `[Page N]` section containing a 1-based line number, or nil if no header precedes it.
