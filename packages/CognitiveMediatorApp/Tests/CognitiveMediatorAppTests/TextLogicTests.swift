@@ -1,0 +1,103 @@
+import XCTest
+@testable import CognitiveMediatorLogic
+
+final class TextLogicTests: XCTestCase {
+    // MARK: - buildChunks
+
+    func testBuildChunksReadsAndStripsPageHeaders() {
+        let content = "[Page 3]\nThe warping engine stretches audio in real time."
+        let chunks = buildChunks(docId: "d", docTitle: "Doc", content: content)
+
+        XCTAssertEqual(chunks.map(\.page), [3])
+        XCTAssertEqual(chunks.map(\.text), ["The warping engine stretches audio in real time."])
+        XCTAssertEqual(chunks.map(\.id), ["d#0"])
+    }
+
+    /// Pins current behavior: the next header is read before the previous buffer is flushed,
+    /// so a chunk made only of page 3 text is labelled page 4. Fix separately, then update this.
+    func testBuildChunksLabelsFlushedChunkWithFollowingPage() {
+        let content = "[Page 3]\nThe warping engine stretches audio in real time.\n\n[Page 4]\nClips can be launched from the session view grid."
+        let chunks = buildChunks(docId: "d", docTitle: "Doc", content: content, targetSize: 60, overlap: 10)
+
+        XCTAssertEqual(chunks.first?.text, "The warping engine stretches audio in real time.")
+        XCTAssertEqual(chunks.map(\.page), [4, 4])
+        XCTAssertEqual(chunks.map(\.id), ["d#0", "d#1"])
+    }
+
+    func testBuildChunksOverlapsWithoutCuttingWords() {
+        let words = (0..<400).map { "word\($0)" }
+        let chunks = buildChunks(docId: "d", docTitle: "Doc", content: words.joined(separator: " "), targetSize: 200, overlap: 40)
+
+        XCTAssertGreaterThan(chunks.count, 1)
+        let known = Set(words)
+        for chunk in chunks {
+            for token in chunk.text.split(whereSeparator: \.isWhitespace) {
+                XCTAssertTrue(known.contains(String(token)), "cut word: \(token)")
+            }
+        }
+        for (previous, next) in zip(chunks, chunks.dropFirst()) {
+            let first = String(next.text.split(separator: " ")[0])
+            XCTAssertTrue(previous.text.split(separator: " ").map(String.init).contains(first), "no overlap before \(next.id)")
+        }
+        XCTAssertEqual(Set(chunks.flatMap { $0.text.split(separator: " ").map(String.init) }), known)
+    }
+
+    func testBuildChunksDropsShortFragments() {
+        XCTAssertTrue(buildChunks(docId: "d", docTitle: "Doc", content: "Too short.").isEmpty)
+        XCTAssertTrue(buildChunks(docId: "d", docTitle: "Doc", content: "").isEmpty)
+    }
+
+    // MARK: - stripTOCLines
+
+    func testStripTOCLinesSkipsContentsPage() {
+        let page = "Contents\nIntroduction ........ 1\nSetup … 4\nRecording audio 12\nMixing 30"
+        XCTAssertNil(stripTOCLines(page))
+    }
+
+    func testStripTOCLinesRemovesStrayEntriesFromProse() {
+        let page = "  The mixer has two sections.\nSee also .... 9\n\nEach track has a fader.\nSends feed the return tracks."
+        XCTAssertEqual(
+            stripTOCLines(page),
+            "The mixer has two sections.\nEach track has a fader.\nSends feed the return tracks."
+        )
+    }
+
+    func testStripTOCLinesReturnsNilForBlankInput() {
+        XCTAssertNil(stripTOCLines(""))
+        XCTAssertNil(stripTOCLines("  \n\n "))
+    }
+
+    // MARK: - matchDocumentTitles
+
+    func testMatchDocumentTitlesIsCaseInsensitive() {
+        let docs = [
+            StoredDocument(id: "a", title: "Ableton_Live-Manual", content: ""),
+            StoredDocument(id: "b", title: "Serum Guide", content: ""),
+        ]
+        XCTAssertEqual(matchDocumentTitles(question: "How does ABLETON warp clips?", docs: docs), ["a"])
+    }
+
+    func testMatchDocumentTitlesIgnoresShortAndGenericTokens() {
+        let docs = [StoredDocument(id: "a", title: "The DJ Manual English", content: "")]
+        XCTAssertTrue(matchDocumentTitles(question: "Is the dj manual in english?", docs: docs).isEmpty)
+    }
+
+    func testMatchDocumentTitlesReturnsEmptyWithoutMatch() {
+        let docs = [StoredDocument(id: "a", title: "Serum Guide", content: "")]
+        XCTAssertTrue(matchDocumentTitles(question: "What is a compressor?", docs: docs).isEmpty)
+    }
+
+    // MARK: - cosineSimFloat
+
+    func testCosineSimFloatDirections() {
+        XCTAssertEqual(cosineSimFloat([1, 2, 3], [1, 2, 3]), 1, accuracy: 1e-6)
+        XCTAssertEqual(cosineSimFloat([1, 0], [0, 1]), 0, accuracy: 1e-6)
+        XCTAssertEqual(cosineSimFloat([1, 1], [-1, -1]), -1, accuracy: 1e-6)
+    }
+
+    func testCosineSimFloatInvalidInputsReturnMinusOne() {
+        XCTAssertEqual(cosineSimFloat([], []), -1)
+        XCTAssertEqual(cosineSimFloat([1, 2], [1]), -1)
+        XCTAssertEqual(cosineSimFloat([0, 0], [1, 1]), -1)
+    }
+}

@@ -4,21 +4,7 @@ import Foundation
 import Combine
 import UniformTypeIdentifiers
 import CognitiveMediatorCore
-
-public struct StoredDocument: Codable, Identifiable {
-    public let id: String
-    public let title: String
-    public let content: String
-}
-
-public struct DocumentChunk: Codable, Identifiable {
-    public let id: String
-    public let docId: String
-    public let docTitle: String
-    public let page: Int?
-    public let text: String
-    public var embedding: [Float]?
-}
+import CognitiveMediatorLogic
 
 public struct SemanticExcerpt: Identifiable {
     public let id: String
@@ -41,16 +27,6 @@ public struct ChatSession: Codable, Identifiable {
     public let createdAt: Date
     public var updatedAt: Date
     public var messages: [ChatMessage]
-}
-
-public struct StoredPoint: Codable {
-    public let x: Double
-    public let y: Double
-}
-
-public struct SavedWorkspace: Codable {
-    public let documents: [StoredDocument]
-    public let positions: [String: StoredPoint]
 }
 
 public struct RetrievalDocScore: Codable, Identifiable {
@@ -185,21 +161,13 @@ public final class AppState: ObservableObject {
     /// Serial, so graph.json writes land in the order they were requested.
     private let graphExportQueue = DispatchQueue(label: "cm.graph-export", qos: .utility)
 
-    private var autosaveURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("CognitiveMediator", isDirectory: true).appendingPathComponent("autosave.json")
-    }
+    private let paths: WorkspacePaths
+    private var autosaveURL: URL { paths.autosaveURL }
+    private var chunksCacheURL: URL { paths.chunksCacheURL }
+    private var chatsCacheURL: URL { paths.chatsCacheURL }
 
-    private var chunksCacheURL: URL {
-        autosaveURL.deletingLastPathComponent().appendingPathComponent("chunks.json")
-    }
-
-    private var chatsCacheURL: URL {
-        autosaveURL.deletingLastPathComponent().appendingPathComponent("chats.json")
-    }
-
-    public init() {
+    public init(paths: WorkspacePaths = WorkspacePaths()) {
+        self.paths = paths
         self.engine = KnowledgeGraphEngine()
         DispatchQueue.main.async {
             self.loadAutoSave()
@@ -394,31 +362,6 @@ public final class AppState: ObservableObject {
         return (nil, nil)
     }
 
-    private func stripTOCLines(_ pageText: String) -> String? {
-        let lines = pageText.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        guard !lines.isEmpty else { return nil }
-
-        var tocLike = 0
-        var kept: [String] = []
-        for line in lines {
-            let hasDotLeader = line.contains("...") || line.contains("…")
-            let parts = line.split(separator: " ")
-            let endsWithPageNum = parts.count >= 2 && parts.last!.allSatisfy(\.isNumber)
-            if hasDotLeader || endsWithPageNum {
-                tocLike += 1
-            } else {
-                kept.append(line)
-            }
-        }
-        // Skip page if most lines look like a Table of Contents
-        if Double(tocLike) / Double(lines.count) > 0.45 {
-            return nil
-        }
-        return kept.isEmpty ? nil : kept.joined(separator: "\n")
-    }
-
     @MainActor
     public func ingestFile(url: URL) {
         self.ingestionTask?.cancel()
@@ -446,7 +389,7 @@ public final class AppState: ObservableObject {
                             }
                         }
                         if let rawPage = pdf.page(at: idx)?.string {
-                            let cleanPage = self.stripTOCLines(rawPage) ?? rawPage.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let cleanPage = stripTOCLines(rawPage) ?? rawPage.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !cleanPage.isEmpty {
                                 pages.append("[Page \(idx + 1)]\n\(cleanPage)")
                             }
@@ -511,7 +454,7 @@ public final class AppState: ObservableObject {
                     content: graphContent,
                     config: nil
                 )
-                let newChunks = self.buildChunks(docId: docId, docTitle: title, content: content)
+                let newChunks = buildChunks(docId: docId, docTitle: title, content: content)
                 await MainActor.run {
                     self.isIngesting = false
                     if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
@@ -643,13 +586,13 @@ public final class AppState: ObservableObject {
             completion?(false)
             return
         }
-        let outURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".knowledge_mapper/graph.json")
+        let outURL = paths.mcpGraphURL
         let removed = pendingStoreRemovals
         // Only touched back on the main actor.
         nonisolated(unsafe) let state = self
         graphExportQueue.async {
             let result = Result {
-                try mergeGraphIntoStore(appGraphJson: json, storePath: outURL.path, removedDocIds: Array(removed), wipeUnmanaged: wipeMCPDocs)
+                try exportGraph(json: json, to: outURL, removedDocIds: Array(removed), wipeMCPDocs: wipeMCPDocs)
             }
             Task { @MainActor in
                 var failure: String? = nil
@@ -708,9 +651,7 @@ public final class AppState: ObservableObject {
         let positions = nodePositions.mapValues { StoredPoint(x: Double($0.x), y: Double($0.y)) }
         let payload = SavedWorkspace(documents: loadedDocuments, positions: positions)
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(payload)
-            try data.write(to: url, options: .atomic)
+            try payload.write(to: url)
         } catch {
             print("Failed to save workspace: \(error)")
         }
@@ -719,8 +660,7 @@ public final class AppState: ObservableObject {
     @MainActor
     private func loadWorkspace(from url: URL) {
         do {
-            let data = try Data(contentsOf: url)
-            let payload = try JSONDecoder().decode(SavedWorkspace.self, from: data)
+            let payload = try SavedWorkspace.read(from: url)
             self.pendingStoreRemovals.formUnion(Set(loadedDocuments.map(\.id)).subtracting(payload.documents.map(\.id)))
             self.engine = KnowledgeGraphEngine()
             self.loadedDocuments = payload.documents
@@ -959,10 +899,8 @@ public final class AppState: ObservableObject {
     private func appendRetrievalTraceLog(_ trace: RetrievalTrace) {
         guard saveRetrievalTraceLog else { return }
         let fm = FileManager.default
-        guard let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        let dir = appSup.appendingPathComponent("CognitiveMediator", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let logURL = dir.appendingPathComponent("retrieval_trace.jsonl")
+        try? fm.createDirectory(at: paths.directory, withIntermediateDirectories: true)
+        let logURL = paths.retrievalTraceLogURL
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         guard let jsonData = try? enc.encode(trace),
@@ -975,88 +913,6 @@ public final class AppState: ObservableObject {
         } else {
             try? line.write(to: logURL, atomically: true, encoding: .utf8)
         }
-    }
-
-    private func cosineSim(_ a: [Double], _ b: [Double]) -> Double {
-        guard a.count == b.count, !a.isEmpty else { return -1 }
-        var dot = 0.0, na = 0.0, nb = 0.0
-        for i in 0..<a.count {
-            dot += a[i] * b[i]
-            na += a[i] * a[i]
-            nb += b[i] * b[i]
-        }
-        let denom = sqrt(na) * sqrt(nb)
-        return denom > 0 ? dot / denom : -1
-    }
-
-    /// Returns an index snapped to a whitespace boundary so chunks never start or end mid-word.
-    private func wordBoundary(_ s: String, at offset: Int, forward: Bool) -> String.Index {
-        let clamped = min(max(offset, 0), s.count)
-        let idx = s.index(s.startIndex, offsetBy: clamped)
-        if idx == s.startIndex || idx == s.endIndex { return idx }
-        if forward {
-            var i = idx
-            while i < s.endIndex, !s[i].isWhitespace { i = s.index(after: i) }
-            return i < s.endIndex ? s.index(after: i) : s.endIndex
-        } else {
-            var i = idx
-            while i > s.startIndex, !s[s.index(before: i)].isWhitespace { i = s.index(before: i) }
-            return i
-        }
-    }
-
-    private func buildChunks(docId: String, docTitle: String, content: String, targetSize: Int = 1000, overlap: Int = 150) -> [DocumentChunk] {
-        let blocks = content.components(separatedBy: "\n\n")
-        var chunks: [DocumentChunk] = []
-        var buffer = ""
-        var currentPage: Int? = nil
-        var chunkIndex = 0
-
-        func flush(_ text: String) {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.count >= 30 else { return }
-            chunks.append(DocumentChunk(
-                id: "\(docId)#\(chunkIndex)",
-                docId: docId,
-                docTitle: docTitle,
-                page: currentPage,
-                text: trimmed,
-                embedding: nil
-            ))
-            chunkIndex += 1
-        }
-
-        for rawBlock in blocks {
-            var block = rawBlock.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !block.isEmpty else { continue }
-
-            if block.hasPrefix("[Page "), let endBracket = block.firstIndex(of: "]") {
-                let numStr = block[block.index(block.startIndex, offsetBy: 6)..<endBracket]
-                if let p = Int(numStr) { currentPage = p }
-                block = String(block[block.index(after: endBracket)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !block.isEmpty else { continue }
-            }
-
-            if !buffer.isEmpty && (buffer.count + block.count + 2) > targetSize {
-                flush(buffer)
-                let tailStart = buffer.count > overlap ? wordBoundary(buffer, at: buffer.count - overlap, forward: true) : buffer.startIndex
-                let tail = String(buffer[tailStart...])
-                buffer = tail + "\n\n" + block
-            } else {
-                buffer = buffer.isEmpty ? block : (buffer + "\n\n" + block)
-            }
-
-            while buffer.count > Int(Double(targetSize) * 1.4) {
-                let cutEnd = wordBoundary(buffer, at: targetSize, forward: false)
-                let cut = String(buffer[..<cutEnd])
-                flush(cut)
-                let dropCount = max(1, targetSize - overlap)
-                let nextStart = wordBoundary(buffer, at: dropCount, forward: true)
-                buffer = String(buffer[nextStart...])
-            }
-        }
-        if !buffer.isEmpty { flush(buffer) }
-        return chunks
     }
 
     private struct ChunkCacheEnvelope: Codable {
@@ -1120,18 +976,6 @@ public final class AppState: ObservableObject {
             singleVecs.append(v.map(Float.init))
         }
         return singleVecs
-    }
-
-    private func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {
-        guard a.count == b.count, !a.isEmpty else { return -1 }
-        var dot: Float = 0, na: Float = 0, nb: Float = 0
-        for i in 0..<a.count {
-            dot += a[i] * b[i]
-            na += a[i] * a[i]
-            nb += b[i] * b[i]
-        }
-        let denom = sqrt(Double(na)) * sqrt(Double(nb))
-        return denom > 0 ? Double(dot) / denom : -1
     }
 
     @MainActor
@@ -1343,19 +1187,6 @@ public final class AppState: ObservableObject {
     private func routeScope(question: String, docs: [StoredDocument]) async -> String? {
         let (docId, _, _) = await routeScopeWithStatus(question: question, docs: docs)
         return docId
-    }
-
-    private func matchDocumentTitles(question: String, docs: [StoredDocument]) -> Set<String> {
-        let q = question.lowercased()
-        var matched = Set<String>()
-        for doc in docs {
-            let t = doc.title.lowercased()
-            let tokens = t.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 4 && $0 != "manual" && $0 != "english" }
-            if tokens.contains(where: { q.contains($0) }) {
-                matched.insert(doc.id)
-            }
-        }
-        return matched
     }
 
     private func routeScopeWithStatus(question: String, docs: [StoredDocument]) async -> (String?, String, Int) {

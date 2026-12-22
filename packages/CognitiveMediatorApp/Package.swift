@@ -10,16 +10,27 @@ let package = Package(
         .package(path: "../CognitiveMediatorCore")
     ],
     targets: [
-        .executableTarget(
-            name: "CognitiveMediatorApp",
+        .target(
+            name: "CognitiveMediatorLogic",
             dependencies: [
                 .product(name: "CognitiveMediatorCore", package: "CognitiveMediatorCore")
             ],
-            path: "Sources",
             linkerSettings: [
                 .linkedLibrary("knowledge_mapper"),
-                .unsafeFlags(["-L../../target/release"])
+                // Absolute, so linking does not depend on the working directory (Xcode).
+                .unsafeFlags(["-L\(Context.packageDirectory)/../../target/release"])
             ]
+        ),
+        .executableTarget(
+            name: "CognitiveMediatorApp",
+            dependencies: [
+                "CognitiveMediatorLogic",
+                .product(name: "CognitiveMediatorCore", package: "CognitiveMediatorCore")
+            ]
+        ),
+        .testTarget(
+            name: "CognitiveMediatorAppTests",
+            dependencies: ["CognitiveMediatorLogic"]
         )
     ]
 )
