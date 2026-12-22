@@ -36,6 +36,7 @@ open target/release/CognitiveMediator.app
 - **Document Studio:** Drag and drop PDFs or text files (or paste text) to extract entities and relations into the graph.
 - **Graph Explorer:** Pan and zoom the canvas, drag nodes, filter entities live, inspect source line attributions, and switch themes (Auto/Light/Dark + accent colors) in Settings.
 - **Cognitive Trace:** Run queries across your loaded documents to inspect matched graph triples, deterministic evidence spans, and optional grounded synthesis (with **Copy Markdown**).
+- **Clear:** Choose whether to clear only the app's documents, or everything including documents added through MCP.
 - **Save & Open:** Workspaces autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened via `Cmd+S` / `Cmd+O`.
 
 ## Optional Local AI Setup
@@ -50,7 +51,9 @@ open target/release/CognitiveMediator.app
 
 ## Built-in MCP Server
 
-The `knowledge-mapper` binary includes a standalone MCP stdio server (`query_graph` and `ingest_document`) with zero external dependencies.
+The `knowledge-mapper` binary includes a standalone MCP stdio server with zero external dependencies. Its tools are `query_graph`, `ingest_document`, `list_documents`, `remove_document` and `verify_graph`.
+
+The server and the app share `~/.knowledge_mapper/graph.json`. The app merges its own documents into that file and keeps the ones added through MCP, although they do not appear in the app. For a document both have loaded, the app's copy wins.
 
 Open **Settings** and click **Copy MCP Config** to copy a ready-to-paste configuration pointing to your detected binary (falling back to `"knowledge-mapper"` if not found in standard paths). Paste it into Claude Desktop, Cursor, OpenCode, or any MCP client:
 
