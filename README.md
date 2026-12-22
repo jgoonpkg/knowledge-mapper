@@ -14,6 +14,12 @@ Cognitive Mediator is a macOS-native application for ingesting documents, constr
 | **Hallucination Surface** | None — exact source matches only | Relevance gate blocks off-topic LLM calls |
 | **External Data** | Never leaves your Mac | Localhost by default (warns on remote URLs) |
 
+## Download
+
+Get the `.dmg` from the [latest release](https://github.com/jgoonpkg/knowledge-mapper/releases/latest) and drag **CognitiveMediator** into Applications (Apple Silicon, macOS 13+).
+
+The app is not notarized, so macOS blocks it the first time. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
 ## Quick Start
 
 ### Prerequisites
