@@ -7,13 +7,24 @@ public struct StoredDocument: Codable, Identifiable {
     public let content: String
     /// The file it was read from, so it can be read again. Nil for pasted text.
     public let sourcePath: String?
+    /// Sentences the local model wrote about the document. They help build the graph but are not
+    /// the document, so they are never searched or quoted as it.
+    public let extracted: String?
 
-    public init(id: String, title: String, content: String, sourcePath: String? = nil) {
+    public init(id: String, title: String, content: String, sourcePath: String? = nil, extracted: String? = nil) {
         self.id = id
         self.title = title
         self.content = content
         self.sourcePath = sourcePath
+        self.extracted = extracted
     }
+
+    /// What the graph is built from. The model's text comes last, so the document's own
+    /// offsets, lines and pages stay as they are.
+    public var graphText: String { extracted.map { content + "\n\n" + $0 } ?? content }
+
+    /// True for a span that starts in the model's text rather than the document's.
+    public func isModelText(start: Int) -> Bool { start >= content.utf8.count }
 }
 
 public struct DocumentChunk: Codable, Identifiable {

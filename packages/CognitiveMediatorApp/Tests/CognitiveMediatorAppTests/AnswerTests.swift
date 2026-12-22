@@ -6,6 +6,8 @@ import XCTest
 private final class StubServer: URLProtocol {
     nonisolated(unsafe) static var chatStatus = 200
     nonisolated(unsafe) static var chatDelay = 0.0
+    nonisolated(unsafe) static var chatReply = "stub answer"
+    nonisolated(unsafe) static var lastPrompt = ""
     nonisolated(unsafe) static var hasEmbedder = false
     nonisolated(unsafe) static var failingMarker: String?
     /// How many embedding requests mentioning the marker fail before the server recovers.
@@ -40,9 +42,10 @@ private final class StubServer: URLProtocol {
                 reply = ["data": (0..<(batch?.count ?? 1)).map { ["index": $0, "embedding": [1.0, 0.0]] }]
             }
         } else {
+            Self.lastPrompt = String(decoding: body, as: UTF8.self)
             status = Self.chatStatus
             delay = Self.chatDelay
-            reply = status == 200 ? ["choices": [["message": ["content": "stub answer"]]]] : ["error": "context too long"]
+            reply = status == 200 ? ["choices": [["message": ["content": Self.chatReply]]]] : ["error": "context too long"]
         }
         let data = try! JSONSerialization.data(withJSONObject: reply)
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
@@ -64,6 +67,8 @@ final class AnswerTests: XCTestCase {
         URLProtocol.registerClass(StubServer.self)
         StubServer.chatStatus = 200
         StubServer.chatDelay = 0
+        StubServer.chatReply = "stub answer"
+        StubServer.lastPrompt = ""
         StubServer.hasEmbedder = false
         StubServer.failingMarker = nil
         StubServer.failuresLeft = 0
@@ -104,6 +109,79 @@ final class AnswerTests: XCTestCase {
     }
 
     private let alice = "Alice Johnson works at Acme Corporation."
+
+    // MARK: - The model's import sentences
+
+    private let invented = "Alice Johnson founded Zorblax Industries."
+    private let filed = "[Page 7]\nAlice Johnson works at Acme Corporation."
+
+    /// A document imported while the model adds its own sentence.
+    private func importWithAI() async throws -> AppState {
+        let state = try await makeState([:])
+        StubServer.chatReply = invented
+        let url = directory.appendingPathComponent("alice.txt")
+        try filed.write(to: url, atomically: true, encoding: .utf8)
+        state.ingestFile(url: url)
+        await wait { !state.isIngesting && !state.nodes.isEmpty }
+        await pause(0.2)
+        StubServer.chatReply = "stub answer"
+        return state
+    }
+
+    private func zorblax(_ state: AppState) throws -> [Passage] {
+        let node = try XCTUnwrap(state.nodes.first { $0.label.contains("Zorblax") }, "not in the graph")
+        return passages(node.attributions, in: state.loadedDocuments)
+    }
+
+    func testModelSentencesFeedTheGraphButNotTheDocument() async throws {
+        let state = try await importWithAI()
+
+        let document = try XCTUnwrap(state.loadedDocuments.first)
+        XCTAssertEqual(document.content, filed)
+        let labelled = try zorblax(state)
+        XCTAssertFalse(labelled.isEmpty)
+        XCTAssertTrue(labelled.allSatisfy { $0.source == "alice · AI summary, not document text" }, "\(labelled)")
+        // The file's own passages keep their page.
+        let acme = try XCTUnwrap(state.nodes.first { $0.label.contains("Acme") })
+        XCTAssertEqual(passages(acme.attributions, in: state.loadedDocuments).map(\.source), ["alice · p. 7"])
+    }
+
+    func testModelSentencesAreNeverSentBackAsEvidence() async throws {
+        let state = try await importWithAI()
+
+        ask("Where does Alice Johnson work?", state)
+        await wait { !state.isQuerying }
+
+        XCTAssertTrue(StubServer.lastPrompt.contains("Acme"), StubServer.lastPrompt)
+        XCTAssertFalse(StubServer.lastPrompt.contains("Zorblax"), StubServer.lastPrompt)
+        XCTAssertTrue(state.latestSemanticExcerpts.allSatisfy { !$0.text.contains("Zorblax") })
+    }
+
+    func testDeterministicAnswerSaysWhenItRestsOnTheSummary() async throws {
+        let state = try await importWithAI()
+        state.useAIExtract = false
+
+        ask("Who founded Zorblax Industries?", state)
+
+        XCTAssertEqual(state.chatMessages.last?.note, "Deterministic Graph · includes AI summary")
+    }
+
+    func testRebuiltLibraryKeepsTheLabel() async throws {
+        let state = try await importWithAI()
+        state.autoSave()
+        let reopened = try await makeState([:])
+        reopened.loadAutoSave()
+        await wait { !reopened.isBuildingGraph && !reopened.nodes.isEmpty }
+
+        XCTAssertEqual(reopened.loadedDocuments.first?.content, filed)
+        XCTAssertEqual(try zorblax(reopened).first?.source, "alice · AI summary, not document text")
+    }
+
+    func testLibrarySavedBeforeStillLoads() throws {
+        let old = #"{"documents":[{"id":"a","title":"a","content":"text"}],"positions":{}}"#
+        let saved = try JSONDecoder().decode(SavedWorkspace.self, from: Data(old.utf8))
+        XCTAssertEqual(saved.documents.first?.content, "text")
+    }
 
     func testServerErrorIsShown() async throws {
         let state = try await makeState(["alice": alice])
