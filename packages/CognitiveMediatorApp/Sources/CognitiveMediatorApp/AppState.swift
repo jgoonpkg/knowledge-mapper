@@ -468,11 +468,16 @@ public final class AppState: ObservableObject {
         // Keep Rust visual graph responsive on 700+ page manuals; full text is still chunked & indexed below
         let graphContent = content.count > 150_000 ? String(content.prefix(150_000)) : content
         do {
+            // Chunk first: the graph changes last, so little else can see a half-finished import.
             let (stats, newChunks) = try await Task.detached(priority: .userInitiated) {
+                let chunks = buildChunks(docId: docId, docTitle: title, content: content)
                 let stats = try eng.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
-                return (stats, buildChunks(docId: docId, docTitle: title, content: content))
+                return (stats, chunks)
             }.value
-            if Task.isCancelled { return }
+            if Task.isCancelled {
+                self.discardImport(docId: docId, from: eng)
+                return
+            }
             // Removing a document rebuilds the engine; add this one to the current engine then.
             if eng !== self.engine {
                 _ = try self.engine.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
@@ -497,6 +502,16 @@ public final class AppState: ObservableObject {
             }
         } catch {
             self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Undoes a stopped import in the graph, putting back the earlier version if there was one.
+    @MainActor
+    private func discardImport(docId: String, from engine: KnowledgeGraphEngine) {
+        if let kept = loadedDocuments.first(where: { $0.id == docId }) {
+            _ = try? engine.ingestDocument(docId: docId, title: kept.title, content: String(kept.content.prefix(150_000)), config: nil)
+        } else {
+            try? engine.removeDocument(docId: docId)
         }
     }
 
