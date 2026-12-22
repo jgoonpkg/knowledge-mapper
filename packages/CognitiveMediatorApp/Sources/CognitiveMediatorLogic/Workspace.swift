@@ -5,11 +5,14 @@ public struct StoredDocument: Codable, Identifiable {
     public let id: String
     public let title: String
     public let content: String
+    /// The file it was read from, so it can be read again. Nil for pasted text.
+    public let sourcePath: String?
 
-    public init(id: String, title: String, content: String) {
+    public init(id: String, title: String, content: String, sourcePath: String? = nil) {
         self.id = id
         self.title = title
         self.content = content
+        self.sourcePath = sourcePath
     }
 }
 

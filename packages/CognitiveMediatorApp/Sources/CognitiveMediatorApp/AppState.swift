@@ -91,6 +91,9 @@ public final class AppState: ObservableObject {
     @Published public var ingestionMessage: String? = nil
     /// Stays visible after indexing messages replace the status line.
     @Published public var importWarning: String? = nil
+    @Published public var chatHealth: ServerHealth = .unknown
+    @Published public var embedHealth: ServerHealth = .unknown
+    private var isIndexing = false
 
     @Published public var documentsCount: UInt64 = 0
     @Published public var nodesCount: UInt64 = 0
@@ -421,7 +424,7 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
-    private func importFile(_ url: URL, runAI: Bool) async {
+    private func importFile(_ url: URL, runAI: Bool, reindexing: Bool = false) async {
         do {
             self.ingestionMessage = "Reading \(url.lastPathComponent)..."
             guard let (rawText, pageCountNote) = try await readFile(url), !Task.isCancelled else { return }
@@ -453,14 +456,14 @@ public final class AppState: ObservableObject {
             self.ingestedContent = finalContent.count > 20_000
                 ? String(finalContent.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
                 : finalContent
-            await self.ingestText(docId: docId, title: title, content: finalContent, noteSuffix: suffix)
+            await self.ingestText(docId: docId, title: title, content: finalContent, sourcePath: url.path, noteSuffix: suffix, reindexing: reindexing)
         } catch {
             self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
         }
     }
 
     @MainActor
-    private func ingestText(docId: String, title: String, content: String, noteSuffix: String = "") async {
+    private func ingestText(docId: String, title: String, content: String, sourcePath: String? = nil, noteSuffix: String = "", reindexing: Bool = false) async {
         let eng = self.engine
         // Keep Rust visual graph responsive on 700+ page manuals; full text is still chunked & indexed below
         let graphContent = content.count > 150_000 ? String(content.prefix(150_000)) : content
@@ -475,12 +478,12 @@ public final class AppState: ObservableObject {
                 _ = try self.engine.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
             }
             if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
-                if self.loadedDocuments[idx].content != content {
+                if !reindexing && self.loadedDocuments[idx].content != content {
                     self.warnAboutImport("Replaced the earlier '\(title)': a document with that file name was already loaded.")
                 }
-                self.loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content)
+                self.loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content, sourcePath: sourcePath)
             } else {
-                self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
+                self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content, sourcePath: sourcePath))
             }
             self.documentChunks.removeAll { $0.docId == docId }
             self.documentChunks.append(contentsOf: newChunks)
@@ -494,6 +497,22 @@ public final class AppState: ObservableObject {
             }
         } catch {
             self.ingestionMessage = "Ingestion failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Reads every document again from its file. Those without one are rebuilt from the saved text.
+    @MainActor
+    public func reindexAll() {
+        guard !isIngesting else { return }
+        for doc in loadedDocuments {
+            enqueueImport("Re-indexing '\(doc.title)'...") {
+                if let path = doc.sourcePath, FileManager.default.fileExists(atPath: path) {
+                    await self.importFile(URL(fileURLWithPath: path), runAI: self.useAIExtract, reindexing: true)
+                } else {
+                    await self.ingestText(docId: doc.id, title: doc.title, content: doc.content, sourcePath: doc.sourcePath, reindexing: true)
+                    self.warnAboutImport("'\(doc.title)' was rebuilt from saved text: its file is not known or has moved. Add the file again to fix that.")
+                }
+            }
         }
     }
 
@@ -1051,8 +1070,10 @@ public final class AppState: ObservableObject {
     @MainActor
     private func startBackgroundEmbeddingIndex() {
         embeddingIndexTask?.cancel()
+        isIndexing = false
         let pending = documentChunks.filter { $0.embedding == nil }
         guard !pending.isEmpty else { return }
+        isIndexing = true
 
         let embedEndpoint = self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         embeddingIndexTask = Task.detached(priority: .utility) {
@@ -1060,6 +1081,7 @@ public final class AppState: ObservableObject {
                   let embedURL = URL(string: embedEndpoint) else {
                 await MainActor.run {
                     if Task.isCancelled { return }
+                    self.isIndexing = false
                     self.ingestionMessage = [self.ingestionMessage, "Semantic search is off: no embedding model at \(embedEndpoint)."]
                         .compactMap { $0 }.joined(separator: " · ")
                 }
@@ -1074,7 +1096,8 @@ public final class AppState: ObservableObject {
                     await MainActor.run {
                         if Task.isCancelled { return }
                         self.saveChunksCache()
-                        self.ingestionMessage = "Indexing stopped at \(start) of \(pending.count) chunks: the embedding server did not answer. Reopen the app to resume."
+                        self.isIndexing = false
+                        self.ingestionMessage = "Indexing stopped at \(start) of \(pending.count) chunks: the embedding server did not answer. It resumes when the server is back."
                     }
                     return
                 }
@@ -1093,6 +1116,7 @@ public final class AppState: ObservableObject {
             }
             await MainActor.run {
                 if Task.isCancelled { return }
+                self.isIndexing = false
                 self.saveChunksCache()
                 self.ingestionMessage = "Semantic index ready (\(self.documentChunks.count) chunks)."
             }
@@ -1568,6 +1592,55 @@ public final class AppState: ObservableObject {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// Asks both servers for their model list. A listing does not count as use, so idle servers still stop.
+    @MainActor
+    public func refreshServerStatus() async {
+        let chat = aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let embed = embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        chatHealth = await health(of: chat.replacingOccurrences(of: "/chat/completions", with: "/models"), needsEmbedder: false)
+        embedHealth = await health(of: embed.replacingOccurrences(of: "/embeddings", with: "/models"), needsEmbedder: true)
+        if embedHealth == .ready && !isIndexing && !isIngesting && documentChunks.contains(where: { $0.embedding == nil }) {
+            startBackgroundEmbeddingIndex()
+        }
+    }
+
+    @MainActor
+    private func health(of modelsURL: String, needsEmbedder: Bool) async -> ServerHealth {
+        guard let url = URL(string: modelsURL) else { return .offline }
+        let reply = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 2))
+        return serverHealth(status: (reply?.1 as? HTTPURLResponse)?.statusCode, body: reply?.0,
+                            needsEmbedder: needsEmbedder, chosenModel: needsEmbedder ? embedModelID : "")
+    }
+
+    /// The "Start Servers" button. Runs the start command from AI Settings.
+    @MainActor
+    public func startServers() {
+        let cmd = serverStartCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else {
+            aiConnectionStatus = "Enter a start command first, then press Start Servers."
+            showSettings = true
+            return
+        }
+        if manageServerLifecycle { didStartManagedServer = true }
+        aiConnectionStatus = "Starting local AI server..."
+        Task {
+            let code = await runShell(cmd)
+            aiConnectionStatus = code == 0 ? "Local AI server started" : "Failed to start server (exit \(code))"
+            await refreshServerStatus()
+        }
+    }
+
+    private func runShell(_ cmd: String) async -> Int32 {
+        await Task.detached(priority: .utility) { () -> Int32 in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            p.arguments = ["-lc", cmd]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do { try p.run(); p.waitUntilExit(); return p.terminationStatus } catch { return -1 }
+        }.value
+    }
+
     public func startManagedServerIfNeeded() {
         guard manageServerLifecycle else { return }
         let cmd = serverStartCommand.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1584,14 +1657,7 @@ public final class AppState: ObservableObject {
                 self.didStartManagedServer = true
                 self.aiConnectionStatus = "Starting local AI server..."
             }
-            let code = await Task.detached(priority: .utility) { () -> Int32 in
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                p.arguments = ["-lc", cmd]
-                p.standardOutput = FileHandle.nullDevice
-                p.standardError = FileHandle.nullDevice
-                do { try p.run(); p.waitUntilExit(); return p.terminationStatus } catch { return -1 }
-            }.value
+            let code = await self.runShell(cmd)
             await MainActor.run {
                 if code == 0 { self.aiConnectionStatus = "Local AI server started" }
                 else { self.didStartManagedServer = false; self.aiConnectionStatus = "Failed to start server (exit \(code))" }

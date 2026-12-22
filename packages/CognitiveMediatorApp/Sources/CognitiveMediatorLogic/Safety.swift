@@ -57,3 +57,16 @@ public func reusingEmbeddings(_ fresh: [DocumentChunk], from cached: [DocumentCh
 public func keepingPositions(_ existing: [String: CGPoint], over computed: [String: CGPoint]) -> [String: CGPoint] {
     computed.merging(existing.filter { computed[$0.key] != nil }) { _, placed in placed }
 }
+
+public enum ServerHealth: Equatable {
+    case unknown, ready, offline, noModel
+}
+
+/// Reads an OpenAI-style `/models` reply.
+public func serverHealth(status: Int?, body: Data?, needsEmbedder: Bool, chosenModel: String) -> ServerHealth {
+    guard status == 200 else { return .offline }
+    guard needsEmbedder, chosenModel.isEmpty else { return .ready }
+    let json = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    let ids = (json?["data"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
+    return ids.contains { $0.lowercased().contains("embed") } ? .ready : .noModel
+}

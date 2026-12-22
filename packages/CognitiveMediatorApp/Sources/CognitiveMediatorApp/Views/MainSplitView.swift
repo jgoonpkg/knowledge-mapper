@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import CognitiveMediatorCore
+import CognitiveMediatorLogic
 
 public enum AppTab: String, CaseIterable, Identifiable {
     case graph = "Graph Explorer"
@@ -80,6 +81,27 @@ struct MainSplitView: View {
                                 .accessibilityLabel("Remove \(doc.title)")
                             }
                         }
+                        Button(action: { state.reindexAll() }) {
+                            Label("Re-index All", systemImage: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.blue)
+                        .disabled(state.isIngesting)
+                        .help("Read every document again from its file and rebuild the search index")
+                    }
+                }
+
+                Section("AI Servers") {
+                    ServerRow(name: "Chat", health: state.chatHealth)
+                    ServerRow(name: "Embedding", health: state.embedHealth)
+                    if state.chatHealth == .offline || state.embedHealth == .offline {
+                        Button(action: { state.startServers() }) {
+                            Label("Start Servers", systemImage: "play.fill")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.blue)
                     }
                 }
 
@@ -235,6 +257,12 @@ struct MainSplitView: View {
             }
             return !providers.isEmpty
         }
+        .task {
+            while !Task.isCancelled {
+                await state.refreshServerStatus()
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
         .preferredColorScheme(colorSchemeOverride)
         .tint(themeAccentColor)
         .sheet(isPresented: $state.showSettings) {
@@ -287,6 +315,31 @@ struct MainSplitView: View {
                 }
             }
         }
+    }
+}
+
+struct ServerRow: View {
+    let name: String
+    let health: ServerHealth
+
+    private var appearance: (text: String, color: Color) {
+        switch health {
+        case .unknown: return ("Checking...", .gray)
+        case .ready: return ("Ready", .green)
+        case .offline: return ("Offline", .red)
+        case .noModel: return ("No model", .orange)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(appearance.color).frame(width: 7, height: 7)
+            Text(name)
+            Spacer()
+            Text(appearance.text).foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -751,12 +804,12 @@ struct AISettingsSheet: View {
                     .onChange(of: state.manageServerLifecycle) { enabled in
                         if enabled { state.startManagedServerIfNeeded() }
                     }
+                TextField("Start command (e.g. /path/to/start-server)", text: $state.serverStartCommand)
+                    .textFieldStyle(.roundedBorder)
                 if state.manageServerLifecycle {
                     Text("Starts on launch if offline, and stops on quit only if launched by this app.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    TextField("Start command (e.g. /path/to/start-server)", text: $state.serverStartCommand)
-                        .textFieldStyle(.roundedBorder)
                     TextField("Stop command (e.g. /path/to/stop-server)", text: $state.serverStopCommand)
                         .textFieldStyle(.roundedBorder)
                 }
