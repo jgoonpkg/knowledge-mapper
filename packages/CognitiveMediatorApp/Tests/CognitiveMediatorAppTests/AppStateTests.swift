@@ -140,4 +140,38 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(state.importWarning?.contains("Replaced") == true)
     }
 
+
+    func testFactsNearTheEndOfALongDocumentReachTheGraph() async throws {
+        let state = await makeState()
+        let filler = String(repeating: "The committee met again on a quiet afternoon.\n", count: 4_000)
+        XCTAssertGreaterThan(filler.count, 150_000)
+        state.ingestFile(url: try file("long.txt", filler + "Zeta Labs acquired Omega Works.\n"))
+        await wait { !state.loadedDocuments.isEmpty && !state.isIngesting }
+        XCTAssertTrue(state.nodes.contains { $0.label == "Omega Works" })
+    }
+
+    func testOpeningBuildsTheGraphInTheBackground() async throws {
+        let state = await makeState()
+        let saved = StoredDocument(id: "a", title: "a", content: "Zeta Labs acquired Omega Works.")
+        try SavedWorkspace(documents: [saved], positions: [:]).write(to: paths.autosaveURL)
+        state.loadAutoSave()
+        XCTAssertEqual(state.loadedDocuments.count, 1)
+        XCTAssertTrue(state.isBuildingGraph)
+        await wait { !state.isBuildingGraph }
+        XCTAssertTrue(state.nodes.contains { $0.label == "Omega Works" })
+    }
+
+    func testQuittingWhileTheGraphBuildsStillRemovesTheDocumentFromTheStore() async throws {
+        let state = await makeState()
+        state.ingestFile(url: try file("gone.txt", "Zeta Labs acquired Omega Works."))
+        state.ingestFile(url: try file("stays.txt", "Alice Smith founded Globex."))
+        await wait { state.loadedDocuments.count == 2 && !state.isIngesting }
+        state.flushGraphExport()
+        XCTAssertTrue(try String(contentsOf: paths.mcpGraphURL, encoding: .utf8).contains("Omega"))
+        state.removeDocument(docId: "file-gone.txt")
+        state.flushGraphExport()
+        let store = try String(contentsOf: paths.mcpGraphURL, encoding: .utf8)
+        XCTAssertFalse(store.contains("Omega"))
+        XCTAssertTrue(store.contains("Globex"))
+    }
 }

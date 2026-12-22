@@ -304,7 +304,11 @@ struct GraphCanvasView: View {
                     }
                 }
 
-                if state.nodes.isEmpty {
+                if state.nodes.isEmpty && state.isBuildingGraph {
+                    ProgressView("Building the graph…")
+                        .padding(24)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else if state.nodes.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "doc.badge.plus").font(.system(size: 36)).foregroundStyle(.secondary)
                         Text("Knowledge Graph is Empty").font(.headline)
