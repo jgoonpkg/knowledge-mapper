@@ -17,9 +17,7 @@ struct GraphCanvasView: View {
     }
 
     private func nodeAccessibilityValue(for node: NodeBridge) -> String {
-        let connectionCount = state.edges.reduce(0) { count, edge in
-            count + ((edge.from == node.id || edge.to == node.id) ? 1 : 0)
-        }
+        let connectionCount = state.graphIndex.links(node.id)
         let connectionsText = connectionCount == 1 ? "1 connection" : "\(connectionCount) connections"
         if let kind = node.kind, !kind.isEmpty {
             return "\(kind), \(connectionsText)"
@@ -56,12 +54,7 @@ struct GraphCanvasView: View {
 
     private func connectedNodeIDs(for selectedID: String?) -> Set<String> {
         guard let selectedID else { return [] }
-        var ids: Set<String> = [selectedID]
-        for edge in state.edges {
-            if edge.from == selectedID { ids.insert(edge.to) }
-            else if edge.to == selectedID { ids.insert(edge.from) }
-        }
-        return ids
+        return Set(state.graphIndex.neighbours[selectedID] ?? []).union([selectedID])
     }
 
     private func toCanvas(_ pt: CGPoint, in size: CGSize) -> CGPoint {
@@ -77,23 +70,24 @@ struct GraphCanvasView: View {
 
     private func shownNodes() -> [NodeBridge] {
         guard state.hideUnconnectedNodes else { return state.nodes }
-        var wanted = Set(state.latestTrace?.matchedNodes ?? [])
-        if let id = state.selectedNode?.id { wanted.insert(id) }
+        // What the user is after, most specific first, so it survives the limit.
+        var focus: [String] = []
+        if let id = state.selectedNode?.id { focus.append(id) }
+        focus += state.latestTrace?.matchedNodes ?? []
         let filter = state.nodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !filter.isEmpty {
-            wanted.formUnion(state.nodes.filter {
+            focus += state.nodes.filter {
                 $0.label.lowercased().contains(filter) || ($0.kind?.lowercased().contains(filter) ?? false)
-            }.map(\.id))
+            }.map(\.id)
         }
-        let ids = shownNodeIDs(state.nodes.map(\.id), edges: state.edges.map { (from: $0.from, to: $0.to) },
-                               hideUnconnected: true, alsoShow: wanted)
+        let ids = shownNodeIDs(state.graphIndex, hideUnconnected: true, focus: focus)
         return state.nodes.filter { ids.contains($0.id) }
     }
 
-    private func nearestNode(to pt: CGPoint, maxDist: CGFloat) -> NodeBridge? {
+    private func nearestNode(in shown: [NodeBridge], to pt: CGPoint, maxDist: CGFloat) -> NodeBridge? {
         var best: NodeBridge? = nil
         var bestD2 = maxDist * maxDist
-        for node in shownNodes() {
+        for node in shown {
             guard let pos = state.nodePositions[node.id] else { continue }
             let dx = pos.x - pt.x
             let dy = pos.y - pt.y
@@ -115,10 +109,7 @@ struct GraphCanvasView: View {
         let showAllLabels = state.canvasScale > 0.3 || !filterText.isEmpty
 
         let shown = shownNodes()
-        let degree = state.edges.reduce(into: [String: Int]()) { counts, edge in
-            counts[edge.from, default: 0] += 1
-            counts[edge.to, default: 0] += 1
-        }
+        let shownIDs = Set(shown.map(\.id))
         let kinds = Dictionary(state.nodes.map { ($0.id, $0.kind ?? "") }, uniquingKeysWith: { first, _ in first })
 
         GeometryReader { geo in
@@ -156,7 +147,8 @@ struct GraphCanvasView: View {
                     context.fill(grid, with: .color(Color.secondary.opacity(0.16)))
 
                     for edge in state.edges {
-                        guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
+                        guard shownIDs.contains(edge.from), shownIDs.contains(edge.to),
+                              let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
                         // A gentle arc; longer lines bow further, so they don't pile up on one another.
                         let mid = CGPoint(x: (pFrom.x + pTo.x) / 2, y: (pFrom.y + pTo.y) / 2)
                         let bow = CGSize(width: -(pTo.y - pFrom.y) * 0.12, height: (pTo.x - pFrom.x) * 0.12)
@@ -201,7 +193,7 @@ struct GraphCanvasView: View {
                         let isDimmed = !matchesFilter || (selectedID != nil && !neighbors.contains(node.id))
 
                         // Better-connected nodes are bigger and coloured differently, even zoomed far out.
-                        let links = degree[node.id] ?? 0
+                        let links = state.graphIndex.links(node.id)
                         let level = nodeLevel(links: links, kind: node.kind ?? "")
                         let sized = max(level.size, level.onScreen / scale)
                         let radius: CGFloat = isSelected || isMatched || isNeighbor ? max(sized, 9) : sized
@@ -231,7 +223,9 @@ struct GraphCanvasView: View {
                     // Zoomed out, the other names are hidden; still name the hubs, at a readable size.
                     if !showAllLabels && selectedID == nil {
                         var used: [CGRect] = []
-                        let hubs = shown.filter { (degree[$0.id] ?? 0) >= 3 }.sorted { (degree[$0.id] ?? 0) > (degree[$1.id] ?? 0) }
+                        let hubs = shown.filter { state.graphIndex.links($0.id) >= 3 }
+                            .sorted { state.graphIndex.rank[$0.id, default: .max] < state.graphIndex.rank[$1.id, default: .max] }
+                            .prefix(20)
                         for node in hubs {
                             guard let pos = state.nodePositions[node.id], visible.contains(pos) else { continue }
                             let at = CGPoint(x: pos.x, y: pos.y + 16 / scale)
@@ -250,7 +244,7 @@ struct GraphCanvasView: View {
                             let hitRadius = 20.0 / max(state.canvasScale, minScale)
                             if dragState.activeNodeID == nil,
                                abs(val.translation.width) < 4, abs(val.translation.height) < 4,
-                               let hit = nearestNode(to: toCanvas(val.startLocation, in: geo.size), maxDist: hitRadius),
+                               let hit = nearestNode(in: shown, to: toCanvas(val.startLocation, in: geo.size), maxDist: hitRadius),
                                let pos = state.nodePositions[hit.id] {
                                 dragState.activeNodeID = hit.id
                                 dragState.startPos = pos
@@ -268,7 +262,7 @@ struct GraphCanvasView: View {
                             let moved = hypot(val.translation.width, val.translation.height)
                             if moved < 5 {
                                 let hitRadius = 22.0 / max(state.canvasScale, minScale)
-                                if let hit = nearestNode(to: toCanvas(val.location, in: geo.size), maxDist: hitRadius) {
+                                if let hit = nearestNode(in: shown, to: toCanvas(val.location, in: geo.size), maxDist: hitRadius) {
                                     withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = hit
                                         state.showInspector = true
@@ -296,7 +290,8 @@ struct GraphCanvasView: View {
                         return node.label.lowercased().contains(filterText)
                             || (node.kind?.lowercased().contains(filterText) ?? false)
                     }
-                    ForEach(visibleNodes, id: \.id) { node in
+                    // A button for every one of thousands of nodes would stall the window.
+                    ForEach(visibleNodes.prefix(300), id: \.id) { node in
                         Button(node.label) {
                             withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
                                 state.selectedNode = node
@@ -440,7 +435,7 @@ struct GraphCanvasView: View {
             }
             .onChange(of: state.nodes.count) { _ in arrangeNodes(in: geo.size) }
             // Hidden nodes are never placed, so place any that come into view.
-            .onChange(of: shown.count) { _ in arrangeNodes(in: geo.size) }
+            .onChange(of: shownIDs) { _ in arrangeNodes(in: geo.size) }
             .onChange(of: geo.size) { newSize in
                 state.canvasSize = newSize
                 if state.nodePositions.isEmpty {
@@ -460,12 +455,20 @@ struct GraphCanvasView: View {
         let count = nodes.count
         guard count > 0, size.width > 40, size.height > 40 else { return }
         if keepPlaced && nodes.allSatisfy({ state.nodePositions[$0.id] != nil }) { return }
-        // Connected nodes come first, so they sit in the middle and get first pick of room.
-        let linked = Set(state.edges.flatMap { [$0.from, $0.to] })
-        let ordered = nodes.filter { linked.contains($0.id) } + nodes.filter { !linked.contains($0.id) }
+        // Best-connected first, so they sit in the middle of the spiral and get first pick of room.
+        let graph = state.graphIndex
+        let ordered = nodes.sorted { graph.rank[$0.id, default: .max] < graph.rank[$1.id, default: .max] }
         let seeds = spreadSeeds(count: count, around: CGPoint(x: size.width / 2, y: size.height / 2))
-        // No pulling linked nodes together afterwards: that would break up the spiral.
-        let pos = Dictionary(zip(ordered.map(\.id), seeds), uniquingKeysWith: { first, _ in first })
+        // No pulling linked nodes together: that would break up the spiral.
+        var pos = Dictionary(zip(ordered.map(\.id), seeds), uniquingKeysWith: { first, _ in first })
+        // A node that has just come into view starts beside a placed neighbour, not out on the spiral.
+        if keepPlaced {
+            for node in ordered where state.nodePositions[node.id] == nil {
+                if let near = graph.neighbours[node.id]?.lazy.compactMap({ state.nodePositions[$0] }).first {
+                    pos[node.id] = near
+                }
+            }
+        }
         // Give every dot and its label room of their own.
         let font = NSFont.systemFont(ofSize: 10, weight: .medium)
         // A box is centred a little below its dot, where the label is drawn.

@@ -57,11 +57,37 @@ final class LabelSpacingTests: XCTestCase {
         XCTAssertTrue(spreadSeeds(count: 0, around: .zero).isEmpty)
     }
 
+    private func index(_ ids: [String], _ pairs: [(String, String)]) -> GraphIndex {
+        GraphIndex(ids: ids, edges: pairs.map { (from: $0.0, to: $0.1) })
+    }
+
     func testUnconnectedNodesAreHiddenUnlessWanted() {
-        let ids = ["a", "b", "alone", "self"]
-        let edges = [(from: "a", to: "b"), (from: "self", to: "self")]
-        XCTAssertEqual(shownNodeIDs(ids, edges: edges, hideUnconnected: true), ["a", "b"])
-        XCTAssertEqual(shownNodeIDs(ids, edges: edges, hideUnconnected: true, alsoShow: ["alone", "gone"]), ["a", "b", "alone"])
-        XCTAssertEqual(shownNodeIDs(ids, edges: edges, hideUnconnected: false), Set(ids))
+        let graph = index(["a", "b", "alone", "self"], [("a", "b"), ("self", "self")])
+        XCTAssertEqual(shownNodeIDs(graph, hideUnconnected: true), ["a", "b"])
+        XCTAssertEqual(shownNodeIDs(graph, hideUnconnected: true, focus: ["alone", "gone"]), ["a", "b", "alone"])
+        XCTAssertEqual(shownNodeIDs(graph, hideUnconnected: false), ["a", "b", "alone", "self"])
+    }
+
+    func testTheOverviewStartsWithTheBestConnectedAndTheirLines() {
+        let graph = index(["x", "y", "hub", "p", "q", "r"], [("x", "y"), ("hub", "p"), ("hub", "q"), ("hub", "r")])
+        XCTAssertEqual(graph.ranked.first, "hub")
+        XCTAssertEqual(graph.links("hub"), 3)
+        XCTAssertEqual(shownNodeIDs(graph, hideUnconnected: true, overview: 4), ["hub", "p", "q", "r"])
+    }
+
+    func testAFocusShowsTwoStepsAroundItUpToALimit() {
+        let ids = ["hub", "h1", "h2", "h3", "a", "b", "c", "d"]
+        let graph = index(ids, [("hub", "h1"), ("hub", "h2"), ("hub", "h3"), ("a", "b"), ("b", "c"), ("c", "d")])
+        XCTAssertEqual(shownNodeIDs(graph, hideUnconnected: true, focus: ["a"], overview: 4), ["hub", "h1", "h2", "h3", "a", "b", "c"])
+        XCTAssertEqual(shownNodeIDs(graph, hideUnconnected: true, focus: ["a"], overview: 0, around: 2), ["a", "b"])
+    }
+
+    func testChoosingFromABigGraphIsQuick() {
+        let ids = (0..<10_000).map { "n\($0)" }
+        let graph = index(ids, (1..<10_000).map { ("n\($0)", "n\($0 / 7)") })
+        let start = Date()
+        let shown = shownNodeIDs(graph, hideUnconnected: true, focus: ["n9999"])
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.1)
+        XCTAssertLessThanOrEqual(shown.count, 400)
     }
 }
