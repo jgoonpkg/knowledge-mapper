@@ -3,19 +3,28 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch: # also runs the macOS jobs
 
 permissions:
   contents: read
 
 jobs:
   security:
-    uses: jgoonpkg/ci-templates/.github/workflows/security.yml@v1
+    uses: jgoonpkg/ci-templates/.github/workflows/security.yml@b61a31f8ebab2dc633c9399b3fdfa4d659898843 # main
 
   rust:
     needs: security
-    uses: jgoonpkg/ci-templates/.github/workflows/rust.yml@v1
+    uses: jgoonpkg/ci-templates/.github/workflows/rust.yml@b61a31f8ebab2dc633c9399b3fdfa4d659898843 # main
     with:
-      runs-on: '["ubuntu-latest","macos-latest"]'
+      runs-on: '["ubuntu-latest"]'
+
+  # Started by hand only: macOS runners often never arrive.
+  rust-macos:
+    if: github.event_name == 'workflow_dispatch'
+    needs: security
+    uses: jgoonpkg/ci-templates/.github/workflows/rust.yml@b61a31f8ebab2dc633c9399b3fdfa4d659898843 # main
+    with:
+      runs-on: '["macos-latest"]'
 
   mcp-smoke:
     needs: security
