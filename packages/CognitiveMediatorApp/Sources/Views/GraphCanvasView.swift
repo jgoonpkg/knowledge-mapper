@@ -108,7 +108,6 @@ struct GraphCanvasView: View {
                     context.scaleBy(x: scale, y: scale)
                     context.translateBy(x: -center.x, y: -center.y)
 
-                    // Dot-grid background
                     let spacing: CGFloat = 28
                     let cols = Int(size.width / spacing) + 40
                     let rows = Int(size.height / spacing) + 40
@@ -121,7 +120,6 @@ struct GraphCanvasView: View {
                         }
                     }
 
-                    // Edges
                     for edge in state.edges {
                         guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
                         let path = Path { p in
@@ -146,7 +144,6 @@ struct GraphCanvasView: View {
                         }
                     }
 
-                    // Nodes (dots + smart labels)
                     var drawnLabelRects: [CGRect] = []
                     for node in state.nodes {
                         guard let pos = state.nodePositions[node.id] else { continue }

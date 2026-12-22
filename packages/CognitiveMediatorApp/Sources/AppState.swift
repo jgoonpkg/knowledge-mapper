@@ -118,7 +118,6 @@ public final class AppState: ObservableObject {
     @Published public var nodesCount: UInt64 = 0
     @Published public var edgesCount: UInt64 = 0
 
-    // UI View State
     @Published public var canvasScale: CGFloat = 1.0
     @Published public var canvasOffset: CGSize = .zero
     @Published public var nodePositions: [String: CGPoint] = [:]

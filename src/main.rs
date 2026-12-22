@@ -91,7 +91,6 @@ struct KnowledgeMapperApp {
     canvas: GraphCanvasState,
     focus_query_next_frame: bool,
     status_message: String,
-    // Async worker state
     is_extracting: bool,
     extraction_progress: Option<(usize, usize)>,
     cancel_flag: Arc<AtomicBool>,
@@ -249,7 +248,6 @@ impl KnowledgeMapperApp {
                     }
                 }
             } else if ext == "safetensors" || path.is_dir() {
-                // User dropped a model.safetensors or an entire MLX model directory!
                 let model_str = path.to_string_lossy().to_string();
                 self.extractor_config.mlx_model_path = model_str.clone();
                 self.extractor_config.backend = ExtractorBackend::PureMlx;
@@ -1695,7 +1693,6 @@ impl KnowledgeMapperApp {
             );
             ui.add_space(8.0);
 
-            // Backend selector segmented control
             ui.horizontal(|ui| {
                 ui.selectable_value(
                     &mut self.extractor_config.backend,
@@ -1898,7 +1895,7 @@ impl KnowledgeMapperApp {
                     self.extractor_config = ExtractorConfig::default();
                     self.ollama_test_result = None;
                     self.mlx_test_result = None;
-                    shutdown_sidecar(); // model path changed
+                    shutdown_sidecar();
                     self.status_message = "Settings reset to defaults.".to_string();
                 }
             });

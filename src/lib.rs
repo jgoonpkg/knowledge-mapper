@@ -80,12 +80,10 @@ mod tests {
         assert!(trace.answer.contains("Boston"));
         assert!(trace.trace_path.len() >= 3);
 
-        // Ingestion failure attribution
         let ing_err = run_cognitive_pipeline("   ", "doc-empty", "Who is Jane Doe?")
             .expect_err("empty text should fail at Ingestion");
         assert_eq!(ing_err.stage, PipelineStage::Ingestion);
 
-        // Query failure attribution
         let q_err = run_cognitive_pipeline(prose, "doc-e2e", "What is the capital of Mars?")
             .expect_err("out-of-scope query should fail at Query");
         assert_eq!(q_err.stage, PipelineStage::Query);

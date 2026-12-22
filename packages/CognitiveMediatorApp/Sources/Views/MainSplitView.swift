@@ -41,7 +41,6 @@ struct MainSplitView: View {
 
     var body: some View {
         NavigationSplitView {
-            // Primary Sidebar
             List {
                 Section("Navigation") {
                     ForEach(AppTab.allCases) { tab in
@@ -144,7 +143,6 @@ struct MainSplitView: View {
             .listStyle(.sidebar)
         } detail: {
             VStack(spacing: 0) {
-                // Top Search & Natural Language Query Bar
                 HStack(spacing: 12) {
                     Image(systemName: "sparkle.magnifyingglass")
                         .foregroundStyle(.blue)
@@ -200,7 +198,6 @@ struct MainSplitView: View {
                 .background(.regularMaterial)
                 .overlay(Divider(), alignment: .bottom)
                 
-                // Tab Content
                 HStack(spacing: 0) {
                     Group {
                         switch state.selectedTab {
