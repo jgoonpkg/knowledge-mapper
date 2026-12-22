@@ -118,4 +118,26 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.loadedDocuments.map(\.title), ["new"])
         XCTAssertTrue(state.nodes.contains { $0.label.contains("Alice") }, "imported document missing from the graph")
     }
+
+    func testFileWithNoTextIsReportedNotAdded() async throws {
+        let state = await makeState()
+        state.ingestFile(url: try file("scan.txt", "  \n "))
+        await wait { !state.isIngesting }
+
+        XCTAssertTrue(state.loadedDocuments.isEmpty)
+        XCTAssertTrue(state.importWarning?.contains("scan.txt") == true)
+    }
+
+    func testReplacingADocumentIsReported() async throws {
+        let state = await makeState()
+        state.ingestFile(url: try file("same.txt", sentence))
+        await wait { !state.isIngesting }
+        XCTAssertNil(state.importWarning)
+        state.ingestFile(url: try file("same.txt", "Bob Smith founded Globex."))
+        await wait { !state.isIngesting }
+
+        XCTAssertEqual(state.loadedDocuments.count, 1)
+        XCTAssertTrue(state.importWarning?.contains("Replaced") == true)
+    }
+
 }

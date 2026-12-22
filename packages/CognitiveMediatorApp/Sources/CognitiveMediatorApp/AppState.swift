@@ -89,6 +89,8 @@ public final class AppState: ObservableObject {
     @Published public var isIngesting: Bool = false
     @Published public var useAIExtract: Bool = false
     @Published public var ingestionMessage: String? = nil
+    /// Stays visible after indexing messages replace the status line.
+    @Published public var importWarning: String? = nil
 
     @Published public var documentsCount: UInt64 = 0
     @Published public var nodesCount: UInt64 = 0
@@ -367,10 +369,18 @@ public final class AppState: ObservableObject {
 
     @MainActor
     private func enqueueImport(_ message: String, _ operation: @escaping @MainActor () async -> Void) {
-        if !isIngesting { ingestionMessage = message }
+        if !isIngesting {
+            ingestionMessage = message
+            importWarning = nil
+        }
         isIngesting = true
         imports.onIdle = { [weak self] in self?.isIngesting = false }
         imports.enqueue(operation)
+    }
+
+    @MainActor
+    private func warnAboutImport(_ text: String) {
+        importWarning = [importWarning, text].compactMap { $0 }.joined(separator: "\n")
     }
 
     @MainActor
@@ -418,6 +428,11 @@ public final class AppState: ObservableObject {
 
             let title = url.deletingPathExtension().lastPathComponent
             let docId = "file-\(url.lastPathComponent)"
+            guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.warnAboutImport("No text found in \(url.lastPathComponent), so it was not added. Scanned PDFs need OCR first.")
+                self.ingestionMessage = nil
+                return
+            }
             var finalContent = rawText
             var suffix = pageCountNote
 
@@ -460,6 +475,9 @@ public final class AppState: ObservableObject {
                 _ = try self.engine.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
             }
             if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
+                if self.loadedDocuments[idx].content != content {
+                    self.warnAboutImport("Replaced the earlier '\(title)': a document with that file name was already loaded.")
+                }
                 self.loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content)
             } else {
                 self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content))
@@ -1042,7 +1060,8 @@ public final class AppState: ObservableObject {
                   let embedURL = URL(string: embedEndpoint) else {
                 await MainActor.run {
                     if Task.isCancelled { return }
-                    self.ingestionMessage = "Semantic search is off: no embedding model at \(embedEndpoint)."
+                    self.ingestionMessage = [self.ingestionMessage, "Semantic search is off: no embedding model at \(embedEndpoint)."]
+                        .compactMap { $0 }.joined(separator: " · ")
                 }
                 return
             }
@@ -1100,7 +1119,7 @@ public final class AppState: ObservableObject {
 
     private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil, priorDocIds: Set<String> = [], bypassGate: Bool = false) async -> SemanticSearchResult {
         let retStart = Date()
-        let gateThreshold = 0.85
+        let gateThreshold = relevanceMinScore
         let chunksSnapshot = await MainActor.run { self.documentChunks }
         let baseChunks = chunksSnapshot.isEmpty
             ? docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
@@ -1186,7 +1205,7 @@ public final class AppState: ObservableObject {
                     RetrievalDocScore(docId: $0.docId, docTitle: $0.docTitle, topScore: $0.topScore, keptCount: 0)
                 }
                 Task { @MainActor in self.latestSemanticExcerpts = closest }
-                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: 0.76, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: relevanceMinScore, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
             var picked = Set<Int>()
@@ -1320,7 +1339,7 @@ public final class AppState: ObservableObject {
         var routerStatus = selectedDocId != nil ? "manual_scope" : "off"
         var routerScopeTitle: String? = nil
         var routerMs = 0
-        var searchResult = SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: 0, chunksTotal: 0, topScore: nil, topDocs: [], gateThreshold: 0.76, gatePassed: false, retrievalMs: 0)
+        var searchResult = SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: 0, chunksTotal: 0, topScore: nil, topDocs: [], gateThreshold: relevanceMinScore, gatePassed: false, retrievalMs: 0)
 
         if !docs.isEmpty {
             var priorIds = selectedDocId == nil ? matchDocumentTitles(question: question, docs: docs) : []
