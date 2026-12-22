@@ -86,7 +86,7 @@ fn filtered_indices(graph: &Graph, query: &str) -> Vec<usize> {
             }
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored.into_iter().map(|(_, i)| i).collect()
 }
 
@@ -602,15 +602,14 @@ fn tui_loop(
                                 right_pane = RightPane::EntityDetails;
                             }
                         }
-                        KeyCode::Up | KeyCode::Char('k') => {
-                            if !indices.is_empty() {
+                        KeyCode::Up | KeyCode::Char('k')
+                            if !indices.is_empty() => {
                                 let prev = list_state
                                     .selected()
                                     .map_or(0, |i| i.saturating_sub(1));
                                 list_state.select(Some(prev));
                                 right_pane = RightPane::EntityDetails;
                             }
-                        }
                         _ => {}
                     },
                     InputMode::Search => match key.code {

@@ -54,10 +54,19 @@ struct GraphCanvasView: View {
     private let minScale: CGFloat = 0.06
 
     /// Three levels that stay distinct at any zoom: size in the graph, smallest size on screen, colour.
-    private func nodeLevel(links: Int, kind: String) -> (size: CGFloat, onScreen: CGFloat, color: Color) {
-        if links >= 3 { return (13, 7, .pink) }
-        if links == 2 { return (9, 4.5, .orange) }
+    private func nodeStyle(level: Int, kind: String) -> (size: CGFloat, onScreen: CGFloat, color: Color) {
+        if level == 3 { return (13, 7, .pink) }
+        if level == 2 { return (9, 4.5, .orange) }
         return (5, 2, nodeColor(for: kind))
+    }
+
+    /// The legend's wording for a level, e.g. "1 connection", "2–5", "6 or more".
+    private func levelRange(_ level: Int) -> String {
+        let mid = state.graphIndex.midLinks, top = state.graphIndex.topLinks
+        if level == 3 { return "\(top) or more" }
+        let low = level == 1 ? 1 : mid, high = level == 1 ? mid - 1 : top - 1
+        let range = low == high ? "\(low)" : "\(low)–\(high)"
+        return level == 1 ? range + (high == 1 ? " connection" : " connections") : range
     }
 
     private func nodeColor(for kind: String) -> Color {
@@ -218,14 +227,14 @@ struct GraphCanvasView: View {
                         let isDimmed = !matchesFilter || (selectedID != nil && !neighbors.contains(node.id))
 
                         // Better-connected nodes are bigger and coloured differently, even zoomed far out.
-                        let links = state.graphIndex.links(node.id)
-                        let level = nodeLevel(links: links, kind: node.kind ?? "")
+                        let rank = state.graphIndex.level(node.id)
+                        let level = nodeStyle(level: rank, kind: node.kind ?? "")
                         let sized = max(level.size, level.onScreen / scale)
                         let radius: CGFloat = isSelected || isMatched || isNeighbor ? max(sized, 9) : sized
                         let color = level.color.opacity(isDimmed ? 0.18 : 0.92)
                         let dotRect = CGRect(x: pos.x - radius, y: pos.y - radius, width: radius * 2, height: radius * 2)
                         // A flat translucent disc as a glow: far cheaper than a blur or shadow.
-                        if links > 1 && !isDimmed {
+                        if rank > 1 && !isDimmed {
                             context.fill(Path(ellipseIn: dotRect.insetBy(dx: -radius * 0.8, dy: -radius * 0.8)), with: .color(color.opacity(0.16)))
                         }
                         context.fill(Path(ellipseIn: dotRect), with: .color(color))
@@ -274,7 +283,7 @@ struct GraphCanvasView: View {
                     // Zoomed out, the other names are hidden; still name the hubs, at a readable size.
                     if !showAllLabels && selectedID == nil {
                         var used: [CGRect] = []
-                        let hubs = shown.filter { state.graphIndex.links($0.id) >= 3 }
+                        let hubs = shown.filter { state.graphIndex.level($0.id) == 3 }
                             .sorted { state.graphIndex.rank[$0.id, default: .max] < state.graphIndex.rank[$1.id, default: .max] }
                             .prefix(20)
                         for node in hubs {
@@ -379,11 +388,11 @@ struct GraphCanvasView: View {
 
                 if !shown.isEmpty {
                     HStack(spacing: 10) {
-                        ForEach([1, 2, 3], id: \.self) { links in
-                            let level = nodeLevel(links: links, kind: "")
+                        ForEach([1, 2, 3], id: \.self) { rank in
+                            let level = nodeStyle(level: rank, kind: "")
                             HStack(spacing: 4) {
                                 Circle().fill(level.color).frame(width: level.onScreen * 2, height: level.onScreen * 2)
-                                Text(links == 1 ? "1 connection" : links == 2 ? "2" : "3 or more")
+                                Text(levelRange(rank))
                             }
                         }
                     }

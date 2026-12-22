@@ -1,4 +1,5 @@
-use crate::graph::{normalize_id, Edge, Graph, GraphData, Node, SourceSpan};
+use crate::graph::{normalize_id, singular_of, Edge, Graph, GraphData, Node, SourceSpan};
+use crate::parser::is_legal_notice;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -153,6 +154,12 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     let q_lower = q.to_ascii_lowercase();
     let tokens = query_tokens(q);
     let intent = detect_intent(&q_lower);
+    let asked = definition_topic(&q_lower).filter(|_| !intent.asks_connection);
+
+    // 0. "What is X?" is best answered by the sentence that says what X is.
+    if let Some((subject, definitions)) = asked.as_deref().and_then(|t| find_definitions(graph, t)) {
+        return Ok(build_definition_trace(graph, &subject, definitions, q));
+    }
 
     // 1. Check if two distinct entities from the graph appear in the query -> find shortest path.
     let topic = without_question_verb(&q_lower);
@@ -191,7 +198,17 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
             for edge in graph.incident_edges(&node_id) {
                 let key = (edge.from.clone(), edge.relation.clone(), edge.to.clone());
                 if visited_edges.insert(key) {
-                    let score = score_candidate_edge(graph, edge, &seed_ids, &tokens, &intent, depth);
+                    let mut score = score_candidate_edge(graph, edge, &seed_ids, &tokens, &intent, depth);
+                    if asked.is_some() {
+                        // Facts about the thing come before examples and mentions of it.
+                        if is_example(graph, edge) {
+                            score = score.saturating_sub(30);
+                        } else if !seed_ids.contains(&edge.from) {
+                            score = score.saturating_sub(15);
+                        } else if edge.relation == "IS_A" {
+                            score += 20;
+                        }
+                    }
                     candidate_edges.push((edge, score));
                 }
                 let other = if edge.from == node_id { &edge.to } else { &edge.from };
@@ -212,7 +229,7 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
         }
     }
 
-    candidate_edges.sort_by(|a, b| b.1.cmp(&a.1));
+    candidate_edges.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     // 4. Build trace from top-ranked edges if available, else fall back to matching nodes.
     if !candidate_edges.is_empty() {
@@ -271,6 +288,165 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     }
 
     Err(QueryError::NotFound(q.to_string()))
+}
+
+/// The thing a "what is X?" question asks about.
+fn definition_topic(q_lower: &str) -> Option<String> {
+    let rest = ["what is ", "what are ", "what's ", "who is ", "define "]
+        .iter()
+        .find_map(|p| q_lower.strip_prefix(p))?
+        .trim_end_matches(['?', '.', '!', ' ']);
+    let rest = ["a ", "an ", "the "].iter().find_map(|a| rest.strip_prefix(a)).unwrap_or(rest).trim();
+    (!rest.is_empty() && rest.split_whitespace().count() <= 6).then(|| rest.to_string())
+}
+
+/// A one-off from a walkthrough ("a project named Demo"), not a property of the subject.
+fn is_example(graph: &Graph, edge: &Edge) -> bool {
+    let target = node_label(graph, &edge.to).to_ascii_lowercase();
+    let example = |text: &str| {
+        let t = text.to_ascii_lowercase();
+        [" named ", " called ", "for example", "for instance", "e.g."].iter().any(|m| t.contains(m))
+    };
+    example(&target) || edge.attributions.iter().any(|s| example(&s.excerpt))
+}
+
+/// Sentence ranges of running text, joining hard-wrapped lines. A blank line ends a sentence,
+/// and so does a short line followed by a capital, which is how headings look in plain text.
+fn prose_sentences(text: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let (mut start, mut line_start) = (0usize, 0usize);
+    for (i, &b) in bytes.iter().enumerate() {
+        let next = bytes.get(i + 1);
+        let mut end = matches!(b, b'.' | b'!' | b'?') && next.is_none_or(u8::is_ascii_whitespace);
+        if b == b'\n' {
+            let heading = i - line_start < 50 && next.is_some_and(u8::is_ascii_uppercase);
+            end = next == Some(&b'\n') || next == Some(&b'\r') || heading;
+            line_start = i + 1;
+        }
+        if end || next.is_none() {
+            let stop = if text.is_char_boundary(i + 1) { i + 1 } else { text.len() };
+            let slice = &text[start..stop];
+            let trimmed = slice.trim();
+            if !trimmed.is_empty() {
+                let from = start + (slice.len() - slice.trim_start().len());
+                out.push(from..from + trimmed.len());
+            }
+            start = stop;
+        }
+    }
+    out
+}
+
+/// Whether `sentence` opens by saying what `name` is.
+fn defines(sentence: &str, name: &str, bare_name_only: bool) -> bool {
+    let lower = sentence.to_ascii_lowercase();
+    let article = ["a ", "an ", "the "].iter().find(|a| lower.starts_with(*a));
+    if bare_name_only && (article.is_some() || !sentence.starts_with(char::is_uppercase)) {
+        return false;
+    }
+    let lower = &lower[article.map_or(0, |a| a.len())..];
+    number_forms(name).iter().any(|form| {
+        let Some(mut rest) = lower.strip_prefix(form.as_str()) else {
+            return false;
+        };
+        // "X (formerly Y) is ..."
+        if let Some(inside) = rest.strip_prefix(" (") {
+            rest = inside.split_once(')').map_or(rest, |(_, after)| after);
+        }
+        if ["refers to ", "means "].iter().any(|v| rest.strip_prefix(' ').is_some_and(|r| r.starts_with(v))) {
+            return true;
+        }
+        if let Some(what) = rest.strip_prefix(" is ") {
+            return ["a ", "an ", "the ", "one "].iter().any(|d| what.starts_with(d));
+        }
+        rest.strip_prefix(" are ").is_some_and(|what| {
+            let word = what.split_whitespace().next().unwrap_or("");
+            !matches!(word, "not" | "also" | "now" | "always" | "then" | "only" | "still")
+                && !word.ends_with("ed")
+                && !word.ends_with("ing")
+        })
+    })
+}
+
+/// Up to two sentences defining `topic`, and the name they define. If nothing defines the whole
+/// phrase but the documents use it, a proper name at its end may be defined on its own
+/// ("Acme Widget" -> "Widget is ...").
+fn find_definitions(graph: &Graph, topic: &str) -> Option<(String, Vec<SourceSpan>)> {
+    let words: Vec<&str> = topic.split_whitespace().collect();
+    let used = |doc: &crate::graph::DocumentRecord| doc.content.to_ascii_lowercase().contains(topic);
+    for skip in 0..words.len() {
+        if skip > 0 && !graph.documents.values().any(used) {
+            break;
+        }
+        let name = words[skip..].join(" ");
+        let mut found = Vec::new();
+        for doc in graph.documents.values() {
+            for range in prose_sentences(&doc.content) {
+                let excerpt = &doc.content[range.clone()];
+                if excerpt.len() > 400 {
+                    continue;
+                }
+                let flat = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !defines(&flat, &name, skip > 0) || is_legal_notice(&flat) {
+                    continue;
+                }
+                found.push(SourceSpan {
+                    doc_id: doc.id.clone(),
+                    excerpt: excerpt.to_string(),
+                    line: doc.content[..range.start].matches('\n').count() + 1,
+                    start: range.start,
+                    end: range.end,
+                });
+                if found.len() == 2 {
+                    break;
+                }
+            }
+            if found.len() == 2 {
+                break;
+            }
+        }
+        if !found.is_empty() {
+            return Some((name, found));
+        }
+    }
+    None
+}
+
+/// The definitions, followed by the facts the graph has with the subject as their source.
+fn build_definition_trace(graph: &Graph, subject: &str, definitions: Vec<SourceSpan>, question: &str) -> QueryTrace {
+    let forms = number_forms(subject);
+    let ids: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| forms.contains(&n.label.to_ascii_lowercase()))
+        .map(|n| n.id.as_str())
+        .collect();
+    let facts: Vec<&Edge> = graph
+        .edges
+        .iter()
+        .filter(|e| ids.contains(&e.from.as_str()) && !is_example(graph, e))
+        // A fact read from a defining sentence would only repeat it.
+        .filter(|e| !e.attributions.iter().any(|s| definitions.iter().any(|d| d.doc_id == s.doc_id && s.start < d.end && d.start < s.end)))
+        .take(3)
+        .collect();
+
+    let mut trace = build_facts_trace(graph, &facts, question);
+    let said: Vec<String> = definitions
+        .iter()
+        .map(|d| d.excerpt.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    trace.answer = format!("{} {}", said.join(" "), trace.answer).trim().to_string();
+    let mut path = definitions;
+    for span in trace.trace_path {
+        push_span_unique(&mut path, span);
+    }
+    trace.trace_path = path;
+    for id in ids.iter().rev() {
+        trace.matched_nodes.retain(|m| m != id);
+        trace.matched_nodes.insert(0, id.to_string());
+    }
+    trace
 }
 
 struct QueryIntent {
@@ -387,9 +563,29 @@ pub fn without_question_verb(q_lower: &str) -> String {
     }
 }
 
-/// Whether `text` names `name` as whole words, allowing a trailing "s".
-/// Scripts written without spaces have no word edges, so any position counts there.
+/// A name with its singular and plural spellings.
+fn number_forms(name: &str) -> Vec<String> {
+    let mut forms = vec![name.to_string(), format!("{name}s")];
+    forms.extend(singular_of(name));
+    if let Some(stem) = name.strip_suffix('y') {
+        if !stem.ends_with(['a', 'e', 'o', 'u']) {
+            forms.push(format!("{stem}ies"));
+        }
+    }
+    if ["s", "x", "z", "ch", "sh"].iter().any(|e| name.ends_with(e)) {
+        forms.push(format!("{name}es"));
+    }
+    forms
+}
+
+/// Whether `text` names `name` as whole words, in the singular or the plural.
 fn mentions(text: &str, name: &str) -> bool {
+    number_forms(name).iter().any(|form| mentions_exactly(text, form))
+}
+
+/// Whole words, allowing a trailing "s".
+/// Scripts written without spaces have no word edges, so any position counts there.
+fn mentions_exactly(text: &str, name: &str) -> bool {
     let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && c < '\u{2E80}');
     !name.is_empty()
         && text.match_indices(name).any(|(start, found)| {
@@ -441,7 +637,7 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
             matches.push((node, alias.len() + 30));
         }
     }
-    matches.sort_by(|a, b| b.1.cmp(&a.1));
+    matches.sort_by_key(|a| std::cmp::Reverse(a.1));
     // Asking about a "control bar" is not asking about every "control": drop a name that is
     // only there as part of a longer one the question spells out.
     let without_article = |label: &str| {
@@ -829,6 +1025,10 @@ fn query_tokens(q: &str) -> Vec<String> {
 
     let mut expanded = base.clone();
     for tok in &base {
+        // "libraries" also asks about "library". Plain "s" plurals already match as substrings.
+        if let Some(stem) = tok.strip_suffix("ies").filter(|s| s.len() >= 3) {
+            expanded.push(format!("{stem}y"));
+        }
         for group in SYNONYM_GROUPS {
             if group.contains(&tok.as_str()) {
                 for &syn in *group {

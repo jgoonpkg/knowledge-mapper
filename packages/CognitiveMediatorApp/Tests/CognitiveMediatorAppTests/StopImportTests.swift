@@ -11,7 +11,14 @@ final class StopImportTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
+    private var states: [AppState] = []
+
     override func tearDown() async throws {
+        // A graph.json write still queued would land in a deleted folder.
+        await MainActor.run {
+            states.forEach { $0.flushGraphExport() }
+            states = []
+        }
         try? FileManager.default.removeItem(at: directory)
     }
 
@@ -23,6 +30,7 @@ final class StopImportTests: XCTestCase {
             autosaveURL: directory.appendingPathComponent("support/autosave.json"),
             mcpGraphURL: directory.appendingPathComponent("store/graph.json")
         ), startServices: false)
+        states.append(state)
         state.embedEndpointURL = "http://127.0.0.1:9/v1/embeddings"
         state.routerEndpointURL = ""
         state.useAIExtract = false
