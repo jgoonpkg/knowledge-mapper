@@ -83,19 +83,6 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
     return chunks
 }
 
-public func matchDocumentTitles(question: String, docs: [StoredDocument]) -> Set<String> {
-    let q = question.lowercased()
-    var matched = Set<String>()
-    for doc in docs {
-        let t = doc.title.lowercased()
-        let tokens = t.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 4 && $0 != "manual" && $0 != "english" }
-        if tokens.contains(where: { q.contains($0) }) {
-            matched.insert(doc.id)
-        }
-    }
-    return matched
-}
-
 public func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {
     guard a.count == b.count, !a.isEmpty else { return -1 }
     var dot: Float = 0, na: Float = 0, nb: Float = 0

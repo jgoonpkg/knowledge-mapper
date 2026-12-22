@@ -824,9 +824,9 @@ public final class AppState: ObservableObject {
         }
 
         if useAIExtract {
-            let docs = activeDocId != nil ? self.loadedDocuments.filter { $0.id == activeDocId } : self.loadedDocuments
-            let tCopy = triples
-            let sCopy = activeDocId != nil
+            var docs = activeDocId != nil ? self.loadedDocuments.filter { $0.id == activeDocId } : self.loadedDocuments
+            var tCopy = triples
+            var sCopy = activeDocId != nil
                 ? evidenceSpans(self.latestTrace?.tracePath.filter { $0.docId == activeDocId } ?? [])
                 : spans
             let historyCopy = Array(self.chatMessages.dropLast().suffix(4))
@@ -834,10 +834,26 @@ public final class AppState: ObservableObject {
             let isFollowUp = qTokens.count <= 6 || !Set(["it", "that", "this", "those", "them", "they", "same", "above", "more"]).isDisjoint(with: qTokens)
             let retrievalQ = (isFollowUp && prevUserQ != nil) ? "\(prevUserQ!) \(q)" : q
 
+            var versionIds: Set<String> = []
+            if activeDocId == nil {
+                versionIds = matchVersionedDocuments(question: q, docs: docs)
+                if versionIds.isEmpty, isFollowUp, let prevUserQ {
+                    versionIds = matchVersionedDocuments(question: prevUserQ, docs: docs)
+                }
+            }
+            if !versionIds.isEmpty {
+                docs = docs.filter { versionIds.contains($0.id) }
+                tCopy = (self.latestTrace?.matchedTriples ?? [])
+                    .filter { $0.attributions.contains { versionIds.contains($0.docId) } }
+                    .map { "\($0.source) -\($0.relation)-> \($0.target)" }
+                sCopy = evidenceSpans(self.latestTrace?.tracePath.filter { versionIds.contains($0.docId) } ?? [])
+            }
+            let scopedDocs = docs, scopedTriples = tCopy, scopedSpans = sCopy, versionScoped = !versionIds.isEmpty
+
             Task.detached(priority: .userInitiated) {
                 let (ans, note) = await self.synthesizeAnswerWithLocalStack(
                     question: q, retrievalQuery: retrievalQ, history: historyCopy,
-                    triples: tCopy, spans: sCopy, docs: docs, selectedDocId: activeDocId
+                    triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId, versionScoped: versionScoped
                 )
                 await MainActor.run {
                     self.aiSynthesizedAnswer = ans
@@ -1048,7 +1064,8 @@ public final class AppState: ObservableObject {
         let baseChunks = chunksSnapshot.isEmpty
             ? docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
             : chunksSnapshot
-        let chunks = selectedDocId != nil ? baseChunks.filter { $0.docId == selectedDocId } : baseChunks
+        let docIds = Set(selectedDocId.map { [$0] } ?? docs.map(\.id))
+        let chunks = baseChunks.filter { docIds.contains($0.docId) }
         let chunksTotal = chunks.count
         let chunksEmbedded = chunks.filter { $0.embedding != nil }.count
 
@@ -1236,7 +1253,7 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false) async -> (String?, String?) {
+    private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false, versionScoped: Bool = false) async -> (String?, String?) {
         await MainActor.run { self.canTryAnywayQuestion = nil }
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, nil) }
@@ -1250,7 +1267,10 @@ public final class AppState: ObservableObject {
 
         if !docs.isEmpty {
             var priorIds = selectedDocId == nil ? matchDocumentTitles(question: question, docs: docs) : []
-            if selectedDocId == nil && priorIds.isEmpty {
+            if versionScoped {
+                routerStatus = "version_match"
+                routerScopeTitle = docs.map(\.title).joined(separator: ", ")
+            } else if selectedDocId == nil && priorIds.isEmpty {
                 let (rId, rStat, rMs) = await routeScopeWithStatus(question: question, docs: docs)
                 routerStatus = rStat
                 routerMs = rMs
@@ -1377,12 +1397,14 @@ public final class AppState: ObservableObject {
         guard let q = canTryAnywayQuestion else { return }
         canTryAnywayQuestion = nil
         isQuerying = true
-        let docs = self.loadedDocuments
+        let allDocs = self.loadedDocuments
         let activeDocId = self.selectedDocId
-        let scopeTitle = activeDocId.flatMap { id in docs.first(where: { $0.id == id })?.title }
+        let scopeTitle = activeDocId.flatMap { id in allDocs.first(where: { $0.id == id })?.title }
+        let versionIds = activeDocId == nil ? matchVersionedDocuments(question: q, docs: allDocs) : []
+        let docs = versionIds.isEmpty ? allDocs : allDocs.filter { versionIds.contains($0.id) }
         Task.detached(priority: .userInitiated) {
             let (ans, note) = await self.synthesizeAnswerWithLocalStack(
-                question: q, triples: [], spans: [], docs: docs, selectedDocId: activeDocId, bypassGate: true
+                question: q, triples: [], spans: [], docs: docs, selectedDocId: activeDocId, bypassGate: true, versionScoped: !versionIds.isEmpty
             )
             await MainActor.run {
                 self.isQuerying = false
