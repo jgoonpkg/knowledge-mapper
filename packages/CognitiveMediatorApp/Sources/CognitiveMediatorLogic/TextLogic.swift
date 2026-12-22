@@ -14,7 +14,9 @@ public func stripTOCLines(_ pageText: String) -> String? {
         let endsWithPageNum = parts.count >= 2 && parts.last!.allSatisfy(\.isNumber)
         if hasDotLeader || endsWithPageNum {
             tocLike += 1
-        } else {
+        }
+        // Outside a contents page, only "Title ..... 12" is removed: prose may end in a number.
+        if line.range(of: #"(\.{3,}|…|(\. ){3,})\s*\d+$"#, options: .regularExpression) == nil {
             kept.append(line)
         }
     }
@@ -140,4 +142,18 @@ public func evidenceLabel(docId: String, line: Int, docs: [StoredDocument]) -> S
     guard let doc = docs.first(where: { $0.id == docId }) else { return "[\(docId) · line \(line)]" }
     if let page = pageNumber(atLine: line, in: doc.content) { return "[\(doc.title) · p.\(page)]" }
     return "[\(doc.title) · line \(line)]"
+}
+
+/// Graph triples ("source -relation-> target") with an end that the text mentions.
+public func groundedTriples(_ triples: [String], in text: String) -> [String] {
+    let haystack = text.lowercased()
+    return triples.filter { triple in
+        guard let relationStart = triple.range(of: " -"),
+              let relationEnd = triple.range(of: "-> ", options: .backwards),
+              relationStart.upperBound <= relationEnd.lowerBound else { return false }
+        return [triple[..<relationStart.lowerBound], triple[relationEnd.upperBound...]].contains { end in
+            let name = end.trimmingCharacters(in: .whitespaces).lowercased()
+            return name.count >= 3 && haystack.contains(name)
+        }
+    }
 }

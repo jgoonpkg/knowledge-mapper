@@ -1285,16 +1285,9 @@ public final class AppState: ObservableObject {
             searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
             if !searchResult.excerpts.isEmpty {
                 usedSemanticFallback = true
-                let joinedLower = searchResult.excerpts.joined(separator: "\n").lowercased()
-                let groundedTriples = triples.filter { t in
-                    let parts = t.components(separatedBy: " -> ")
-                    guard parts.count >= 3 else { return false }
-                    let s = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
-                    let o = parts[2].trimmingCharacters(in: .whitespaces).lowercased()
-                    return (s.count >= 3 && joinedLower.contains(s)) || (o.count >= 3 && joinedLower.contains(o))
-                }
-                if selectedDocId == nil && !groundedTriples.isEmpty {
-                    contextParts.append("Graph Triples:\n" + groundedTriples.prefix(12).joined(separator: "\n"))
+                let grounded = groundedTriples(triples, in: searchResult.excerpts.joined(separator: "\n"))
+                if selectedDocId == nil && !grounded.isEmpty {
+                    contextParts.append("Graph Triples:\n" + grounded.prefix(12).joined(separator: "\n"))
                 }
                 contextParts.append("Semantic Excerpts:\n" + searchResult.excerpts.joined(separator: "\n---\n"))
             } else {
