@@ -658,7 +658,7 @@ struct AISettingsSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Appearance")
+                Text("Appearance & Graph")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Picker("Appearance", selection: $state.appearanceMode) {
@@ -669,6 +669,7 @@ struct AISettingsSheet: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 200)
+                Toggle("Hide unconnected nodes", isOn: $state.hideUnconnectedNodes)
             }
 
             Divider()

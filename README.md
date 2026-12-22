@@ -40,7 +40,7 @@ open target/release/CognitiveMediator.app
 ### Using the App
 
 - **Document Studio:** Drag and drop PDFs or text files (or paste text) to extract entities and relations into the graph.
-- **Graph Explorer:** Pan and zoom the canvas, drag nodes, filter entities live, inspect source line attributions, and switch Auto/Light/Dark in Settings.
+- **Graph Explorer:** Pan and zoom the canvas, drag nodes, filter entities live, inspect source line attributions, and switch Auto/Light/Dark in Settings. Unconnected nodes are hidden by default (the filter still finds them).
 - **Cognitive Trace:** Run queries across your loaded documents to inspect matched graph triples, deterministic evidence spans, and optional grounded synthesis (with **Copy Markdown**).
 - **Clear:** Choose whether to clear only the app's documents, or everything including documents added through MCP.
 - **Save & Open:** Workspaces autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened via `Cmd+S` / `Cmd+O`.
