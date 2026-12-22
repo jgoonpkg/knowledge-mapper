@@ -43,7 +43,7 @@ struct GraphCanvasView: View {
         case "Date": return .orange
         case "Location": return .green
         case "Artifact": return .indigo
-        default: return .gray
+        default: return Color(red: 0.60, green: 0.68, blue: 0.82)
         }
     }
 
@@ -108,6 +108,11 @@ struct GraphCanvasView: View {
         let showAllLabels = state.canvasScale > 0.3 || !filterText.isEmpty
 
         let shown = shownNodes()
+        let degree = state.edges.reduce(into: [String: Int]()) { counts, edge in
+            counts[edge.from, default: 0] += 1
+            counts[edge.to, default: 0] += 1
+        }
+        let kinds = Dictionary(state.nodes.map { ($0.id, $0.kind ?? "") }, uniquingKeysWith: { first, _ in first })
 
         GeometryReader { geo in
             ZStack {
@@ -145,23 +150,33 @@ struct GraphCanvasView: View {
 
                     for edge in state.edges {
                         guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
+                        // A gentle arc; longer lines bow further, so they don't pile up on one another.
+                        let mid = CGPoint(x: (pFrom.x + pTo.x) / 2, y: (pFrom.y + pTo.y) / 2)
+                        let bow = CGSize(width: -(pTo.y - pFrom.y) * 0.12, height: (pTo.x - pFrom.x) * 0.12)
                         let path = Path { p in
                             p.move(to: pFrom)
-                            p.addQuadCurve(to: pTo, control: CGPoint(x: (pFrom.x + pTo.x) / 2, y: (pFrom.y + pTo.y) / 2 - 20))
+                            p.addQuadCurve(to: pTo, control: CGPoint(x: mid.x + bow.width, y: mid.y + bow.height))
                         }
                         let isTrace = state.latestTrace?.matchedTriples.contains(where: {
                             $0.source.lowercased() == edge.from.lowercased() || $0.target.lowercased() == edge.to.lowercased()
                         }) ?? false
                         let isSelEdge = selectedID != nil && (edge.from == selectedID || edge.to == selectedID)
 
-                        let strokeColor: Color = selectedID != nil
-                            ? (isSelEdge ? .blue.opacity(0.9) : .secondary.opacity(0.12))
-                            : (isTrace ? .cyan : .secondary.opacity(0.32))
+                        // Plain lines fade from one node's colour to the other's.
+                        let shading: GraphicsContext.Shading
+                        if selectedID != nil {
+                            shading = .color(isSelEdge ? .blue.opacity(0.9) : .secondary.opacity(0.10))
+                        } else if isTrace {
+                            shading = .color(.cyan)
+                        } else {
+                            let ends = [edge.from, edge.to].map { nodeColor(for: kinds[$0] ?? "").opacity(0.32) }
+                            shading = .linearGradient(Gradient(colors: ends), startPoint: pFrom, endPoint: pTo)
+                        }
                         let lineWidth: CGFloat = selectedID != nil ? (isSelEdge ? 2.4 : 0.8) : (isTrace ? 2.2 : 1.1)
-                        context.stroke(path, with: .color(strokeColor), lineWidth: lineWidth)
+                        context.stroke(path, with: shading, style: StrokeStyle(lineWidth: max(lineWidth, 0.5 / scale), lineCap: .round))
 
                         if (selectedID != nil && isSelEdge) || (selectedID == nil && isTrace) {
-                            let labelPos = CGPoint(x: (pFrom.x + pTo.x) / 2, y: (pFrom.y + pTo.y) / 2 - 12)
+                            let labelPos = CGPoint(x: mid.x + bow.width / 2, y: mid.y + bow.height / 2 - 8)
                             let text = Text(edge.relation).font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundColor(selectedID != nil ? .blue : .cyan)
                             context.draw(text, at: labelPos, anchor: .center)
                         }
@@ -178,10 +193,16 @@ struct GraphCanvasView: View {
                         let matchesFilter = filterText.isEmpty || node.label.lowercased().contains(filterText) || (node.kind?.lowercased().contains(filterText.lowercased()) ?? false)
                         let isDimmed = !matchesFilter || (selectedID != nil && !neighbors.contains(node.id))
 
-                        // Never smaller than a speck on screen when zoomed far out.
-                        let radius: CGFloat = max(isSelected ? 9 : (isMatched || isNeighbor ? 7 : 5.5), 1.5 / scale)
+                        // Better-connected nodes are bigger; never smaller than a speck when zoomed far out.
+                        let links = degree[node.id] ?? 0
+                        let sized = 4.5 + min(CGFloat(links).squareRoot(), 4) * 1.6
+                        let radius: CGFloat = max(isSelected ? max(sized, 9) : (isMatched || isNeighbor ? max(sized, 7) : sized), 1.5 / scale)
                         let color = nodeColor(for: node.kind ?? "").opacity(isDimmed ? 0.18 : 0.92)
                         let dotRect = CGRect(x: pos.x - radius, y: pos.y - radius, width: radius * 2, height: radius * 2)
+                        // A flat translucent disc as a glow: far cheaper than a blur or shadow.
+                        if links > 0 && !isDimmed {
+                            context.fill(Path(ellipseIn: dotRect.insetBy(dx: -radius * 0.8, dy: -radius * 0.8)), with: .color(color.opacity(0.16)))
+                        }
                         context.fill(Path(ellipseIn: dotRect), with: .color(color))
 
                         if isSelected || isMatched {
