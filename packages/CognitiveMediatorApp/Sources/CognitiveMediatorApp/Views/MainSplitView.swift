@@ -197,6 +197,8 @@ struct MainSplitView: View {
                 .padding(.vertical, 12)
                 .background(.regularMaterial)
                 .overlay(Divider(), alignment: .bottom)
+
+                StatusBarView(state: state)
                 
                 HStack(spacing: 0) {
                     Group {
@@ -284,6 +286,47 @@ struct MainSplitView: View {
                     Label("Toggle Inspector", systemImage: "sidebar.trailing")
                 }
             }
+        }
+    }
+}
+
+/// Import and indexing progress, errors and warnings, visible on every tab.
+struct StatusBarView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        if state.isIngesting || state.ingestionMessage != nil || state.importWarning != nil {
+            HStack(alignment: .top, spacing: 10) {
+                if state.isIngesting { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let message = state.ingestionMessage {
+                        Text(message).foregroundStyle(.secondary)
+                    }
+                    if let warning = state.importWarning {
+                        Text(warning).foregroundStyle(.orange)
+                    }
+                }
+                .font(.caption)
+                .textSelection(.enabled)
+                Spacer()
+                if state.isIngesting {
+                    Button("Stop") { state.cancelIngestion() }
+                        .controlSize(.small)
+                } else {
+                    Button(action: {
+                        state.ingestionMessage = nil
+                        state.importWarning = nil
+                    }) {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss status")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(.regularMaterial)
+            .overlay(Divider(), alignment: .bottom)
         }
     }
 }
@@ -566,14 +609,7 @@ struct DocumentStudioView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
 
-                if state.isIngesting {
-                    ProgressView().controlSize(.small)
-                    Button(action: { state.cancelIngestion() }) {
-                        Label("Stop", systemImage: "stop.circle.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                } else {
+                if !state.isIngesting {
                     Button(action: { state.ingestDefaultDocument() }) {
                         Label("Ingest & Build Graph", systemImage: "arrow.down.doc.fill")
                     }
@@ -586,13 +622,6 @@ struct DocumentStudioView: View {
                 .padding(8)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2), lineWidth: 1))
-            
-            if let msg = state.ingestionMessage {
-                Text(msg)
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
         }
         .padding(20)
     }

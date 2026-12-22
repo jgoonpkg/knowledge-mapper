@@ -130,3 +130,10 @@ final class ScoringTests: XCTestCase {
         XCTAssertEqual(Set(chunks.flatMap(\.text)).count, 5000)
     }
 }
+
+final class LayoutTests: XCTestCase {
+    func testPlacedNodesStayWhereTheyAre() {
+        let result = keepingPositions(["a": CGPoint(x: 1, y: 1), "gone": .zero], over: ["a": .zero, "b": CGPoint(x: 2, y: 2)])
+        XCTAssertEqual(result, ["a": CGPoint(x: 1, y: 1), "b": CGPoint(x: 2, y: 2)])
+    }
+}

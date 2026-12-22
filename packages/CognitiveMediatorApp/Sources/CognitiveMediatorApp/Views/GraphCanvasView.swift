@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import CognitiveMediatorCore
+import CognitiveMediatorLogic
 
 struct GraphCanvasView: View {
     @ObservedObject var state: AppState
@@ -218,7 +219,6 @@ struct GraphCanvasView: View {
                                 } else {
                                     withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = nil
-                                        state.selectedDocId = nil
                                         state.showInspector = false
                                     }
                                 }
@@ -256,7 +256,7 @@ struct GraphCanvasView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "doc.badge.plus").font(.system(size: 36)).foregroundStyle(.secondary)
                         Text("Knowledge Graph is Empty").font(.headline)
-                        Text("Drop a .txt or .md file anywhere here, or switch to Document Studio to ingest text.")
+                        Text("Drop a PDF, .txt or .md file anywhere here, or switch to Document Studio to ingest text.")
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 320)
                     }
                     .padding(24)
@@ -266,7 +266,7 @@ struct GraphCanvasView: View {
                 VStack {
                     Spacer()
                     HStack(spacing: 12) {
-                        Button(action: { state.canvasSize = geo.size; arrangeNodes(in: geo.size) }) {
+                        Button(action: { state.canvasSize = geo.size; arrangeNodes(in: geo.size, keepPlaced: false) }) {
                             Label("Auto Layout", systemImage: "sparkles")
                         }
                         .buttonStyle(.borderedProminent)
@@ -369,9 +369,10 @@ struct GraphCanvasView: View {
         }
     }
 
-    private func arrangeNodes(in size: CGSize) {
+    private func arrangeNodes(in size: CGSize, keepPlaced: Bool = true) {
         let count = state.nodes.count
         guard count > 0, size.width > 40, size.height > 40 else { return }
+        if keepPlaced && state.nodes.allSatisfy({ state.nodePositions[$0.id] != nil }) { return }
         let marginX: CGFloat = min(110, size.width * 0.14)
         let marginY: CGFloat = min(44, size.height * 0.10)
         let usableW = max(80, size.width - marginX * 2)
@@ -407,6 +408,6 @@ struct GraphCanvasView: View {
                 }
             }
         }
-        withMotion(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = pos }
+        withMotion(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = keepPlaced ? keepingPositions(state.nodePositions, over: pos) : pos }
     }
 }

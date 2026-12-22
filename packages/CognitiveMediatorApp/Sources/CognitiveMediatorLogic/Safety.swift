@@ -52,3 +52,8 @@ public func reusingEmbeddings(_ fresh: [DocumentChunk], from cached: [DocumentCh
         return chunk
     }
 }
+
+/// A fresh layout that leaves already placed nodes where the user last saw them.
+public func keepingPositions(_ existing: [String: CGPoint], over computed: [String: CGPoint]) -> [String: CGPoint] {
+    computed.merging(existing.filter { computed[$0.key] != nil }) { _, placed in placed }
+}

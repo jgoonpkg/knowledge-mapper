@@ -31,9 +31,12 @@ public struct RelevanceGateResult {
     public let topZScore: Double?
 }
 
+/// The lowest score at which a passage counts as covering a question.
+public let relevanceMinScore = 0.76
+
 public func evaluateRelevanceGate(
     scoredChunks: [ScoredChunkInput],
-    minAbsoluteScore: Double = 0.76,
+    minAbsoluteScore: Double = relevanceMinScore,
     minZScore: Double = 2.5,
     maxDocs: Int = 3,
     priorDocIds: Set<String> = []

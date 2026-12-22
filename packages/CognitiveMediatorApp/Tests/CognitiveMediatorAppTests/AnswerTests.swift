@@ -149,4 +149,14 @@ final class AnswerTests: XCTestCase {
 
         XCTAssertTrue(state.latestSemanticExcerpts.contains { $0.text.contains("Globex") })
     }
+
+    func testTraceReportsTheThresholdActuallyUsed() async throws {
+        StubServer.hasEmbedder = true
+        let state = try await makeState(["alice": alice])
+        ask("Where does Alice Johnson work?", state)
+        await wait { state.latestRetrievalTrace != nil }
+
+        XCTAssertEqual(state.latestRetrievalTrace?.gateThreshold, relevanceMinScore)
+    }
+
 }
