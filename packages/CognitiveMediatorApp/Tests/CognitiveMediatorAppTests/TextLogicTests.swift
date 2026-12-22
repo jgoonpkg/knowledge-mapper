@@ -13,15 +13,34 @@ final class TextLogicTests: XCTestCase {
         XCTAssertEqual(chunks.map(\.id), ["d#0"])
     }
 
-    /// Pins current behavior: the next header is read before the previous buffer is flushed,
-    /// so a chunk made only of page 3 text is labelled page 4. Fix separately, then update this.
-    func testBuildChunksLabelsFlushedChunkWithFollowingPage() {
+    func testBuildChunksKeepsPageOfFlushedText() {
         let content = "[Page 3]\nThe warping engine stretches audio in real time.\n\n[Page 4]\nClips can be launched from the session view grid."
         let chunks = buildChunks(docId: "d", docTitle: "Doc", content: content, targetSize: 60, overlap: 10)
 
         XCTAssertEqual(chunks.first?.text, "The warping engine stretches audio in real time.")
-        XCTAssertEqual(chunks.map(\.page), [4, 4])
-        XCTAssertEqual(chunks.map(\.id), ["d#0", "d#1"])
+        XCTAssertEqual(chunks.map(\.page), [3, 4])
+    }
+
+    func testBuildChunksLabelsMergedPagesWithTheFirst() {
+        let content = "[Page 3]\nThe warping engine stretches audio.\n\n[Page 4]\nClips launch from the grid."
+        let chunks = buildChunks(docId: "d", docTitle: "Doc", content: content)
+
+        XCTAssertEqual(chunks.map(\.page), [3])
+    }
+
+    func testBuildChunksKeepsPageAcrossSplitsOfALongPage() {
+        let long = (0..<120).map { "word\($0)" }.joined(separator: " ")
+        let content = "[Page 1]\nA short opening page about the mixer.\n\n[Page 2]\n\(long)\n\n[Page 3]\n\(long)"
+        let chunks = buildChunks(docId: "d", docTitle: "Doc", content: content, targetSize: 200, overlap: 40)
+
+        let pages = chunks.compactMap(\.page)
+        XCTAssertEqual(pages.count, chunks.count)
+        XCTAssertEqual(pages.first, 1)
+        XCTAssertEqual(pages, pages.sorted())
+        XCTAssertGreaterThan(pages.filter { $0 == 2 }.count, 1)
+        XCTAssertGreaterThan(pages.filter { $0 == 3 }.count, 1)
+        // The chunk that finishes page 2 must not take page 3 from the header that follows.
+        XCTAssertEqual(chunks.first { $0.text.hasSuffix("word119") }?.page, 2)
     }
 
     func testBuildChunksOverlapsWithoutCuttingWords() {

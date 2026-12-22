@@ -30,6 +30,8 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
     var chunks: [DocumentChunk] = []
     var buffer = ""
     var currentPage: Int? = nil
+    // Page where the buffer's new (non-overlap) text starts; currentPage may already be ahead.
+    var bufferPage: Int? = nil
     var chunkIndex = 0
 
     func flush(_ text: String) {
@@ -39,7 +41,7 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
             id: "\(docId)#\(chunkIndex)",
             docId: docId,
             docTitle: docTitle,
-            page: currentPage,
+            page: bufferPage,
             text: trimmed,
             embedding: nil
         ))
@@ -62,7 +64,9 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
             let tailStart = buffer.count > overlap ? wordBoundary(buffer, at: buffer.count - overlap, forward: true) : buffer.startIndex
             let tail = String(buffer[tailStart...])
             buffer = tail + "\n\n" + block
+            bufferPage = currentPage
         } else {
+            if buffer.isEmpty { bufferPage = currentPage }
             buffer = buffer.isEmpty ? block : (buffer + "\n\n" + block)
         }
 

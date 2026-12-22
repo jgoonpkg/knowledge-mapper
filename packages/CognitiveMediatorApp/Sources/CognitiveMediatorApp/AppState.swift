@@ -926,7 +926,7 @@ public final class AppState: ObservableObject {
         let url = self.chunksCacheURL
         Task.detached(priority: .utility) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let env = ChunkCacheEnvelope(version: 2, chunks: snapshot)
+            let env = ChunkCacheEnvelope(version: 3, chunks: snapshot)
             if let data = try? JSONEncoder().encode(env) {
                 try? data.write(to: url, options: .atomic)
             }
@@ -937,7 +937,7 @@ public final class AppState: ObservableObject {
     private func loadOrRebuildChunksCache(for docs: [StoredDocument]) {
         if let data = try? Data(contentsOf: chunksCacheURL),
            let env = try? JSONDecoder().decode(ChunkCacheEnvelope.self, from: data),
-           env.version == 2 {
+           env.version == 3 {
             let validDocIds = Set(docs.map(\.id))
             let filtered = env.chunks.filter { validDocIds.contains($0.docId) }
             let cachedDocIds = Set(filtered.map(\.docId))
