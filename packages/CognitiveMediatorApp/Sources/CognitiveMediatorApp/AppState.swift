@@ -89,6 +89,9 @@ public final class AppState: ObservableObject {
     @Published public var ingestedTitle: String = ""
     @Published public var ingestedContent: String = ""
     @Published public var isIngesting: Bool = false
+    /// True while the graph is being rebuilt from the loaded documents.
+    @Published public private(set) var isBuildingGraph = false
+    private var graphBuild: Task<Void, Never>?
     @Published public var useAIExtract: Bool = false
     @Published public var ingestionMessage: String? = nil
     /// Stays visible after indexing messages replace the status line.
@@ -448,13 +451,11 @@ public final class AppState: ObservableObject {
     @MainActor
     private func ingestText(docId: String, title: String, content: String, sourcePath: String? = nil, noteSuffix: String = "", reindexing: Bool = false) async {
         let eng = self.engine
-        // Keep Rust visual graph responsive on 700+ page manuals; full text is still chunked & indexed below
-        let graphContent = content.count > 150_000 ? String(content.prefix(150_000)) : content
         do {
             // Chunk first: the graph changes last, so little else can see a half-finished import.
             let (stats, newChunks) = try await Task.detached(priority: .userInitiated) {
                 let chunks = buildChunks(docId: docId, docTitle: title, content: content)
-                let stats = try eng.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
+                let stats = try eng.ingestDocument(docId: docId, title: title, content: content, config: nil)
                 return (stats, chunks)
             }.value
             if Task.isCancelled {
@@ -463,7 +464,7 @@ public final class AppState: ObservableObject {
             }
             // Removing a document rebuilds the engine; add this one to the current engine then.
             if eng !== self.engine {
-                _ = try self.engine.ingestDocument(docId: docId, title: title, content: graphContent, config: nil)
+                _ = try self.engine.ingestDocument(docId: docId, title: title, content: content, config: nil)
             }
             if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
                 if !reindexing && self.loadedDocuments[idx].content != content {
@@ -492,7 +493,7 @@ public final class AppState: ObservableObject {
     @MainActor
     private func discardImport(docId: String, from engine: KnowledgeGraphEngine) {
         if let kept = loadedDocuments.first(where: { $0.id == docId }) {
-            _ = try? engine.ingestDocument(docId: docId, title: kept.title, content: String(kept.content.prefix(150_000)), config: nil)
+            _ = try? engine.ingestDocument(docId: docId, title: kept.title, content: kept.content, config: nil)
         } else {
             try? engine.removeDocument(docId: docId)
         }
@@ -520,25 +521,59 @@ public final class AppState: ObservableObject {
         self.selectedDocId = (self.selectedDocId == docId) ? nil : docId
     }
 
+    private nonisolated static func builtEngine(_ documents: [StoredDocument]) -> (KnowledgeGraphEngine, failure: String?) {
+        let engine = KnowledgeGraphEngine()
+        var failure: String?
+        for doc in documents {
+            do { _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.content, config: nil) }
+            catch { failure = error.localizedDescription }
+        }
+        return (engine, failure)
+    }
+
+    /// Rebuilds the graph from the loaded documents off the main thread. The engine is empty
+    /// until it is done, and graph.json is left alone so a half-built graph never reaches it.
+    @MainActor
+    private func rebuildGraph() {
+        graphBuild?.cancel()
+        engine = KnowledgeGraphEngine()
+        isBuildingGraph = true
+        graphBuild = Task { @MainActor in
+            while !Task.isCancelled {
+                let documents = self.loadedDocuments
+                let built = await Task.detached(priority: .userInitiated) { Self.builtEngine(documents) }.value
+                if Task.isCancelled { return }
+                // Something was imported meanwhile: build again so it is included.
+                if documents.map(\.id) != self.loadedDocuments.map(\.id) { continue }
+                self.finishGraph(built)
+                return
+            }
+        }
+    }
+
+    @MainActor
+    private func finishGraph(_ built: (KnowledgeGraphEngine, failure: String?)) {
+        engine = built.0
+        isBuildingGraph = false
+        graphBuild = nil
+        if let failure = built.failure { ingestionMessage = "Failed to load part of the graph: \(failure)" }
+        refreshGraph()
+        let valid = Set(nodes.map(\.id))
+        nodePositions = nodePositions.filter { valid.contains($0.key) }
+        exportGraphForMCP()
+    }
+
     @MainActor
     public func removeDocument(docId: String) {
         let remaining = loadedDocuments.filter { $0.id != docId }
-        let savedPositions = nodePositions
         self.pendingStoreRemovals.insert(docId)
-        self.engine = KnowledgeGraphEngine()
         self.loadedDocuments = remaining
         if self.selectedDocId == docId { self.selectedDocId = nil }
         self.selectedNode = nil
         self.latestTrace = nil
-        for doc in remaining {
-            let graphContent = doc.content.count > 150_000 ? String(doc.content.prefix(150_000)) : doc.content
-            _ = try? engine.ingestDocument(docId: doc.id, title: doc.title, content: graphContent, config: nil)
-        }
         self.documentChunks.removeAll { $0.docId == docId }
         self.saveChunksCache()
-        self.refreshGraph()
-        let validIds = Set(self.nodes.map(\.id))
-        self.nodePositions = savedPositions.filter { validIds.contains($0.key) }
+        self.rebuildGraph()
         self.startBackgroundEmbeddingIndex()
         self.ingestionMessage = "Removed document."
         self.autoSave()
@@ -547,6 +582,9 @@ public final class AppState: ObservableObject {
     @MainActor
     public func clearGraph(includeMCPDocs: Bool = false) {
         self.pendingStoreRemovals.formUnion(loadedDocuments.map(\.id))
+        self.graphBuild?.cancel()
+        self.graphBuild = nil
+        self.isBuildingGraph = false
         self.engine = KnowledgeGraphEngine()
         self.nodes = []
         self.edges = []
@@ -615,7 +653,8 @@ public final class AppState: ObservableObject {
     /// Merges the app's documents into ~/.knowledge_mapper/graph.json, leaving MCP-only documents alone.
     @MainActor
     public func exportGraphForMCP(wipeMCPDocs: Bool = false, completion: (@MainActor (Bool) -> Void)? = nil) {
-        guard let json = try? engine.exportJson() else {
+        // The finished build writes graph.json itself.
+        guard !isBuildingGraph, let json = try? engine.exportJson() else {
             completion?(false)
             return
         }
@@ -646,6 +685,12 @@ public final class AppState: ObservableObject {
 
     /// Waits for queued graph.json writes, so quitting does not drop one.
     public func flushGraphExport() {
+        // Quitting mid-build: finish now, or a removal would never reach graph.json.
+        MainActor.assumeIsolated {
+            guard isBuildingGraph else { return }
+            graphBuild?.cancel()
+            finishGraph(Self.builtEngine(loadedDocuments))
+        }
         cacheQueue.sync {}
         graphExportQueue.sync {}
     }
@@ -714,17 +759,15 @@ public final class AppState: ObservableObject {
             let payload = try SavedWorkspace.read(from: url)
             decoded = true
             self.pendingStoreRemovals.formUnion(Set(loadedDocuments.map(\.id)).subtracting(payload.documents.map(\.id)))
-            self.engine = KnowledgeGraphEngine()
             self.loadedDocuments = payload.documents
             self.selectedNode = nil
             self.latestTrace = nil
-            for doc in payload.documents {
-                let graphContent = doc.content.count > 150_000 ? String(doc.content.prefix(150_000)) : doc.content
-                _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: graphContent, config: nil)
-            }
             self.loadOrRebuildChunksCache(for: payload.documents)
             self.nodePositions = payload.positions.mapValues { CGPoint(x: $0.x, y: $0.y) }
-            self.refreshGraph()
+            self.nodes = []
+            self.edges = []
+            self.graphIndex = GraphIndex()
+            self.rebuildGraph()
             self.startBackgroundEmbeddingIndex()
         } catch {
             self.ingestionMessage = "Failed to load workspace: \(error.localizedDescription)"
