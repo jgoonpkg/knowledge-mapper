@@ -135,3 +135,22 @@ func wordBoundary(_ s: String, at offset: Int, forward: Bool) -> String.Index {
         return i
     }
 }
+
+/// The `[Page N]` section containing a 1-based line number, or nil if no header precedes it.
+public func pageNumber(atLine line: Int, in content: String) -> Int? {
+    guard line > 0 else { return nil }
+    for text in content.components(separatedBy: "\n").prefix(line).reversed() {
+        let header = text.trimmingCharacters(in: .whitespaces)
+        if header.hasPrefix("[Page "), header.hasSuffix("]"), let page = Int(header.dropFirst(6).dropLast()) {
+            return page
+        }
+    }
+    return nil
+}
+
+/// Source label for graph evidence, in the same form as excerpt labels.
+public func evidenceLabel(docId: String, line: Int, docs: [StoredDocument]) -> String {
+    guard let doc = docs.first(where: { $0.id == docId }) else { return "[\(docId) · line \(line)]" }
+    if let page = pageNumber(atLine: line, in: doc.content) { return "[\(doc.title) · p.\(page)]" }
+    return "[\(doc.title) · line \(line)]"
+}
