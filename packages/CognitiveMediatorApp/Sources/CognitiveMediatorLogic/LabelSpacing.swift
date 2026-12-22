@@ -92,17 +92,55 @@ public func spreadSeeds(count: Int, around center: CGPoint, spacing: CGFloat = 7
     }
 }
 
-/// The ids to draw. With `hideUnconnected`, only nodes with a line to another node,
-/// plus those the user is after (selected, matched by a query or by the filter).
-public func shownNodeIDs(_ ids: [String], edges: [(from: String, to: String)],
-                         hideUnconnected: Bool, alsoShow: Set<String> = []) -> Set<String> {
-    guard hideUnconnected else { return Set(ids) }
-    var linked = alsoShow
-    for edge in edges where edge.from != edge.to {
-        linked.insert(edge.from)
-        linked.insert(edge.to)
+/// Who is connected to whom, worked out once each time the graph changes.
+public struct GraphIndex {
+    /// Each node's neighbours, best-connected first.
+    public private(set) var neighbours: [String: [String]] = [:]
+    /// Every id, best-connected first; ties keep the order they came in.
+    public private(set) var ranked: [String] = []
+    public private(set) var rank: [String: Int] = [:]
+
+    public init(ids: [String] = [], edges: [(from: String, to: String)] = []) {
+        let known = Set(ids)
+        var links: [String: Set<String>] = [:]
+        for edge in edges where edge.from != edge.to && known.contains(edge.from) && known.contains(edge.to) {
+            links[edge.from, default: []].insert(edge.to)
+            links[edge.to, default: []].insert(edge.from)
+        }
+        ranked = ids.enumerated().sorted {
+            let a = links[$0.element]?.count ?? 0, b = links[$1.element]?.count ?? 0
+            return a == b ? $0.offset < $1.offset : a > b
+        }.map(\.element)
+        rank = Dictionary(ranked.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let order = rank
+        neighbours = links.mapValues { $0.sorted { order[$0, default: 0] < order[$1, default: 0] } }
     }
-    return linked.intersection(ids)
+
+    public func links(_ id: String) -> Int { neighbours[id]?.count ?? 0 }
+}
+
+/// The ids to draw. With `hideUnconnected`: an overview of the best-connected nodes and their
+/// neighbours, plus whatever the user is after (`focus`) and up to two steps around it.
+public func shownNodeIDs(_ graph: GraphIndex, hideUnconnected: Bool, focus: [String] = [],
+                         overview: Int = 300, around: Int = 100) -> Set<String> {
+    guard hideUnconnected else { return Set(graph.ranked) }
+    var shown: Set<String> = []
+    for id in graph.ranked {
+        guard shown.count < overview, graph.links(id) > 0 else { break }
+        shown.insert(id)
+        for near in graph.neighbours[id] ?? [] where shown.count < overview { shown.insert(near) }
+    }
+    var near: Set<String> = []
+    var step = focus.filter { graph.rank[$0] != nil }
+    for distance in 0...2 {
+        var next: [String] = []
+        for id in step where near.count < around && !near.contains(id) {
+            near.insert(id)
+            if distance < 2 { next += graph.neighbours[id] ?? [] }
+        }
+        step = next
+    }
+    return shown.union(near)
 }
 
 /// Background dots for just the part of the canvas in view, so the grid seems to go on forever.

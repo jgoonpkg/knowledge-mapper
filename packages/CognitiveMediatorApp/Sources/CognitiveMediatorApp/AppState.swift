@@ -61,6 +61,8 @@ public final class AppState: ObservableObject {
 
     @Published public var nodes: [NodeBridge] = []
     @Published public var edges: [EdgeBridge] = []
+    /// Rebuilt whenever nodes and edges are, so drawing never has to count connections.
+    public private(set) var graphIndex = GraphIndex()
     @Published public var loadedDocuments: [StoredDocument] = []
     @Published public var selectedNode: NodeBridge? = nil
     @Published public var selectedEdge: EdgeBridge? = nil
@@ -177,6 +179,7 @@ public final class AppState: ObservableObject {
         do {
             self.nodes = try engine.getNodes()
             self.edges = try engine.getEdges()
+            self.graphIndex = GraphIndex(ids: nodes.map(\.id), edges: edges.map { (from: $0.from, to: $0.to) })
         } catch {
             print("Failed to refresh graph: \(error)")
         }
@@ -547,6 +550,7 @@ public final class AppState: ObservableObject {
         self.engine = KnowledgeGraphEngine()
         self.nodes = []
         self.edges = []
+        self.graphIndex = GraphIndex()
         self.imports.cancelAll()
         self.isIngesting = false
         self.embeddingIndexTask?.cancel()
