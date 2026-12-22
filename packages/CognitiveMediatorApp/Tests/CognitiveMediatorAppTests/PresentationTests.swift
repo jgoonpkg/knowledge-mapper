@@ -101,6 +101,7 @@ final class PresentationTests: XCTestCase {
         state.chatSessions = [session]
 
         state.selectChat(id: session.id)
+        XCTAssertTrue(state.traceMarkdown().contains("### Source Excerpts\n- [Doc · p. 2] passage"))
         XCTAssertEqual(state.latestSemanticExcerpts.map(\.text), ["passage"])
         XCTAssertEqual(state.latestTrace?.matchedNodes, ["n"])
 

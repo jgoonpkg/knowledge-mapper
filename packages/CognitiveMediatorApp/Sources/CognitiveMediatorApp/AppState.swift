@@ -784,7 +784,7 @@ public final class AppState: ObservableObject {
     }
 
     @MainActor
-    public func copyTraceAsMarkdown() {
+    func traceMarkdown() -> String {
         let turn = queryTurns(chatMessages).last
         var md = "## Query: \(turn?.question.text ?? currentQuery)\n\n"
         // A deterministic reply is already covered by the trace, unless the thread was reopened without one.
@@ -797,10 +797,24 @@ public final class AppState: ObservableObject {
             if !trace.matchedTriples.isEmpty {
                 md += "### Triples\n" + trace.matchedTriples.map { "- \($0.source) -> \($0.relation) -> \($0.target)" }.joined(separator: "\n") + "\n\n"
             }
-            if !trace.tracePath.isEmpty {
-                md += "### Evidence\n" + trace.tracePath.map { "- [\($0.docId):L\($0.line)] \($0.excerpt)" }.joined(separator: "\n") + "\n"
+            // The same full sentences the view shows, each once.
+            let evidence = passages(trace.tracePath, in: loadedDocuments)
+            if !evidence.isEmpty {
+                md += "### Evidence\n" + evidence.map { "- [\($0.source)] \($0.text)" }.joined(separator: "\n") + "\n\n"
             }
         }
+        if !latestSemanticExcerpts.isEmpty {
+            md += "### Source Excerpts\n" + latestSemanticExcerpts.map { excerpt in
+                let source = excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle
+                return "- [\(source)] " + excerpt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            }.joined(separator: "\n") + "\n"
+        }
+        return md
+    }
+
+    @MainActor
+    public func copyTraceAsMarkdown() {
+        let md = traceMarkdown()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(md, forType: .string)
         ingestionMessage = "Copied trace to clipboard as Markdown."
@@ -1573,7 +1587,12 @@ public final class AppState: ObservableObject {
                    let toks = usage["completion_tokens"] as? Int, toks > 0 {
                     note += String(format: " (%d tok @ %.1f tok/s)", toks, Double(toks) / elapsed)
                 }
-                return (content.trimmingCharacters(in: .whitespacesAndNewlines), note)
+                let given = (contextParts + history.map(\.text)).joined(separator: "\n")
+                let checked = checkedCitations(content.trimmingCharacters(in: .whitespacesAndNewlines), given: given, titles: docs.map(\.title))
+                if checked.removed > 0 {
+                    note += " · \(checked.removed) unmatched or repeated citations removed"
+                }
+                return (checked.text, note)
             }
         } catch {
             await recordTrace(llmMs: Int(Date().timeIntervalSince(started) * 1000))
