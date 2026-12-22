@@ -61,7 +61,7 @@ The `knowledge-mapper` binary includes a standalone MCP stdio server with zero e
 
 The server and the app share `~/.knowledge_mapper/graph.json`. The app merges its own documents into that file and keeps the ones added through MCP, although they do not appear in the app. For a document both have loaded, the app's copy wins.
 
-Open **Settings** and click **Copy MCP Config** to copy a ready-to-paste configuration pointing to your detected binary (falling back to `"knowledge-mapper"` if not found in standard paths). Paste it into Claude Desktop, Cursor, OpenCode, or any MCP client:
+Open **Settings** and click **Copy MCP Config** to copy a ready-to-paste configuration pointing to your detected binary (falling back to `"knowledge-mapper"` if not found in standard paths). Paste it into any MCP client:
 
 ```json
 {
