@@ -402,21 +402,8 @@ struct GraphCanvasView: View {
         let linked = Set(state.edges.flatMap { [$0.from, $0.to] })
         let ordered = nodes.filter { linked.contains($0.id) } + nodes.filter { !linked.contains($0.id) }
         let seeds = spreadSeeds(count: count, around: CGPoint(x: size.width / 2, y: size.height / 2))
-        var pos = Dictionary(zip(ordered.map(\.id), seeds), uniquingKeysWith: { first, _ in first })
-        for _ in 0..<25 {
-            for edge in state.edges {
-                guard let pA = pos[edge.from], let pB = pos[edge.to], edge.from != edge.to else { continue }
-                let dx = pB.x - pA.x, dy = pB.y - pA.y
-                let dist = max(sqrt(dx * dx + dy * dy), 1.0)
-                let target: CGFloat = 150
-                if dist > target {
-                    let pull = (dist - target) * 0.12
-                    let ox = (dx / dist) * pull, oy = (dy / dist) * pull
-                    pos[edge.from] = CGPoint(x: pA.x + ox, y: pA.y + oy)
-                    pos[edge.to] = CGPoint(x: pB.x - ox, y: pB.y - oy)
-                }
-            }
-        }
+        // No pulling linked nodes together afterwards: that would break up the spiral.
+        let pos = Dictionary(zip(ordered.map(\.id), seeds), uniquingKeysWith: { first, _ in first })
         // Give every dot and its label room of their own.
         let font = NSFont.systemFont(ofSize: 10, weight: .medium)
         // A box is centred a little below its dot, where the label is drawn.
