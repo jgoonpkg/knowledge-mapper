@@ -86,7 +86,8 @@ struct GraphCanvasView: View {
         let neighbors = connectedNodeIDs(for: selectedID)
         let matchedSet = Set(state.latestTrace?.matchedNodes ?? [])
         let filterText = state.nodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let showAllLabels = state.canvasScale > 0.55 || !filterText.isEmpty
+        // Below this zoom the text is too small to read.
+        let showAllLabels = state.canvasScale > 0.3 || !filterText.isEmpty
 
         GeometryReader { geo in
             ZStack {
@@ -109,17 +110,18 @@ struct GraphCanvasView: View {
                     context.scaleBy(x: scale, y: scale)
                     context.translateBy(x: -center.x, y: -center.y)
 
-                    let spacing: CGFloat = 28
-                    let cols = Int(size.width / spacing) + 40
-                    let rows = Int(size.height / spacing) + 40
-                    let startX = -spacing * 20
-                    let startY = -spacing * 20
-                    for c in 0..<cols {
-                        for r in 0..<rows {
-                            let pt = CGPoint(x: startX + CGFloat(c) * spacing, y: startY + CGFloat(r) * spacing)
-                            context.fill(Path(ellipseIn: CGRect(x: pt.x - 1, y: pt.y - 1, width: 2, height: 2)), with: .color(Color.secondary.opacity(0.16)))
-                        }
+                    let view = CGRect(
+                        x: center.x - (center.x + offset.width) / scale,
+                        y: center.y - (center.y + offset.height) / scale,
+                        width: size.width / scale, height: size.height / scale
+                    )
+                    // Dots keep the same size on screen at any zoom.
+                    let dot = 1 / scale
+                    var grid = Path()
+                    for pt in dotGrid(in: view, scale: scale) {
+                        grid.addEllipse(in: CGRect(x: pt.x - dot, y: pt.y - dot, width: dot * 2, height: dot * 2))
                     }
+                    context.fill(grid, with: .color(Color.secondary.opacity(0.16)))
 
                     for edge in state.edges {
                         guard let pFrom = state.nodePositions[edge.from], let pTo = state.nodePositions[edge.to] else { continue }
@@ -145,9 +147,11 @@ struct GraphCanvasView: View {
                         }
                     }
 
-                    var drawnLabelRects: [CGRect] = []
+                    // Only draw what is on screen; a large manual has thousands of nodes.
+                    let visible = view.insetBy(dx: -200, dy: -40)
+
                     for node in state.nodes {
-                        guard let pos = state.nodePositions[node.id] else { continue }
+                        guard let pos = state.nodePositions[node.id], visible.contains(pos) else { continue }
                         let isSelected = selectedID == node.id
                         let isNeighbor = selectedID != nil && !isSelected && neighbors.contains(node.id)
                         let isMatched = matchedSet.contains(node.id)
@@ -167,22 +171,10 @@ struct GraphCanvasView: View {
                         let mustShowLabel = (!filterText.isEmpty && matchesFilter) || isSelected || isNeighbor || isMatched
                         if mustShowLabel || (showAllLabels && !isDimmed) {
                             let labelPos = CGPoint(x: pos.x, y: pos.y + radius + 8)
-                            let approxWidth = max(28, CGFloat(node.label.count) * (isSelected ? 7.0 : 5.8))
-                            let approxHeight: CGFloat = isSelected ? 16 : 13
-                            let candidateRect = CGRect(
-                                x: labelPos.x - approxWidth / 2,
-                                y: labelPos.y - approxHeight / 2,
-                                width: approxWidth,
-                                height: approxHeight
-                            )
-                            let overlaps = drawnLabelRects.contains { $0.intersects(candidateRect.insetBy(dx: -3, dy: -1)) }
-                            if mustShowLabel || !overlaps {
-                                drawnLabelRects.append(candidateRect)
-                                let labelText = Text(node.label)
-                                    .font(.system(size: isSelected ? 12 : 10, weight: isSelected ? .bold : .medium, design: .rounded))
-                                    .foregroundColor(isDimmed ? .secondary.opacity(0.3) : .primary)
-                                context.draw(labelText, at: labelPos, anchor: .center)
-                            }
+                            let labelText = Text(node.label)
+                                .font(.system(size: isSelected ? 12 : 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                                .foregroundColor(isDimmed ? .secondary.opacity(0.3) : .primary)
+                            context.draw(labelText, at: labelPos, anchor: .center)
                         }
                     }
                 }
@@ -408,6 +400,20 @@ struct GraphCanvasView: View {
                 }
             }
         }
-        withMotion(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = keepPlaced ? keepingPositions(state.nodePositions, over: pos) : pos }
+        // Give every dot and its label room of their own; connected nodes are placed first.
+        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        let linked = Set(state.edges.flatMap { [$0.from, $0.to] })
+        let ordered = state.nodes.filter { linked.contains($0.id) } + state.nodes.filter { !linked.contains($0.id) }
+        // A box is centred a little below its dot, where the label is drawn.
+        let drop: CGFloat = 8
+        let boxes = ordered.compactMap { node -> LabelBox? in
+            guard let p = pos[node.id] else { return nil }
+            let width = (node.label as NSString).size(withAttributes: [.font: font]).width
+            return LabelBox(id: node.id, wanted: CGPoint(x: p.x, y: p.y + drop), size: CGSize(width: max(width, 14) + 12, height: 30))
+        }
+        let ids = Set(state.nodes.map(\.id))
+        let fixed = keepPlaced ? state.nodePositions.filter { ids.contains($0.key) }.mapValues { CGPoint(x: $0.x, y: $0.y + drop) } : [:]
+        let spaced = spacedOut(boxes, fixed: fixed).mapValues { CGPoint(x: $0.x, y: $0.y - drop) }
+        withMotion(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = spaced }
     }
 }

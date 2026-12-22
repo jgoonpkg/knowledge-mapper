@@ -1,0 +1,96 @@
+import CoreGraphics
+
+/// A node to place: where it would like to be and the room its dot and label need.
+public struct LabelBox {
+    public let id: String
+    public let wanted: CGPoint
+    public let size: CGSize
+
+    public init(id: String, wanted: CGPoint, size: CGSize) {
+        self.id = id
+        self.wanted = wanted
+        self.size = size
+    }
+}
+
+/// Moves each box to the free spot nearest to where it wants to be, so that no two overlap.
+/// Ids in `fixed` stay exactly where they are, and the others go around them.
+public func spacedOut(_ boxes: [LabelBox], fixed: [String: CGPoint] = [:]) -> [String: CGPoint] {
+    let cell: CGFloat = 120
+    var taken: [Int: [CGRect]] = [:]
+    func rect(_ box: LabelBox, at point: CGPoint) -> CGRect {
+        CGRect(x: point.x - box.size.width / 2, y: point.y - box.size.height / 2, width: box.size.width, height: box.size.height)
+    }
+    func cells(_ r: CGRect) -> [Int] {
+        var keys: [Int] = []
+        for x in Int((r.minX / cell).rounded(.down))...Int((r.maxX / cell).rounded(.down)) {
+            for y in Int((r.minY / cell).rounded(.down))...Int((r.maxY / cell).rounded(.down)) {
+                keys.append(x &* 100_003 &+ y)
+            }
+        }
+        return keys
+    }
+    func isFree(_ r: CGRect) -> Bool {
+        !cells(r).contains { taken[$0]?.contains { $0.intersects(r) } ?? false }
+    }
+    func take(_ r: CGRect) {
+        for key in cells(r) { taken[key, default: []].append(r) }
+    }
+
+    var result: [String: CGPoint] = [:]
+    for box in boxes {
+        if let point = fixed[box.id] {
+            result[box.id] = point
+            take(rect(box, at: point))
+        }
+    }
+    // Rows are a label apart; searching outwards ring by ring finds the closest free slot.
+    let step = CGSize(width: 26, height: 15)
+    // Boxes that want the same area skip the rings their predecessors already filled.
+    var reached: [Int: Int] = [:]
+    for box in boxes where fixed[box.id] == nil {
+        let area = Int((box.wanted.x / cell).rounded(.down)) &* 100_003 &+ Int((box.wanted.y / cell).rounded(.down))
+        var ring = max(0, (reached[area] ?? 0) - 2)
+        var placed: CGPoint?
+        while placed == nil {
+            var best = CGFloat.infinity
+            func consider(_ dx: Int, _ dy: Int) {
+                let offX = CGFloat(dx) * step.width, offY = CGFloat(dy) * step.height
+                let distance = offX * offX + offY * offY
+                guard distance < best else { return }
+                let point = CGPoint(x: box.wanted.x + offX, y: box.wanted.y + offY)
+                if isFree(rect(box, at: point)) {
+                    best = distance
+                    placed = point
+                }
+            }
+            // Only the edge of the ring: its inside was covered by the smaller rings.
+            for d in -ring...ring {
+                consider(d, -ring)
+                consider(d, ring)
+                consider(-ring, d)
+                consider(ring, d)
+            }
+            if placed == nil { ring += 1 }
+        }
+        reached[area] = ring
+        result[box.id] = placed
+        take(rect(box, at: placed!))
+    }
+    return result
+}
+
+/// Background dots for just the part of the canvas in view, so the grid seems to go on forever.
+/// The spacing doubles when zoomed far out, keeping the dot count steady.
+public func dotGrid(in visible: CGRect, scale: CGFloat) -> [CGPoint] {
+    var spacing: CGFloat = 28
+    while spacing * scale < 14 { spacing *= 2 }
+    var dots: [CGPoint] = []
+    // Multiples of the spacing, so dots stay put while panning.
+    for x in stride(from: (visible.minX / spacing).rounded(.down) * spacing, through: visible.maxX + spacing, by: spacing) {
+        for y in stride(from: (visible.minY / spacing).rounded(.down) * spacing, through: visible.maxY + spacing, by: spacing) {
+            dots.append(CGPoint(x: x, y: y))
+        }
+    }
+    return dots
+}
