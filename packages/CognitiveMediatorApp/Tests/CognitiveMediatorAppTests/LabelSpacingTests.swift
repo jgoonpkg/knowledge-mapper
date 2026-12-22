@@ -56,4 +56,12 @@ final class LabelSpacingTests: XCTestCase {
         XCTAssertGreaterThan(width(1600), width(100) * 3)
         XCTAssertTrue(spreadSeeds(count: 0, around: .zero).isEmpty)
     }
+
+    func testUnconnectedNodesAreHiddenUnlessWanted() {
+        let ids = ["a", "b", "alone", "self"]
+        let edges = [(from: "a", to: "b"), (from: "self", to: "self")]
+        XCTAssertEqual(shownNodeIDs(ids, edges: edges, hideUnconnected: true), ["a", "b"])
+        XCTAssertEqual(shownNodeIDs(ids, edges: edges, hideUnconnected: true, alsoShow: ["alone", "gone"]), ["a", "b", "alone"])
+        XCTAssertEqual(shownNodeIDs(ids, edges: edges, hideUnconnected: false), Set(ids))
+    }
 }

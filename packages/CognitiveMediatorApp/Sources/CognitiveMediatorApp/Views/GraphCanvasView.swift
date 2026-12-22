@@ -68,10 +68,25 @@ struct GraphCanvasView: View {
         )
     }
 
+    private func shownNodes() -> [NodeBridge] {
+        guard state.hideUnconnectedNodes else { return state.nodes }
+        var wanted = Set(state.latestTrace?.matchedNodes ?? [])
+        if let id = state.selectedNode?.id { wanted.insert(id) }
+        let filter = state.nodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !filter.isEmpty {
+            wanted.formUnion(state.nodes.filter {
+                $0.label.lowercased().contains(filter) || ($0.kind?.lowercased().contains(filter) ?? false)
+            }.map(\.id))
+        }
+        let ids = shownNodeIDs(state.nodes.map(\.id), edges: state.edges.map { (from: $0.from, to: $0.to) },
+                               hideUnconnected: true, alsoShow: wanted)
+        return state.nodes.filter { ids.contains($0.id) }
+    }
+
     private func nearestNode(to pt: CGPoint, maxDist: CGFloat) -> NodeBridge? {
         var best: NodeBridge? = nil
         var bestD2 = maxDist * maxDist
-        for node in state.nodes {
+        for node in shownNodes() {
             guard let pos = state.nodePositions[node.id] else { continue }
             let dx = pos.x - pt.x
             let dy = pos.y - pt.y
@@ -91,6 +106,8 @@ struct GraphCanvasView: View {
         let filterText = state.nodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         // Below this zoom the text is too small to read.
         let showAllLabels = state.canvasScale > 0.3 || !filterText.isEmpty
+
+        let shown = shownNodes()
 
         GeometryReader { geo in
             ZStack {
@@ -153,7 +170,7 @@ struct GraphCanvasView: View {
                     // Only draw what is on screen; a large manual has thousands of nodes.
                     let visible = view.insetBy(dx: -200, dy: -40)
 
-                    for node in state.nodes {
+                    for node in shown {
                         guard let pos = state.nodePositions[node.id], visible.contains(pos) else { continue }
                         let isSelected = selectedID == node.id
                         let isNeighbor = selectedID != nil && !isSelected && neighbors.contains(node.id)
@@ -227,9 +244,9 @@ struct GraphCanvasView: View {
                 )
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Knowledge graph canvas")
-                .accessibilityValue("\(state.nodes.count) nodes, \(state.edges.count) edges")
+                .accessibilityValue("\(shown.count) nodes, \(state.edges.count) edges")
                 .accessibilityChildren {
-                    let visibleNodes = state.nodes.filter { node in
+                    let visibleNodes = shown.filter { node in
                         guard state.nodePositions[node.id] != nil else { return false }
                         if filterText.isEmpty { return true }
                         return node.label.lowercased().contains(filterText)
@@ -259,6 +276,13 @@ struct GraphCanvasView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
+                if shown.isEmpty && !state.nodes.isEmpty {
+                    Text("No connected nodes. Turn off “Hide unconnected nodes” in Settings to see all \(state.nodes.count).")
+                        .font(.caption)
+                        .padding(16)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+
                 VStack {
                     Spacer()
                     HStack(spacing: 12) {
@@ -284,7 +308,9 @@ struct GraphCanvasView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 140)
 
-                        Text("\(state.nodes.count) nodes • \(state.edges.count) edges")
+                        Text(shown.count == state.nodes.count
+                             ? "\(shown.count) nodes • \(state.edges.count) edges"
+                             : "\(shown.count) of \(state.nodes.count) nodes • \(state.edges.count) edges")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 10)

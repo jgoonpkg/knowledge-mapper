@@ -92,6 +92,19 @@ public func spreadSeeds(count: Int, around center: CGPoint, spacing: CGFloat = 7
     }
 }
 
+/// The ids to draw. With `hideUnconnected`, only nodes with a line to another node,
+/// plus those the user is after (selected, matched by a query or by the filter).
+public func shownNodeIDs(_ ids: [String], edges: [(from: String, to: String)],
+                         hideUnconnected: Bool, alsoShow: Set<String> = []) -> Set<String> {
+    guard hideUnconnected else { return Set(ids) }
+    var linked = alsoShow
+    for edge in edges where edge.from != edge.to {
+        linked.insert(edge.from)
+        linked.insert(edge.to)
+    }
+    return linked.intersection(ids)
+}
+
 /// Background dots for just the part of the canvas in view, so the grid seems to go on forever.
 /// The spacing doubles when zoomed far out, keeping the dot count steady.
 public func dotGrid(in visible: CGRect, scale: CGFloat) -> [CGPoint] {

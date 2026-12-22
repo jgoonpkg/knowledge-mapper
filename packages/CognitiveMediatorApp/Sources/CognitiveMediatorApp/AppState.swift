@@ -105,6 +105,9 @@ public final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(appearanceMode, forKey: "cm_appearance") }
     }
     @Published public var aiConnectionStatus: String = ""
+    @Published public var hideUnconnectedNodes: Bool = UserDefaults.standard.object(forKey: "cm_hide_unconnected") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(hideUnconnectedNodes, forKey: "cm_hide_unconnected") }
+    }
     @Published public var aiEndpointURL: String = UserDefaults.standard.string(forKey: "cm_ai_endpoint")
         ?? ProcessInfo.processInfo.environment["CM_AI_URL"]
         ?? "http://127.0.0.1:8080/v1/chat/completions" {
