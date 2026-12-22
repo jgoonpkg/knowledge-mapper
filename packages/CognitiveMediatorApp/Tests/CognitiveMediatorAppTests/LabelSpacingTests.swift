@@ -82,6 +82,36 @@ final class LabelSpacingTests: XCTestCase {
         XCTAssertEqual(shownNodeIDs(graph, hideUnconnected: true, focus: ["a"], overview: 0, around: 2), ["a", "b"])
     }
 
+    /// A star: one hub per entry, with that many leaves of its own.
+    private func stars(_ sizes: [Int]) -> GraphIndex {
+        var ids: [String] = [], pairs: [(String, String)] = []
+        for (n, size) in sizes.enumerated() {
+            ids.append("hub\(n)")
+            for leaf in 0..<size {
+                ids.append("leaf\(n)-\(leaf)")
+                pairs.append(("hub\(n)", "leaf\(n)-\(leaf)"))
+            }
+        }
+        return index(ids + ["alone"], pairs)
+    }
+
+    func testNodeLevelsAreRelativeToTheGraph() {
+        // In a sparse graph, two and three links already stand out.
+        let sparse = stars([3, 2, 1, 1, 1])
+        XCTAssertEqual([sparse.level("alone"), sparse.level("leaf0-0"), sparse.level("hub1"), sparse.level("hub0")], [1, 1, 2, 3])
+        // In a dense one they are ordinary: only the best-connected are picked out.
+        let ids = (0..<40).map { "n\($0)" }
+        var pairs: [(String, String)] = []
+        for i in 0..<40 { for step in 1...3 { pairs.append(("n\(i)", "n\((i + step) % 40)")) } }
+        for i in 0..<30 { pairs.append(("big", "n\(i)")) }
+        for i in 0..<12 { pairs.append(("middle", "n\(i)")) }
+        let dense = index(ids + ["big", "middle"], pairs)
+        XCTAssertEqual(dense.level("n35"), 1, "six links is the norm here")
+        XCTAssertEqual(dense.level("big"), 3)
+        XCTAssertGreaterThan(dense.midLinks, 3)
+        XCTAssertGreaterThan(dense.topLinks, dense.midLinks)
+    }
+
     func testChoosingFromABigGraphIsQuick() {
         let ids = (0..<10_000).map { "n\($0)" }
         let graph = index(ids, (1..<10_000).map { ("n\($0)", "n\($0 / 7)") })

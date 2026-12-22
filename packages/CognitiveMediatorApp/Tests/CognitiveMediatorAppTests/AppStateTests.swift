@@ -17,13 +17,21 @@ final class AppStateTests: XCTestCase {
         )
     }
 
+    private var states: [AppState] = []
+
     override func tearDown() async throws {
+        // A graph.json write still queued would land in a deleted folder.
+        await MainActor.run {
+            states.forEach { $0.flushGraphExport() }
+            states = []
+        }
         try? FileManager.default.removeItem(at: directory)
     }
 
     /// An app on temporary files whose AI endpoints point at a closed port.
     private func makeState() async -> AppState {
         let state = AppState(paths: paths, startServices: false)
+        states.append(state)
         state.aiEndpointURL = "http://127.0.0.1:9/v1/chat/completions"
         state.embedEndpointURL = "http://127.0.0.1:9/v1/embeddings"
         state.routerEndpointURL = ""

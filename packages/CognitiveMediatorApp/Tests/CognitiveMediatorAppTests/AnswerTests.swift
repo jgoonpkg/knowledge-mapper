@@ -74,7 +74,14 @@ final class AnswerTests: XCTestCase {
         StubServer.failuresLeft = 0
     }
 
+    private var states: [AppState] = []
+
     override func tearDown() async throws {
+        // A graph.json write still queued would land in a deleted folder.
+        await MainActor.run {
+            states.forEach { $0.flushGraphExport() }
+            states = []
+        }
         URLProtocol.unregisterClass(StubServer.self)
         try? FileManager.default.removeItem(at: directory)
     }
@@ -87,6 +94,7 @@ final class AnswerTests: XCTestCase {
             autosaveURL: directory.appendingPathComponent("support/autosave.json"),
             mcpGraphURL: directory.appendingPathComponent("store/graph.json")
         ), startServices: false)
+        states.append(state)
         state.aiEndpointURL = "http://stub.test/v1/chat/completions"
         state.embedEndpointURL = "http://stub.test/v1/embeddings"
         state.routerEndpointURL = ""

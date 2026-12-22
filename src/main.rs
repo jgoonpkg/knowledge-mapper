@@ -329,11 +329,10 @@ impl KnowledgeMapperApp {
             if cmd && i.key_pressed(egui::Key::K) {
                 self.focus_query_next_frame = true;
             }
-            if cmd && i.key_pressed(egui::Key::S) {
-                if self.auto_save() {
+            if cmd && i.key_pressed(egui::Key::S)
+                && self.auto_save() {
                     self.status_message = format!("Saved to '{}'.", self.save_path);
                 }
-            }
             if cmd && i.key_pressed(egui::Key::N) {
                 self.doc_title = format!("Document {}", self.graph.documents.len() + 1);
                 self.ingest_text.clear();
@@ -1116,7 +1115,7 @@ impl KnowledgeMapperApp {
                     let deg = *degree_map.get(&n.id).unwrap_or(&0);
                     (n, deg)
                 }).collect();
-                scored_nodes.sort_by(|a, b| b.1.cmp(&a.1));
+                scored_nodes.sort_by_key(|a| std::cmp::Reverse(a.1));
 
                 let sample_labels: Vec<String> = scored_nodes
                     .into_iter()
@@ -1508,7 +1507,6 @@ impl KnowledgeMapperApp {
                                 self.sync_canvas_layout();
                                 self.auto_save();
                                 self.status_message = "Deleted entity from graph.".to_string();
-                                return;
                             }
                         });
                         let other_nodes: Vec<(String, String)> = self
@@ -1542,7 +1540,6 @@ impl KnowledgeMapperApp {
                                         self.sync_canvas_layout();
                                         self.auto_save();
                                         self.status_message = "Merged duplicate entities.".to_string();
-                                        return;
                                     }
                                 }
                             });
@@ -1584,7 +1581,6 @@ impl KnowledgeMapperApp {
                                 self.selected_item = None;
                                 self.auto_save();
                                 self.status_message = "Deleted relationship.".to_string();
-                                return;
                             }
                         });
                         ui.horizontal_wrapped(|ui| {

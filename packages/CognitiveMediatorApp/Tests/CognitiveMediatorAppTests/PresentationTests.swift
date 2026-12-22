@@ -4,6 +4,16 @@ import CognitiveMediatorCore
 @testable import CognitiveMediatorLogic
 
 final class PresentationTests: XCTestCase {
+    private var states: [AppState] = []
+
+    override func tearDown() async throws {
+        // A graph.json write still queued would land in a deleted folder.
+        await MainActor.run {
+            states.forEach { $0.flushGraphExport() }
+            states = []
+        }
+    }
+
     func testMarkdownBlocksDropListAndHeadingMarks() {
         XCTAssertEqual(markdownBlocks("## Title\n\nSome **bold** text.\n\n* one\n  - two\n3. three"), [
             .heading(level: 2, text: "Title"),
@@ -91,6 +101,7 @@ final class PresentationTests: XCTestCase {
         let state = AppState(paths: WorkspacePaths(autosaveURL: directory.appendingPathComponent("support/a.json"),
                                                    mcpGraphURL: directory.appendingPathComponent("store/graph.json")),
                              startServices: false)
+        states.append(state)
         try await Task.sleep(nanoseconds: 100_000_000)
         var sources = QuerySources(trace: QueryTraceBridge(answer: "a", tracePath: [], matchedNodes: ["n"], matchedTriples: []))
         sources.excerpts = [SemanticExcerpt(id: "1", docTitle: "Doc", page: 2, text: "passage")]
