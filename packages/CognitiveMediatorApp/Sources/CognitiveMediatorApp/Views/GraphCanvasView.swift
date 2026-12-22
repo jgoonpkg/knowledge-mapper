@@ -377,6 +377,8 @@ struct GraphCanvasView: View {
                 arrangeNodes(in: geo.size)
             }
             .onChange(of: state.nodes.count) { _ in arrangeNodes(in: geo.size) }
+            // Hidden nodes are never placed, so place any that come into view.
+            .onChange(of: shown.count) { _ in arrangeNodes(in: geo.size) }
             .onChange(of: geo.size) { newSize in
                 state.canvasSize = newSize
                 if state.nodePositions.isEmpty {
@@ -392,12 +394,13 @@ struct GraphCanvasView: View {
     }
 
     private func arrangeNodes(in size: CGSize, keepPlaced: Bool = true) {
-        let count = state.nodes.count
+        let nodes = shownNodes()
+        let count = nodes.count
         guard count > 0, size.width > 40, size.height > 40 else { return }
-        if keepPlaced && state.nodes.allSatisfy({ state.nodePositions[$0.id] != nil }) { return }
+        if keepPlaced && nodes.allSatisfy({ state.nodePositions[$0.id] != nil }) { return }
         // Connected nodes come first, so they sit in the middle and get first pick of room.
         let linked = Set(state.edges.flatMap { [$0.from, $0.to] })
-        let ordered = state.nodes.filter { linked.contains($0.id) } + state.nodes.filter { !linked.contains($0.id) }
+        let ordered = nodes.filter { linked.contains($0.id) } + nodes.filter { !linked.contains($0.id) }
         let seeds = spreadSeeds(count: count, around: CGPoint(x: size.width / 2, y: size.height / 2))
         var pos = Dictionary(zip(ordered.map(\.id), seeds), uniquingKeysWith: { first, _ in first })
         for _ in 0..<25 {
@@ -423,7 +426,7 @@ struct GraphCanvasView: View {
             let width = (node.label as NSString).size(withAttributes: [.font: font]).width
             return LabelBox(id: node.id, wanted: CGPoint(x: p.x, y: p.y + drop), size: CGSize(width: max(width, 14) + 12, height: 30))
         }
-        let ids = Set(state.nodes.map(\.id))
+        let ids = Set(nodes.map(\.id))
         let fixed = keepPlaced ? state.nodePositions.filter { ids.contains($0.key) }.mapValues { CGPoint(x: $0.x, y: $0.y + drop) } : [:]
         let spaced = spacedOut(boxes, fixed: fixed).mapValues { CGPoint(x: $0.x, y: $0.y - drop) }
         withMotion(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = spaced }
