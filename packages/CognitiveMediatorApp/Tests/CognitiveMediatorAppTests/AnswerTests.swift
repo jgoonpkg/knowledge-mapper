@@ -74,10 +74,10 @@ final class AnswerTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
-    private func wait(for condition: () -> Bool) async { for _ in 0..<300 where !condition() { await pause(0.02) } }
+    fileprivate func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+    fileprivate func wait(for condition: () -> Bool) async { for _ in 0..<300 where !condition() { await pause(0.02) } }
 
-    private func makeState(_ documents: [String: String]) async throws -> AppState {
+    fileprivate func makeState(_ documents: [String: String]) async throws -> AppState {
         let state = AppState(paths: WorkspacePaths(
             autosaveURL: directory.appendingPathComponent("support/autosave.json"),
             mcpGraphURL: directory.appendingPathComponent("store/graph.json")
@@ -159,4 +159,20 @@ final class AnswerTests: XCTestCase {
         XCTAssertEqual(state.latestRetrievalTrace?.gateThreshold, relevanceMinScore)
     }
 
+}
+
+extension AnswerTests {
+    func testIndexingResumesWhenTheEmbedderComesBack() async throws {
+        StubServer.hasEmbedder = true
+        StubServer.failingMarker = "Globex"
+        StubServer.failuresLeft = 2
+        let state = try await makeState(["bob": "Bob Smith founded Globex in Springfield."])
+        XCTAssertTrue(state.ingestionMessage?.contains("Indexing stopped") == true, state.ingestionMessage ?? "nil")
+
+        await state.refreshServerStatus()
+        await wait { state.ingestionMessage?.contains("Semantic index ready") == true }
+
+        XCTAssertEqual(state.embedHealth, .ready)
+        XCTAssertTrue(state.ingestionMessage?.contains("Semantic index ready") == true, state.ingestionMessage ?? "nil")
+    }
 }
