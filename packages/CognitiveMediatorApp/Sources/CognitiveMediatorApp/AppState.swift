@@ -216,19 +216,19 @@ public final class AppState: ObservableObject {
 
         let runAI = useAIExtract
         enqueueImport(runAI ? "Extracting entities via local AI..." : "Ingesting '\(finalTitle)'...") {
-            var finalContent = content
+            var summary: String? = nil
             var suffix = ""
             if runAI {
                 let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(content.prefix(6000)))
                 if Task.isCancelled { return }
                 if let extracted {
-                    finalContent = extracted + "\n\n" + content
+                    summary = extracted
                     suffix = tokPerSec.map { " (\($0))" } ?? ""
                 } else {
                     suffix = " (local AI offline; used standard parser)"
                 }
             }
-            await self.ingestText(docId: docId, title: finalTitle, content: finalContent, noteSuffix: suffix)
+            await self.ingestText(docId: docId, title: finalTitle, content: content, extracted: summary, noteSuffix: suffix)
         }
     }
 
@@ -429,7 +429,7 @@ public final class AppState: ObservableObject {
                 self.ingestionMessage = nil
                 return
             }
-            var finalContent = rawText
+            var summary: String? = nil
             var suffix = pageCountNote
 
             if runAI {
@@ -437,7 +437,7 @@ public final class AppState: ObservableObject {
                 let (extracted, tokPerSec) = await self.extractTriplesWithMLX(text: String(rawText.prefix(6000)))
                 if Task.isCancelled { return }
                 if let extracted = extracted {
-                    finalContent = extracted + "\n\n" + rawText
+                    summary = extracted
                     if let rate = tokPerSec { suffix += " (\(rate))" }
                 } else {
                     suffix += " (local AI offline; used standard parser)"
@@ -446,23 +446,25 @@ public final class AppState: ObservableObject {
 
             self.ingestedTitle = title
             // Keep SwiftUI preview bounded so 700-page PDFs never freeze the text editor
-            self.ingestedContent = finalContent.count > 20_000
-                ? String(finalContent.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
-                : finalContent
-            await self.ingestText(docId: docId, title: title, content: finalContent, sourcePath: url.path, noteSuffix: suffix, reindexing: reindexing)
+            self.ingestedContent = rawText.count > 20_000
+                ? String(rawText.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
+                : rawText
+            await self.ingestText(docId: docId, title: title, content: rawText, extracted: summary, sourcePath: url.path, noteSuffix: suffix, reindexing: reindexing)
         } catch {
             self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
         }
     }
 
     @MainActor
-    private func ingestText(docId: String, title: String, content: String, sourcePath: String? = nil, noteSuffix: String = "", reindexing: Bool = false) async {
+    private func ingestText(docId: String, title: String, content: String, extracted: String? = nil, sourcePath: String? = nil, noteSuffix: String = "", reindexing: Bool = false) async {
         let eng = self.engine
+        let document = StoredDocument(id: docId, title: title, content: content, sourcePath: sourcePath, extracted: extracted)
+        let graphText = document.graphText
         do {
             // Chunk first: the graph changes last, so little else can see a half-finished import.
             let (stats, newChunks) = try await Task.detached(priority: .userInitiated) {
                 let chunks = buildChunks(docId: docId, docTitle: title, content: content)
-                let stats = try eng.ingestDocument(docId: docId, title: title, content: content, config: nil)
+                let stats = try eng.ingestDocument(docId: docId, title: title, content: graphText, config: nil)
                 return (stats, chunks)
             }.value
             if Task.isCancelled {
@@ -471,15 +473,15 @@ public final class AppState: ObservableObject {
             }
             // Removing a document rebuilds the engine; add this one to the current engine then.
             if eng !== self.engine {
-                _ = try self.engine.ingestDocument(docId: docId, title: title, content: content, config: nil)
+                _ = try self.engine.ingestDocument(docId: docId, title: title, content: graphText, config: nil)
             }
             if let idx = self.loadedDocuments.firstIndex(where: { $0.id == docId }) {
                 if !reindexing && self.loadedDocuments[idx].content != content {
                     self.warnAboutImport("Replaced the earlier '\(title)': a document with that file name was already loaded.")
                 }
-                self.loadedDocuments[idx] = StoredDocument(id: docId, title: title, content: content, sourcePath: sourcePath)
+                self.loadedDocuments[idx] = document
             } else {
-                self.loadedDocuments.append(StoredDocument(id: docId, title: title, content: content, sourcePath: sourcePath))
+                self.loadedDocuments.append(document)
             }
             self.documentChunks.removeAll { $0.docId == docId }
             self.documentChunks.append(contentsOf: newChunks)
@@ -500,7 +502,7 @@ public final class AppState: ObservableObject {
     @MainActor
     private func discardImport(docId: String, from engine: KnowledgeGraphEngine) {
         if let kept = loadedDocuments.first(where: { $0.id == docId }) {
-            _ = try? engine.ingestDocument(docId: docId, title: kept.title, content: kept.content, config: nil)
+            _ = try? engine.ingestDocument(docId: docId, title: kept.title, content: kept.graphText, config: nil)
         } else {
             try? engine.removeDocument(docId: docId)
         }
@@ -515,7 +517,7 @@ public final class AppState: ObservableObject {
                 if let path = doc.sourcePath, FileManager.default.fileExists(atPath: path) {
                     await self.importFile(URL(fileURLWithPath: path), runAI: self.useAIExtract, reindexing: true)
                 } else {
-                    await self.ingestText(docId: doc.id, title: doc.title, content: doc.content, sourcePath: doc.sourcePath, reindexing: true)
+                    await self.ingestText(docId: doc.id, title: doc.title, content: doc.content, extracted: doc.extracted, sourcePath: doc.sourcePath, reindexing: true)
                     self.warnAboutImport("'\(doc.title)' was rebuilt from saved text: its file is not known or has moved. Add the file again to fix that.")
                 }
             }
@@ -532,7 +534,7 @@ public final class AppState: ObservableObject {
         let engine = KnowledgeGraphEngine()
         var failure: String?
         for doc in documents {
-            do { _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.content, config: nil) }
+            do { _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.graphText, config: nil) }
             catch { failure = error.localizedDescription }
         }
         return (engine, failure)
@@ -788,8 +790,8 @@ public final class AppState: ObservableObject {
         let turn = queryTurns(chatMessages).last
         var md = "## Query: \(turn?.question.text ?? currentQuery)\n\n"
         // A deterministic reply is already covered by the trace, unless the thread was reopened without one.
-        if let answer = turn?.answer, answer.note != "Deterministic Graph" || latestTrace == nil {
-            let heading = answer.note == "Deterministic Graph" ? "Deterministic Answer" : "Local AI Answer"
+        if let answer = turn?.answer, answer.note?.hasPrefix("Deterministic Graph") != true || latestTrace == nil {
+            let heading = answer.note?.hasPrefix("Deterministic Graph") == true ? "Deterministic Answer" : "Local AI Answer"
             md += "### \(heading)\n\(answer.text)\n\n"
         }
         if let trace = latestTrace {
@@ -906,7 +908,20 @@ public final class AppState: ObservableObject {
 
     @MainActor
     private func evidenceSpans(_ path: [SourceSpanBridge]) -> [String] {
-        path.map { "\(evidenceLabel(docId: $0.docId, line: Int($0.line), docs: loadedDocuments)) \($0.excerpt)" }
+        path.filter { !isModelText($0) }
+            .map { "\(evidenceLabel(docId: $0.docId, line: Int($0.line), docs: loadedDocuments)) \($0.excerpt)" }
+    }
+
+    /// True for a span taken from the model's import sentences.
+    @MainActor
+    private func isModelText(_ span: SourceSpanBridge) -> Bool {
+        loadedDocuments.first { $0.id == span.docId }?.isModelText(start: Int(span.start)) ?? false
+    }
+
+    /// The triples the model may be told about: not those resting only on its own earlier sentences.
+    @MainActor
+    private func documented(_ triples: [MatchedTripleBridge]) -> [MatchedTripleBridge] {
+        triples.filter { $0.attributions.isEmpty || !$0.attributions.allSatisfy(isModelText) }
     }
 
     /// Records a finding of the running query, showing it if its thread is on screen.
@@ -977,10 +992,11 @@ public final class AppState: ObservableObject {
                 self.selectedNode = self.nodes.first(where: { $0.id == firstNodeId })
             }
             self.zoomToFitMatchedNodes()
-            triples = trace.matchedTriples.map { "\($0.source) -\($0.relation)-> \($0.target)" }
+            triples = documented(trace.matchedTriples).map { "\($0.source) -\($0.relation)-> \($0.target)" }
             spans = evidenceSpans(trace.tracePath)
             if !useAIExtract {
-                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: trace.answer, note: "Deterministic Graph", scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
+                let note = trace.tracePath.contains(where: isModelText) ? "Deterministic Graph · includes AI summary" : "Deterministic Graph"
+                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: trace.answer, note: note, scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
                 self.syncActiveChat()
             }
         } catch {
@@ -1011,7 +1027,7 @@ public final class AppState: ObservableObject {
             }
             if !versionIds.isEmpty {
                 docs = docs.filter { versionIds.contains($0.id) }
-                tCopy = (self.latestTrace?.matchedTriples ?? [])
+                tCopy = documented(self.latestTrace?.matchedTriples ?? [])
                     .filter { $0.attributions.contains { versionIds.contains($0.docId) } }
                     .map { "\($0.source) -\($0.relation)-> \($0.target)" }
                 sCopy = evidenceSpans(self.latestTrace?.tracePath.filter { versionIds.contains($0.docId) } ?? [])
@@ -1648,13 +1664,16 @@ public final class AppState: ObservableObject {
     }
 
     /// The node's direct neighbours, best-connected first.
+    @MainActor
     func connections(of id: String) -> [Connection] {
         let neighbours = graphIndex.neighbours[id] ?? []
         guard !neighbours.isEmpty else { return [] }
         var relations: [String: [String]] = [:]
         for edge in edges where edge.from == id || edge.to == id {
             let other = edge.from == id ? edge.to : edge.from
-            let name = edge.from == id ? "\(edge.relation) →" : "← \(edge.relation)"
+            var name = edge.from == id ? "\(edge.relation) →" : "← \(edge.relation)"
+            // A link only the model's own sentences support.
+            if !edge.attributions.isEmpty && edge.attributions.allSatisfy(isModelText) { name += " (AI)" }
             if !relations[other, default: []].contains(name) { relations[other, default: []].append(name) }
         }
         let byID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

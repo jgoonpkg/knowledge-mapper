@@ -79,7 +79,7 @@ struct QueryTraceDetailView: View {
                     Text(note).font(.caption2).foregroundStyle(.tertiary)
                 }
             }
-            if state.isQuerying && (turn.answer == nil || state.canTryAnywayQuestion == nil) && turn.answer?.note != "Deterministic Graph" {
+            if state.isQuerying && (turn.answer == nil || state.canTryAnywayQuestion == nil) && turn.answer?.note?.hasPrefix("Deterministic Graph") != true {
                 ProgressView().controlSize(.small)
             }
             if state.canTryAnywayQuestion != nil {
@@ -212,9 +212,11 @@ func passages(_ spans: [SourceSpanBridge], in documents: [StoredDocument]) -> [P
     return spans.compactMap { span in
         let document = byID[span.docId]
         let context = document.flatMap {
-            sourceContext(in: $0.content, start: Int(span.start), end: Int(span.end), line: Int(span.line), excerpt: span.excerpt)
+            sourceContext(in: $0.graphText, start: Int(span.start), end: Int(span.end), line: Int(span.line), excerpt: span.excerpt)
         }
-        let place = context?.page.map { "p. \($0)" } ?? "line \(span.line)"
+        var place = context?.page.map { "p. \($0)" } ?? "line \(span.line)"
+        // It has no page or line in the document, so it is given neither.
+        if document?.isModelText(start: Int(span.start)) == true { place = "AI summary, not document text" }
         let passage = Passage(source: "\(document?.title ?? span.docId) · \(place)", text: context?.sentence ?? span.excerpt)
         return seen.insert(passage).inserted ? passage : nil
     }
