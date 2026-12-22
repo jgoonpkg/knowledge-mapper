@@ -181,3 +181,21 @@ fn the_verb_of_a_question_is_not_its_topic() {
         assert!(has(q, "display"), "{q}: {:?}", topics(q));
     }
 }
+
+#[test]
+fn a_longer_name_wins_over_a_word_inside_it() {
+    use knowledge_mapper::graph::{Edge, Node};
+    let mut g = Graph::new();
+    for name in ["Control Bar", "control", "mixer"] {
+        g.add_node(Node::new(name));
+    }
+    g.add_edge(Edge::new("control", "APPEARS_BELOW", "mixer"));
+    let matched = query_knowledge_graph(&g, "What is the Control Bar?").unwrap().matched_nodes;
+    assert_eq!(matched, ["control_bar"]);
+    g.add_node(Node::new("The Browser"));
+    g.add_node(Node::new("browser"));
+    let both = query_knowledge_graph(&g, "What is the browser?").unwrap().matched_nodes;
+    assert!(both.contains(&"browser".to_string()), "a leading article is not a longer name: {both:?}");
+    let alone = query_knowledge_graph(&g, "What is a control?").unwrap().matched_nodes;
+    assert!(alone.contains(&"control".to_string()), "{alone:?}");
+}

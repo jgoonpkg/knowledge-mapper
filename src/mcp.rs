@@ -1,5 +1,6 @@
 //! MCP stdio server (`--mcp`) and the shared ingestion path for `--ingest`.
 
+use knowledge_mapper::query::without_question_verb;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -241,7 +242,7 @@ impl Evidence {
 }
 
 fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
-    let question = tokens(required_str(args, "question")?);
+    let question = tokens(&without_question_verb(&required_str(args, "question")?.to_ascii_lowercase()));
     let max_paths = match &args["max_paths"] {
         Value::Null => 3,
         v => v.as_u64().filter(|n| (1..=20).contains(n)).ok_or("'max_paths' must be an integer from 1 to 20")? as usize,
@@ -565,5 +566,15 @@ mod tests {
         assert_eq!(unknown["result"]["isError"], true);
         let init = rpc(r#"{"id":3,"method":"initialize"}"#).unwrap();
         assert_eq!(init["result"]["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn query_graph_does_not_match_the_questions_own_verb() {
+        let s = Store::new("verb");
+        s.call("ingest_document", json!({ "path_or_text": "The browser contains samples.\nThe display shows decibels." })).unwrap();
+        let out = s.call("query_graph", json!({ "question": "What does the browser display?" })).unwrap();
+        let labels: Vec<String> = out["matches"].as_array().unwrap().iter()
+            .map(|m| m["label"].as_str().unwrap().to_lowercase()).collect();
+        assert!(labels.iter().any(|l| l.contains("browser")) && !labels.iter().any(|l| l == "display"), "{labels:?}");
     }
 }

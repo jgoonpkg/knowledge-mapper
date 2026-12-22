@@ -353,7 +353,7 @@ fn strip_query_framing(q_lower: &str) -> String {
 /// The question without its own verb, which would otherwise match a node of the same spelling:
 /// "What does the browser display?" is about the browser, not a display. Only for shapes where
 /// the verb's place is certain; anything else is returned as it came.
-fn without_question_verb(q_lower: &str) -> String {
+pub fn without_question_verb(q_lower: &str) -> String {
     let words: Vec<&str> = q_lower
         .split_whitespace()
         .map(|w| w.trim_matches(|c: char| matches!(c, '?' | '.' | '!' | ',')))
@@ -442,6 +442,21 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
         }
     }
     matches.sort_by(|a, b| b.1.cmp(&a.1));
+    // Asking about a "control bar" is not asking about every "control": drop a name that is
+    // only there as part of a longer one the question spells out.
+    let without_article = |label: &str| {
+        let name = label.to_ascii_lowercase();
+        ["the ", "a ", "an "].iter().find_map(|a| name.strip_prefix(a).map(str::to_string)).unwrap_or(name)
+    };
+    let spelled: Vec<String> = matches
+        .iter()
+        .filter(|(n, _)| mentions(q_lower, &n.label.to_ascii_lowercase()))
+        .map(|(n, _)| without_article(&n.label))
+        .collect();
+    matches.retain(|(n, _)| {
+        let name = without_article(&n.label);
+        !spelled.iter().any(|longer| longer.len() > name.len() + 1 && mentions(longer, &name))
+    });
     matches.into_iter().map(|(n, _)| n).collect()
 }
 
