@@ -155,7 +155,8 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     let intent = detect_intent(&q_lower);
 
     // 1. Check if two distinct entities from the graph appear in the query -> find shortest path.
-    let mentioned_nodes = find_mentioned_nodes(graph, &q_lower);
+    let topic = without_question_verb(&q_lower);
+    let mentioned_nodes = find_mentioned_nodes(graph, &topic);
     if (intent.asks_connection || mentioned_nodes.len() >= 2) && mentioned_nodes.len() >= 2 {
         let start_id = &mentioned_nodes[0].id;
         let goal_id = &mentioned_nodes[1].id;
@@ -167,7 +168,7 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     // 2. Gather candidate seed nodes from explicit mentions or ranked token search.
     let mut seed_ids: Vec<String> = mentioned_nodes.iter().map(|n| n.id.clone()).collect();
     if seed_ids.is_empty() {
-        let hits = search_graph(graph, q);
+        let hits = search_graph(graph, &topic);
         for hit in hits.nodes.into_iter().take(4) {
             if !seed_ids.contains(&hit.node_id) {
                 seed_ids.push(hit.node_id);
@@ -347,6 +348,43 @@ fn strip_query_framing(q_lower: &str) -> String {
         }
     }
     s.trim_matches(|c: char| c == '?' || c == '.' || c == '!' || c == ',').trim().to_string()
+}
+
+/// The question without its own verb, which would otherwise match a node of the same spelling:
+/// "What does the browser display?" is about the browser, not a display. Only for shapes where
+/// the verb's place is certain; anything else is returned as it came.
+fn without_question_verb(q_lower: &str) -> String {
+    let words: Vec<&str> = q_lower
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| matches!(c, '?' | '.' | '!' | ',')))
+        .collect();
+    let one_of = |w: &str, list: &str| list.split(' ').any(|x| x == w);
+    if words.len() < 4 {
+        return q_lower.to_string();
+    }
+    let (first, aux, last) = (words[0], words[1], words[words.len() - 1]);
+    let modal = one_of(aux, "do does did can could should will would");
+    let verb = if modal && one_of(aux, "do can could should") && one_of(words[2], "i you we") {
+        // "How do I display ...": the verb follows the pronoun.
+        Some(3)
+    } else if one_of(words[words.len() - 2], "a an the this that its their of in on at to for with about by from") {
+        None
+    } else if modal && one_of(first, "what where") {
+        // "What does X include?": "what" is the object, so the verb ends the question,
+        // unless a preposition shows that something follows it.
+        let trailing = words[2..].iter().any(|w| one_of(w, "of in on at to for with about by from"));
+        (!trailing).then_some(words.len() - 1)
+    } else if first == "how" && one_of(aux, "is are was were")
+        && (last.ends_with("ed") || one_of(last, "set made done built sent shown kept held found chosen written drawn run"))
+    {
+        Some(words.len() - 1)
+    } else {
+        None
+    };
+    match verb {
+        Some(at) => words.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, w)| *w).collect::<Vec<_>>().join(" "),
+        None => q_lower.to_string(),
+    }
 }
 
 /// Whether `text` names `name` as whole words, allowing a trailing "s".
