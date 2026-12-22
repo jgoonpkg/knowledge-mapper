@@ -1319,12 +1319,19 @@ public final class AppState: ObservableObject {
             var picked = Set<Int>()
             let maxTotal = 12
             let absoluteFloor = max(0.35, topScore - 0.08)
+            // Contents-like passages give way to other ones; the gate and the floor use the plain score.
+            let demoted = demotedPassages(chunks)
+            func rank(_ item: (Double, Int)) -> Double { item.0 - (demoted.contains(item.1) ? 0.05 : 0) }
+            let ranked = sortedScored.sorted {
+                let a = $0.0 >= absoluteFloor, b = $1.0 >= absoluteFloor
+                return a == b ? rank($0) > rank($1) : a
+            }
             if bypassGate {
-                for (_, seed) in sortedScored.prefix(8) { picked.insert(seed) }
+                for (_, seed) in ranked.prefix(8) { picked.insert(seed) }
             } else if selectedDocId == nil {
                 let keptDocs = gate.keptDocIds
                 var perDoc: [String: Int] = [:]
-                for (score, idx) in sortedScored where score >= absoluteFloor {
+                for (score, idx) in ranked where score >= absoluteFloor {
                     let d = chunks[idx].docId
                     guard keptDocs.contains(d) else { continue }
                     if perDoc[d, default: 0] < 4 && picked.count < maxTotal {
@@ -1333,7 +1340,7 @@ public final class AppState: ObservableObject {
                     }
                 }
             } else {
-                for (score, seed) in sortedScored.prefix(6) where score >= absoluteFloor && picked.count < maxTotal {
+                for (score, seed) in ranked.prefix(6) where score >= absoluteFloor && picked.count < maxTotal {
                     picked.insert(seed)
                 }
             }
@@ -1345,10 +1352,12 @@ public final class AppState: ObservableObject {
                 return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
-            for (_, seed) in sortedScored.prefix(2) {
+            for (_, seed) in ranked.prefix(2) {
                 for offset in [-1, 1, 2, 3] {
                     let j = seed + offset
                     guard j >= 0, j < chunks.count, chunks[j].docId == chunks[seed].docId else { continue }
+                    // A contents page next to real text adds nothing to it.
+                    if demoted.contains(j) && !demoted.contains(seed) { continue }
                     if picked.count < maxTotal { picked.insert(j) }
                 }
             }
