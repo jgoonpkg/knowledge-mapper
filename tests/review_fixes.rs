@@ -115,3 +115,30 @@ fn filler_words_are_not_topics() {
     let matched = trace.map(|t| t.matched_nodes).unwrap_or_default();
     assert!(!matched.iter().any(|n| n == "all" || n == "win"), "{matched:?}");
 }
+
+#[test]
+fn only_known_verbs_make_a_connection() {
+    let relations = |text: &str| -> Vec<String> {
+        extract_graph_data_with_doc(text, "d", 1).relationships.into_iter().map(|r| r.rel_type).collect()
+    };
+    for (text, verb) in [
+        ("The thermostat controls the boiler.", "CONTROLS"),
+        ("The lease includes a storage unit.", "INCLUDES"),
+        ("Yeast converts sugar into alcohol.", "CONVERTS"),
+        ("Alice mentors Bob.", "MENTORS"),
+    ] {
+        assert!(relations(text).iter().any(|r| r.starts_with(verb)), "{text}: {:?}", relations(text));
+    }
+    for text in [
+        "Worker honey bees perform different tasks.",
+        "All living species of Apis gather honey.",
+        "Several large samples simultaneously.",
+        "The currently selected track.",
+        "Open the menu's Save command.",
+        "Open the menu’s Save command.",
+        "Before going on, let’s introduce multisampling.",
+        "The player's injury is serious.",
+    ] {
+        assert!(relations(text).is_empty(), "{text}: {:?}", relations(text));
+    }
+}

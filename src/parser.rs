@@ -2177,36 +2177,49 @@ fn split_trailing_modifiers(right: &str) -> (&str, Vec<(&'static str, String, St
     (core, mods)
 }
 
+/// Words that are nearly always verbs in this form. Anything else never becomes a relation:
+/// guessing from a trailing "s" or "ed" turned nouns ("species") and possessives into verbs.
+/// Words that are as often nouns or adjectives ("samples", "effects", "selected") stay out.
+const COMMON_VERBS: &[&str] = &[
+    "accepts", "achieves", "acquires", "activates", "adds", "affects", "allows", "applies",
+    "appears", "attracts", "avoids", "becomes", "begins", "belongs", "borders", "brings",
+    "builds", "carries", "causes", "collects", "combines", "compares", "completes", "comprises",
+    "connects", "consists", "consumes", "contains", "controls", "converts", "covers", "creates",
+    "defines", "delivers", "depends", "describes", "destroys", "determines", "develops", "eats",
+    "emits", "enables", "encodes", "enhances", "ensures", "establishes", "exceeds", "explains",
+    "exposes", "extends", "feeds", "follows", "forms", "generates", "gives", "governs", "grows",
+    "guides", "handles", "helps", "hosts", "identifies", "illustrates", "implements",
+    "improves", "includes", "increases", "indicates", "influences", "inherits", "introduces",
+    "involves", "invokes", "keeps", "leads", "lets", "makes", "manages", "maps", "measures",
+    "mentors", "modifies", "monitors", "needs", "occupies", "occurs", "offers", "operates",
+    "opens", "owns", "performs", "permits", "plays", "pollinates", "precedes", "prepares",
+    "prevents", "produces", "protects", "provides", "publishes", "raises", "reaches",
+    "receives", "recognizes", "reduces", "refers", "reflects", "regulates", "relates", "relies",
+    "removes", "replaces", "represents", "requires", "resembles", "resets", "resides",
+    "responds", "restores", "retains", "returns", "reveals", "runs", "sells", "sends", "serves",
+    "shares", "shows", "specifies", "stores", "supports", "surrounds", "synchronizes", "takes",
+    "teaches", "treats", "uses", "varies", "writes",
+    // Past forms that are rarely used as adjectives.
+    "acquired", "announced", "joined", "purchased", "became", "began", "brought", "built", "developed", "discovered", "established", "founded",
+    "gave", "introduced", "invented", "launched", "led", "made", "proposed", "published", "ran",
+    "took", "won", "wrote",
+];
+
 fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
     let words: Vec<(usize, usize, &str)> = word_spans(clause);
     if words.len() < 3 {
         return None;
     }
 
-    const STOP_SUBJECT_VERBS: &[&str] = &[
-        "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "by", "for", "with",
-        "from", "as", "it", "this", "that", "they", "he", "she", "we", "you",
-        "who", "who's", "what", "what's", "where", "when", "why", "how", "which",
-    ];
     const TRAILING_PREPS: &[&str] = &["from", "into", "to", "with", "for", "by", "through", "over"];
 
     for idx in 1..words.len() - 1 {
         let (_, _, w) = words[idx];
         let w_lower = w.to_ascii_lowercase();
-        if STOP_SUBJECT_VERBS.contains(&w_lower.as_str()) {
-            continue;
-        }
-        // Verb heuristic: lowercase verb ending in s/ed/ing or known irregulars.
+        // Lowercase only, so a capitalised name is not read as a verb. An exact match also
+        // rules out possessives and contractions, straight or curly.
         let starts_lower = w.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-        let looks_like_verb = starts_lower
-            && (w_lower.ends_with('s')
-                || w_lower.ends_with("ed")
-                || matches!(
-                    w_lower.as_str(),
-                    "make" | "made" | "build" | "run" | "ran" | "give" | "gave" | "take" | "took"
-                ));
-
-        if !looks_like_verb {
+        if !starts_lower || !COMMON_VERBS.contains(&w_lower.as_str()) {
             continue;
         }
 
