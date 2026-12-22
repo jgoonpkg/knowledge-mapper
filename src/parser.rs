@@ -1978,8 +1978,8 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         "this", "that", "these", "those", "there", "here", "its", "their", "our", "your", "my",
         "ctrl", "alt", "cmd", "command", "shift", "opt", "option", "esc", "tab", "pc", "mac",
         "possible", "approaches",
-        // Filler words, and "Win" as written in keyboard shortcuts.
-        "all", "only", "win", "each", "every", "any", "some", "one", "more", "most",
+        // Filler words.
+        "all", "only", "each", "every", "any", "some", "one", "more", "most",
         "other", "such", "also", "if", "not", "no", "off",
         "watch out", "heads up", "next steps", "key takeaways", "bottom line", "short answer",
     ];
@@ -2517,7 +2517,7 @@ fn extract_implied_relations(
             let left = clean_noun_phrase(&sent[..open]);
             let inner = clean_noun_phrase(&sent[open + 1..close]);
             // Discard platform annotations like (PC), (Mac), (iOS), (Windows)
-            let is_platform_tag = matches!(inner.to_ascii_lowercase().as_str(), "pc" | "mac" | "windows" | "ios" | "linux" | "android" | "osx");
+            let is_platform_tag = matches!(inner.to_ascii_lowercase().as_str(), "pc" | "mac" | "win" | "windows" | "ios" | "linux" | "android" | "osx");
             let subj_words: Vec<&str> = left
                 .split_whitespace()
                 .rev()
