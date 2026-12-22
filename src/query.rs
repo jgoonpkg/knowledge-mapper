@@ -155,7 +155,8 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     let intent = detect_intent(&q_lower);
 
     // 1. Check if two distinct entities from the graph appear in the query -> find shortest path.
-    let mentioned_nodes = find_mentioned_nodes(graph, &q_lower);
+    let topic = without_question_verb(&q_lower);
+    let mentioned_nodes = find_mentioned_nodes(graph, &topic);
     if (intent.asks_connection || mentioned_nodes.len() >= 2) && mentioned_nodes.len() >= 2 {
         let start_id = &mentioned_nodes[0].id;
         let goal_id = &mentioned_nodes[1].id;
@@ -167,7 +168,7 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     // 2. Gather candidate seed nodes from explicit mentions or ranked token search.
     let mut seed_ids: Vec<String> = mentioned_nodes.iter().map(|n| n.id.clone()).collect();
     if seed_ids.is_empty() {
-        let hits = search_graph(graph, q);
+        let hits = search_graph(graph, &topic);
         for hit in hits.nodes.into_iter().take(4) {
             if !seed_ids.contains(&hit.node_id) {
                 seed_ids.push(hit.node_id);
@@ -349,6 +350,56 @@ fn strip_query_framing(q_lower: &str) -> String {
     s.trim_matches(|c: char| c == '?' || c == '.' || c == '!' || c == ',').trim().to_string()
 }
 
+/// The question without its own verb, which would otherwise match a node of the same spelling:
+/// "What does the browser display?" is about the browser, not a display. Only for shapes where
+/// the verb's place is certain; anything else is returned as it came.
+pub fn without_question_verb(q_lower: &str) -> String {
+    let words: Vec<&str> = q_lower
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| matches!(c, '?' | '.' | '!' | ',')))
+        .collect();
+    let one_of = |w: &str, list: &str| list.split(' ').any(|x| x == w);
+    if words.len() < 4 {
+        return q_lower.to_string();
+    }
+    let (first, aux, last) = (words[0], words[1], words[words.len() - 1]);
+    let modal = one_of(aux, "do does did can could should will would");
+    let verb = if modal && one_of(aux, "do can could should") && one_of(words[2], "i you we") {
+        // "How do I display ...": the verb follows the pronoun.
+        Some(3)
+    } else if one_of(words[words.len() - 2], "a an the this that its their of in on at to for with about by from") {
+        None
+    } else if modal && one_of(first, "what where") {
+        // "What does X include?": "what" is the object, so the verb ends the question,
+        // unless a preposition shows that something follows it.
+        let trailing = words[2..].iter().any(|w| one_of(w, "of in on at to for with about by from"));
+        (!trailing).then_some(words.len() - 1)
+    } else if first == "how" && one_of(aux, "is are was were")
+        && (last.ends_with("ed") || one_of(last, "set made done built sent shown kept held found chosen written drawn run"))
+    {
+        Some(words.len() - 1)
+    } else {
+        None
+    };
+    match verb {
+        Some(at) => words.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, w)| *w).collect::<Vec<_>>().join(" "),
+        None => q_lower.to_string(),
+    }
+}
+
+/// Whether `text` names `name` as whole words, allowing a trailing "s".
+/// Scripts written without spaces have no word edges, so any position counts there.
+fn mentions(text: &str, name: &str) -> bool {
+    let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && c < '\u{2E80}');
+    !name.is_empty()
+        && text.match_indices(name).any(|(start, found)| {
+            let rest = &text[start + found.len()..];
+            let rest = rest.strip_prefix('s').filter(|r| !joins(r.chars().next())).unwrap_or(rest);
+            !(joins(text[..start].chars().next_back()) && joins(name.chars().next()))
+                && !(joins(rest.chars().next()) && joins(name.chars().next_back()))
+        })
+}
+
 fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
     const BANNED_QUERY_WORDS: &[&str] = &[
         "what", "whats", "what's", "who", "where", "when", "why", "how", "which",
@@ -371,13 +422,13 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
         }
 
         // Substring mention within the stripped target
-        if clean_query.contains(&label_lower) {
+        if mentions(&clean_query, &label_lower) {
             matches.push((node, 200 + label_lower.len()));
             continue;
         }
 
         // Fallback: substring within full query (only if label is at least 3 characters)
-        if label_lower.len() >= 3 && q_lower.contains(&label_lower) {
+        if label_lower.len() >= 3 && mentions(q_lower, &label_lower) {
             matches.push((node, 50 + label_lower.len()));
             continue;
         }
@@ -385,12 +436,27 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
         if let Some(alias) = node
             .aliases
             .iter()
-            .find(|a| clean_query.contains(&a.to_ascii_lowercase()) || q_lower.contains(&a.to_ascii_lowercase()))
+            .find(|a| mentions(&clean_query, &a.to_ascii_lowercase()) || mentions(q_lower, &a.to_ascii_lowercase()))
         {
             matches.push((node, alias.len() + 30));
         }
     }
     matches.sort_by(|a, b| b.1.cmp(&a.1));
+    // Asking about a "control bar" is not asking about every "control": drop a name that is
+    // only there as part of a longer one the question spells out.
+    let without_article = |label: &str| {
+        let name = label.to_ascii_lowercase();
+        ["the ", "a ", "an "].iter().find_map(|a| name.strip_prefix(a).map(str::to_string)).unwrap_or(name)
+    };
+    let spelled: Vec<String> = matches
+        .iter()
+        .filter(|(n, _)| mentions(q_lower, &n.label.to_ascii_lowercase()))
+        .map(|(n, _)| without_article(&n.label))
+        .collect();
+    matches.retain(|(n, _)| {
+        let name = without_article(&n.label);
+        !spelled.iter().any(|longer| longer.len() > name.len() + 1 && mentions(longer, &name))
+    });
     matches.into_iter().map(|(n, _)| n).collect()
 }
 
@@ -597,7 +663,7 @@ fn score_node(node: &Node, q_lower: &str, tokens: &[String]) -> usize {
 
     if label_lower == q_lower {
         score += 100;
-    } else if q_lower.contains(&label_lower) || label_lower.contains(q_lower) {
+    } else if mentions(q_lower, &label_lower) || label_lower.contains(q_lower) {
         score += 40;
     }
 
@@ -605,7 +671,7 @@ fn score_node(node: &Node, q_lower: &str, tokens: &[String]) -> usize {
         let a_lower = alias.to_ascii_lowercase();
         if a_lower == q_lower {
             score += 80;
-        } else if q_lower.contains(&a_lower) || a_lower.contains(q_lower) {
+        } else if mentions(q_lower, &a_lower) || a_lower.contains(q_lower) {
             score += 30;
         }
     }
@@ -638,13 +704,13 @@ fn score_edge(graph: &Graph, edge: &Edge, q_lower: &str, tokens: &[String]) -> u
     let tgt_label = node_label(graph, &edge.to).to_ascii_lowercase();
 
     let mut score = 0usize;
-    if !BANNED.contains(&src_label.as_str()) && q_lower.contains(&src_label) {
+    if !BANNED.contains(&src_label.as_str()) && mentions(q_lower, &src_label) {
         score += 20;
     }
-    if !BANNED.contains(&tgt_label.as_str()) && q_lower.contains(&tgt_label) {
+    if !BANNED.contains(&tgt_label.as_str()) && mentions(q_lower, &tgt_label) {
         score += 20;
     }
-    if q_lower.contains(&rel_lower) {
+    if mentions(q_lower, &rel_lower) {
         score += 25;
     }
 

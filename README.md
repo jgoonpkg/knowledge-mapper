@@ -16,7 +16,7 @@ Cognitive Mediator is a macOS-native application for ingesting documents, constr
 
 ## Download
 
-Get the `.dmg` from the [latest release](https://github.com/jgoonpkg/knowledge-mapper/releases/latest) and drag **CognitiveMediator** into Applications (Apple Silicon, macOS 13+).
+Get the `.dmg` from the [latest release](https://github.com/jgoonpkg/knowledge-mapper/releases/latest) and drag **CognitiveMediator** into Applications (Apple Silicon, macOS 26+).
 
 The app is not notarized, so macOS blocks it the first time. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
@@ -40,7 +40,7 @@ open target/release/CognitiveMediator.app
 ### Using the App
 
 - **Document Studio:** Drag and drop PDFs or text files (or paste text) to extract entities and relations into the graph.
-- **Graph Explorer:** Pan and zoom the canvas, drag nodes, filter entities live, inspect source line attributions, and switch themes (Auto/Light/Dark + accent colors) in Settings.
+- **Graph Explorer:** Pan and zoom the canvas, drag nodes, filter entities live, inspect source line attributions, and switch Auto/Light/Dark in Settings. Unconnected nodes are hidden by default (the filter still finds them).
 - **Cognitive Trace:** Run queries across your loaded documents to inspect matched graph triples, deterministic evidence spans, and optional grounded synthesis (with **Copy Markdown**).
 - **Clear:** Choose whether to clear only the app's documents, or everything including documents added through MCP.
 - **Save & Open:** Workspaces autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened via `Cmd+S` / `Cmd+O`.
@@ -48,12 +48,11 @@ open target/release/CognitiveMediator.app
 ## Optional Local AI Setup
 
 1. Start any OpenAI-compatible server (for example, MLX, Ollama, LM Studio, or `llama.cpp`).
-2. Open **Settings** (gear icon) in the toolbar and choose a preset (**MLX :8080**, **Ollama :11434**, **LM Studio :1234**, or **llama.cpp :8082**) or configure the three OpenAI-compatible endpoints:
+2. Open **Settings** (gear icon) in the toolbar and set the OpenAI-compatible endpoints (common local servers are detected on first run):
    - **Chat Endpoint:** Main LLM for grounded synthesis (`POST /v1/chat/completions`).
    - **Embedding Endpoint:** Semantic chunk indexing and retrieval (`POST /v1/embeddings`).
-   - **Router Endpoint *(optional)*:** Lightweight model for soft document-prior routing when titles aren't matched directly (leave blank if unused).
+   - **Router Endpoint *(optional)*:** Lightweight model for soft document-prior routing when titles aren't matched directly (under **Advanced**; leave blank if unused).
 3. Click **Test Connection** (and **Test Router** if configured), then switch **Query Mode** to **Deterministic + Local AI** (or toggle **AI** in the top bar).
-4. *(Optional)* Enable **Run local AI server only while app is open** and enter your own start/stop commands (for example `/path/to/start-server` and `/path/to/stop-server`) to auto-start on launch if offline and stop on quit when launched by the app.
 
 ## Built-in MCP Server
 

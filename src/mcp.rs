@@ -1,5 +1,6 @@
 //! MCP stdio server (`--mcp`) and the shared ingestion path for `--ingest`.
 
+use knowledge_mapper::query::without_question_verb;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -35,13 +36,17 @@ fn save(graph: &Graph, path: &Path) -> Result<(), String> {
     graph.save_to_file(path).map_err(|e| format!("cannot save {}: {}", path.display(), e))
 }
 
-/// Unconditional upsert used by the `--ingest` CLI.
-pub fn ingest_into_default_graph(doc_id: String, title: String, content: String) -> Result<Value, String> {
-    let path = Graph::default_storage_path();
-    let _lock = lock_store(&path)?;
-    let mut graph = load_graph(&path)?;
-    upsert(&mut graph, &doc_id, title, content);
-    save(&graph, &path)?;
+/// The `--ingest` CLI: upserts the JSON object read from stdin.
+pub fn ingest_cli(path: &Path, input: &str) -> Result<Value, String> {
+    let args: Value = serde_json::from_str(input).map_err(|e| format!("input is not valid JSON: {}", e))?;
+    let content = required_str(&args, "content")?;
+    let doc_id = optional_str(&args, "doc_id")?
+        .map_or_else(|| format!("note-{:016x}", content_hash(content)), str::to_string);
+    let title = optional_str(&args, "title")?.unwrap_or(&doc_id).to_string();
+    let _lock = lock_store(path)?;
+    let mut graph = load_graph(path)?;
+    upsert(&mut graph, &doc_id, title, content.to_string());
+    save(&graph, path)?;
     Ok(json!({ "ok": true, "doc_id": doc_id, "nodes": graph.nodes.len(), "edges": graph.edges.len() }))
 }
 
@@ -237,7 +242,7 @@ impl Evidence {
 }
 
 fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
-    let question = tokens(required_str(args, "question")?);
+    let question = tokens(&without_question_verb(&required_str(args, "question")?.to_ascii_lowercase()));
     let max_paths = match &args["max_paths"] {
         Value::Null => 3,
         v => v.as_u64().filter(|n| (1..=20).contains(n)).ok_or("'max_paths' must be an integer from 1 to 20")? as usize,
@@ -452,6 +457,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cli_ingest_refuses_input_without_content() {
+        let store = Store::new("cli");
+        let path = store.graph();
+        ingest_cli(&path, r#"{"content":"Alice Johnson works at Acme."}"#).unwrap();
+        assert!(ingest_cli(&path, r#"{"title":"oops"}"#).is_err());
+        assert!(ingest_cli(&path, "not json").is_err());
+        // Two unnamed documents must not replace each other.
+        ingest_cli(&path, r#"{"content":"Bob Smith founded Globex."}"#).unwrap();
+        assert_eq!(load_graph(&path).unwrap().documents.len(), 2);
+    }
+
     const TEXT: &str = "Alice Johnson works at Acme Corporation.\nAcme Corporation acquired Beta Labs.\n";
 
     #[test]
@@ -549,5 +566,15 @@ mod tests {
         assert_eq!(unknown["result"]["isError"], true);
         let init = rpc(r#"{"id":3,"method":"initialize"}"#).unwrap();
         assert_eq!(init["result"]["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn query_graph_does_not_match_the_questions_own_verb() {
+        let s = Store::new("verb");
+        s.call("ingest_document", json!({ "path_or_text": "The browser contains samples.\nThe display shows decibels." })).unwrap();
+        let out = s.call("query_graph", json!({ "question": "What does the browser display?" })).unwrap();
+        let labels: Vec<String> = out["matches"].as_array().unwrap().iter()
+            .map(|m| m["label"].as_str().unwrap().to_lowercase()).collect();
+        assert!(labels.iter().any(|l| l.contains("browser")) && !labels.iter().any(|l| l == "display"), "{labels:?}");
     }
 }
