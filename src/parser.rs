@@ -72,17 +72,14 @@ use std::process::{Command, Stdio};
 
 /// Extractor backends supported by CognitiveMediator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ExtractorBackend {
+    #[default]
     Deterministic,
     PureMlx,
     Ollama,
 }
 
-impl Default for ExtractorBackend {
-    fn default() -> Self {
-        Self::Deterministic
-    }
-}
 
 /// Configuration for CognitiveMediator's multi-tier extraction pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -616,8 +613,6 @@ pub fn extract_graph_data_with_doc(chunk: &str, doc_id: &str, base_line: usize) 
     extract_graph_data_diagnosed(chunk, doc_id, base_line).graph_data
 }
 
-/// Extracts [`GraphData`] along with sentence/clause counts and ingestion warnings.
-
 /// Splits a large document into coherent chunks (approx 2,000 to 3,500 characters each)
 /// along paragraph boundaries (\n\n) or sentence boundaries, so each chunk fits comfortably
 /// within local LLM context limits and can be extracted incrementally.
@@ -725,7 +720,11 @@ fn extract_graph_data_diagnosed_inner(
     let mut last_person: Option<String> = None;
     let mut anchored_entities: std::collections::HashSet<String> = std::collections::HashSet::new();
 
+    let legal = legal_ranges(chunk);
     for sent_range in sentences {
+        if legal.iter().any(|l| l.start < sent_range.end && sent_range.start < l.end) {
+            continue;
+        }
         let sent_text = chunk[sent_range.clone()].trim();
         if sent_text.is_empty() {
             continue;
@@ -812,9 +811,8 @@ fn extract_graph_data_diagnosed_inner(
     }
 
     // Fallback for short fragments with no extracted relations or proper nouns.
-    if entities.is_empty() && !chunk.trim().is_empty() {
+    if entities.is_empty() && !chunk.trim().is_empty() && legal.is_empty() {
         let name = chunk
-            .trim()
             .split_whitespace()
             .take(4)
             .collect::<Vec<_>>()
@@ -1487,7 +1485,7 @@ fn extract_clause_relations(
             }
 
             let (right_core, modifiers) = split_trailing_modifiers(right_raw);
-            let right_clean = clean_noun_phrase(right_core);
+            let right_clean = trim_object(&clean_noun_phrase(right_core));
             if left_clean.is_empty() || right_clean.is_empty() {
                 continue;
             }
@@ -1654,7 +1652,7 @@ fn extract_clause_relations(
             }
         }
         let (obj_core, modifiers) = split_trailing_modifiers(obj_raw);
-        let obj_truncated = truncate_noun_phrase(obj_core);
+        let obj_truncated = truncate_noun_phrase(&trim_object(obj_core));
         let obj = clean_noun_phrase(&obj_truncated);
         let subj_truncated = truncate_noun_phrase(&subj);
         let subj_final = clean_noun_phrase(&subj_truncated);
@@ -1760,6 +1758,67 @@ fn build_relation_snippet<'a>(
         return clause[match_start..end].trim();
     }
     clause[match_start..match_end].trim()
+}
+
+/// Whether a sentence is a legal notice (ownership of marks, copyright, licensing), which
+/// states nothing about what the document is about. "A trademark is a sign" is not one.
+pub(crate) fn is_legal_notice(sentence: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "trademarks of", "trademark of", "registered trademark", "are trademarks",
+        "all rights reserved", "copyright ©", "copyright (c)", "used under license",
+    ];
+    let flat = sentence.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    MARKERS.iter().any(|m| flat.contains(m))
+}
+
+/// The byte ranges of legal notices. A notice may wrap over several lines, so this reads
+/// whole sentences: up to a full stop or a blank line.
+fn legal_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        let stop = matches!(b, b'.' | b'!' | b'?')
+            && bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace)
+            && !ends_with_abbreviation(&text[start..=i]);
+        let blank = b == b'\n' && bytes.get(i + 1) == Some(&b'\n');
+        if stop || blank || i + 1 == bytes.len() {
+            let end = if text.is_char_boundary(i + 1) { i + 1 } else { text.len() };
+            if is_legal_notice(&text[start..end]) {
+                out.push(start..end);
+            }
+            start = end;
+        }
+    }
+    out
+}
+
+/// Ends an object where another clause begins ("the audio you have recorded", "data that
+/// tells ..."), drops a dangling conjunction or article, and rejects one that only points
+/// back at something else ("it easy to ...").
+fn trim_object(object: &str) -> String {
+    let mut words: Vec<&str> = object.split_whitespace().collect();
+    if words.first().is_some_and(|w| matches!(*w, "it" | "them" | "as")) {
+        return String::new();
+    }
+    let clause_start = |w: &str| {
+        matches!(w, "you" | "we" | "they" | "he" | "she" | "that" | "which" | "who" | "where" | "when")
+    };
+    // An opening bracket that never closes starts an aside the object was cut inside.
+    // The closing bracket at the very end is stripped later, so it does not count.
+    let unclosed = !object.trim_end_matches(['.', ',', ';', ':', ')']).contains(')');
+    if let Some(at) = words.iter().skip(1).position(|w| clause_start(w) || (unclosed && w.starts_with('('))) {
+        words.truncate(at + 1);
+    }
+    while words.last().is_some_and(|w| {
+        matches!(
+            w.trim_matches(|c: char| !c.is_alphanumeric()),
+            "" | "and" | "or" | "but" | "nor" | "of" | "to" | "into" | "from" | "the" | "a" | "an" | "with" | "for" | "although"
+        )
+    }) {
+        words.pop();
+    }
+    words.join(" ").trim_end_matches([',', ';', ':']).to_string()
 }
 
 fn split_sentences(text: &str) -> Vec<Range<usize>> {
@@ -2042,10 +2101,7 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
             return true;
         }
     }
-    if !s.chars().any(|c| c.is_alphanumeric()) {
-        return true;
-    }
-    false
+    !s.chars().any(|c| c.is_alphanumeric())
 }
 
 
@@ -2155,11 +2211,10 @@ fn split_trailing_modifiers(right: &str) -> (&str, Vec<(&'static str, String, St
                     "at" => looks_like_proper_noun(candidate),
                     _ => false,
                 };
-                if is_valid_mod && idx > 0 {
-                    if best.map_or(true, |(b_idx, _)| idx > b_idx) {
+                if is_valid_mod && idx > 0
+                    && best.is_none_or(|(b_idx, _)| idx > b_idx) {
                         best = Some((idx, prep.trim()));
                     }
-                }
             }
         }
 
@@ -2518,6 +2573,10 @@ fn extract_implied_relations(
             let inner = clean_noun_phrase(&sent[open + 1..close]);
             // Discard platform annotations like (PC), (Mac), (iOS), (Windows)
             let is_platform_tag = matches!(inner.to_ascii_lowercase().as_str(), "pc" | "mac" | "win" | "windows" | "ios" | "linux" | "android" | "osx");
+            // "(as chosen by you)" comments on the subject rather than saying what it is.
+            let is_aside = inner.split_whitespace().next().is_some_and(|w| {
+                matches!(w.to_ascii_lowercase().as_str(), "as" | "or" | "and" | "see" | "for" | "if" | "when" | "which" | "although" | "not" | "with" | "e.g" | "e.g." | "i.e" | "i.e.")
+            });
             let subj_words: Vec<&str> = left
                 .split_whitespace()
                 .rev()
@@ -2527,7 +2586,7 @@ fn extract_implied_relations(
                 .rev()
                 .collect();
             let subj = subj_words.join(" ");
-            if !is_platform_tag && !subj.is_empty() && !inner.is_empty() && looks_like_proper_noun(&subj) && !is_invalid_entity_fragment(&subj) && !is_invalid_entity_fragment(&inner) {
+            if !is_platform_tag && !is_aside && !subj.is_empty() && !inner.is_empty() && looks_like_proper_noun(&subj) && !is_invalid_entity_fragment(&subj) && !is_invalid_entity_fragment(&inner) {
                 let snippet = sent[..=close].trim();
                 out.entities.push(Entity {
                     name: subj.clone(),
@@ -2559,7 +2618,10 @@ fn extract_implied_relations(
             let starts_with_article = app_lower.starts_with("the ")
                 || app_lower.starts_with("a ")
                 || app_lower.starts_with("an ");
-            if starts_with_article && !head.is_empty() && looks_like_proper_noun(&head) {
+            // "A, the B, the C and others" is a list of names, not A described.
+            let rest = after[second_comma + 2..].trim_start().to_ascii_lowercase();
+            let is_list = ["the ", "a ", "an ", "and "].iter().any(|w| rest.starts_with(w));
+            if starts_with_article && !is_list && !head.is_empty() && looks_like_proper_noun(&head) {
                 let app_clean = clean_noun_phrase(appositive_raw);
                 if !app_clean.is_empty() {
                     let full_app = &sent[..first_comma + 2 + second_comma];
@@ -3055,7 +3117,7 @@ mod offset_tests {
     #[test]
     fn spans_are_document_relative_across_chunks() {
         let para = "Alpha Corp acquired Beta Inc in 2020. Gamma café hired Delta Labs.";
-        let doc = std::iter::repeat(para).take(60).collect::<Vec<_>>().join("\n\n");
+        let doc = std::iter::repeat_n(para, 60).collect::<Vec<_>>().join("\n\n");
         let chunks = chunk_text_for_ingestion(&doc, 300);
         assert!(chunks.len() > 1, "document must split into several chunks");
 
@@ -3078,7 +3140,7 @@ mod offset_tests {
     #[test]
     fn oversized_paragraph_splits_by_sentences_with_valid_spans() {
         let sent = "Alpha Corp acquired Beta Inc in 2020. ";
-        let big_para = std::iter::repeat(sent).take(30).collect::<String>();
+        let big_para = std::iter::repeat_n(sent, 30).collect::<String>();
         let doc = format!("Intro paragraph.\n\n{}\n\nClosing paragraph.", big_para);
         let chunks = chunk_text_for_ingestion(&doc, 300);
         assert!(chunks.len() >= 3, "oversized paragraph must split into multiple sentence chunks, got {}", chunks.len());
