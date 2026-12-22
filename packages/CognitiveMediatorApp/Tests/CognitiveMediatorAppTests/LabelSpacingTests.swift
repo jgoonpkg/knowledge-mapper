@@ -46,4 +46,14 @@ final class LabelSpacingTests: XCTestCase {
         let box = LabelBox(id: "a", wanted: CGPoint(x: 5, y: 7), size: CGSize(width: 50, height: 28))
         XCTAssertEqual(spacedOut([box])["a"], CGPoint(x: 5, y: 7))
     }
+
+    func testSeedsSpreadFurtherAsTheGraphGrows() {
+        func width(_ count: Int) -> CGFloat {
+            let xs = spreadSeeds(count: count, around: .zero).map(\.x)
+            return (xs.max() ?? 0) - (xs.min() ?? 0)
+        }
+        XCTAssertGreaterThan(width(1600), 6000)
+        XCTAssertGreaterThan(width(1600), width(100) * 3)
+        XCTAssertTrue(spreadSeeds(count: 0, around: .zero).isEmpty)
+    }
 }

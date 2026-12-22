@@ -32,6 +32,9 @@ struct GraphCanvasView: View {
         var startPos: CGPoint = .zero
     }
 
+    /// Far enough out to see a graph of a few thousand nodes at once.
+    private let minScale: CGFloat = 0.06
+
     private func nodeColor(for kind: String) -> Color {
         switch kind {
         case "Person": return .blue
@@ -55,7 +58,7 @@ struct GraphCanvasView: View {
     }
 
     private func toCanvas(_ pt: CGPoint, in size: CGSize) -> CGPoint {
-        let scale = max(state.canvasScale, 0.15)
+        let scale = max(state.canvasScale, minScale)
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let ux = pt.x - state.canvasOffset.width
         let uy = pt.y - state.canvasOffset.height
@@ -104,7 +107,7 @@ struct GraphCanvasView: View {
 
                 Canvas { context, size in
                     let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                    let scale = max(state.canvasScale, 0.15)
+                    let scale = max(state.canvasScale, minScale)
                     let offset = state.canvasOffset
                     context.translateBy(x: center.x + offset.width, y: center.y + offset.height)
                     context.scaleBy(x: scale, y: scale)
@@ -158,7 +161,8 @@ struct GraphCanvasView: View {
                         let matchesFilter = filterText.isEmpty || node.label.lowercased().contains(filterText) || (node.kind?.lowercased().contains(filterText.lowercased()) ?? false)
                         let isDimmed = !matchesFilter || (selectedID != nil && !neighbors.contains(node.id))
 
-                        let radius: CGFloat = isSelected ? 9 : (isMatched || isNeighbor ? 7 : 5.5)
+                        // Never smaller than a speck on screen when zoomed far out.
+                        let radius: CGFloat = max(isSelected ? 9 : (isMatched || isNeighbor ? 7 : 5.5), 1.5 / scale)
                         let color = nodeColor(for: node.kind ?? "").opacity(isDimmed ? 0.18 : 0.92)
                         let dotRect = CGRect(x: pos.x - radius, y: pos.y - radius, width: radius * 2, height: radius * 2)
                         context.fill(Path(ellipseIn: dotRect), with: .color(color))
@@ -182,7 +186,7 @@ struct GraphCanvasView: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { val in
-                            let hitRadius = 20.0 / max(state.canvasScale, 0.25)
+                            let hitRadius = 20.0 / max(state.canvasScale, minScale)
                             if dragState.activeNodeID == nil,
                                abs(val.translation.width) < 4, abs(val.translation.height) < 4,
                                let hit = nearestNode(to: toCanvas(val.startLocation, in: geo.size), maxDist: hitRadius),
@@ -192,7 +196,7 @@ struct GraphCanvasView: View {
                                 state.isDraggingNode = true
                             }
                             if let id = dragState.activeNodeID {
-                                let scale = max(state.canvasScale, 0.15)
+                                let scale = max(state.canvasScale, minScale)
                                 state.nodePositions[id] = CGPoint(
                                     x: dragState.startPos.x + val.translation.width / scale,
                                     y: dragState.startPos.y + val.translation.height / scale
@@ -202,7 +206,7 @@ struct GraphCanvasView: View {
                         .onEnded { val in
                             let moved = hypot(val.translation.width, val.translation.height)
                             if moved < 5 {
-                                let hitRadius = 22.0 / max(state.canvasScale, 0.25)
+                                let hitRadius = 22.0 / max(state.canvasScale, minScale)
                                 if let hit = nearestNode(to: toCanvas(val.location, in: geo.size), maxDist: hitRadius) {
                                     withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         state.selectedNode = hit
@@ -306,7 +310,7 @@ struct GraphCanvasView: View {
                         let dy = event.scrollingDeltaY
                         if dy != 0 {
                             let factor = event.hasPreciseScrollingDeltas ? 0.004 : 0.04
-                            let next = max(0.15, min(3.5, state.canvasScale * (1.0 + dy * factor)))
+                            let next = max(minScale, min(3.5, state.canvasScale * (1.0 + dy * factor)))
                             DispatchQueue.main.async { state.canvasScale = next; state.lastScale = next }
                         }
                         return nil
@@ -355,7 +359,7 @@ struct GraphCanvasView: View {
             }
             .gesture(
                 MagnificationGesture()
-                    .onChanged { val in state.canvasScale = max(0.15, min(3.5, state.lastScale * val)) }
+                    .onChanged { val in state.canvasScale = max(minScale, min(3.5, state.lastScale * val)) }
                     .onEnded { _ in state.lastScale = state.canvasScale }
             )
         }
@@ -365,27 +369,11 @@ struct GraphCanvasView: View {
         let count = state.nodes.count
         guard count > 0, size.width > 40, size.height > 40 else { return }
         if keepPlaced && state.nodes.allSatisfy({ state.nodePositions[$0.id] != nil }) { return }
-        let marginX: CGFloat = min(110, size.width * 0.14)
-        let marginY: CGFloat = min(44, size.height * 0.10)
-        let usableW = max(80, size.width - marginX * 2)
-        let usableH = max(80, size.height - marginY * 2)
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let goldenAngle = 2.399963229728653
-        let maxRadius = sqrt(Double(max(count - 1, 1)) + 0.5)
-        var pos: [String: CGPoint] = [:]
-        for (idx, node) in state.nodes.enumerated() {
-            let rNorm = sqrt(Double(idx) + 0.5) / maxRadius
-            let theta = Double(idx) * goldenAngle
-            let hash = node.id.unicodeScalars.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1.value) }
-            let jx = CGFloat(((abs(hash) % 29) - 14)) * 0.8
-            let jy = CGFloat(((abs(hash / 31) % 21) - 10)) * 0.8
-            let rawX = center.x + CGFloat(cos(theta) * rNorm) * (usableW * 0.48) + jx
-            let rawY = center.y + CGFloat(sin(theta) * rNorm) * (usableH * 0.48) + jy
-            pos[node.id] = CGPoint(
-                x: min(size.width - marginX, max(marginX, rawX)),
-                y: min(size.height - marginY, max(marginY, rawY))
-            )
-        }
+        // Connected nodes come first, so they sit in the middle and get first pick of room.
+        let linked = Set(state.edges.flatMap { [$0.from, $0.to] })
+        let ordered = state.nodes.filter { linked.contains($0.id) } + state.nodes.filter { !linked.contains($0.id) }
+        let seeds = spreadSeeds(count: count, around: CGPoint(x: size.width / 2, y: size.height / 2))
+        var pos = Dictionary(zip(ordered.map(\.id), seeds), uniquingKeysWith: { first, _ in first })
         for _ in 0..<25 {
             for edge in state.edges {
                 guard let pA = pos[edge.from], let pB = pos[edge.to], edge.from != edge.to else { continue }
@@ -400,10 +388,8 @@ struct GraphCanvasView: View {
                 }
             }
         }
-        // Give every dot and its label room of their own; connected nodes are placed first.
+        // Give every dot and its label room of their own.
         let font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        let linked = Set(state.edges.flatMap { [$0.from, $0.to] })
-        let ordered = state.nodes.filter { linked.contains($0.id) } + state.nodes.filter { !linked.contains($0.id) }
         // A box is centred a little below its dot, where the label is drawn.
         let drop: CGFloat = 8
         let boxes = ordered.compactMap { node -> LabelBox? in

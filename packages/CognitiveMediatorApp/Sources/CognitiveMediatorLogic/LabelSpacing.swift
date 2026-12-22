@@ -80,6 +80,18 @@ public func spacedOut(_ boxes: [LabelBox], fixed: [String: CGPoint] = [:]) -> [S
     return result
 }
 
+/// Starting spots spread over a wide oval that grows with the node count, so a big graph
+/// gets more room instead of being packed into the window. Earlier spots are nearer the middle.
+public func spreadSeeds(count: Int, around center: CGPoint, spacing: CGFloat = 75) -> [CGPoint] {
+    let goldenAngle = 2.399963229728653
+    return (0..<max(count, 0)).map { i in
+        let radius = spacing * CGFloat((Double(i) + 0.5).squareRoot())
+        let angle = Double(i) * goldenAngle
+        return CGPoint(x: center.x + CGFloat(cos(angle)) * radius * 1.4,
+                       y: center.y + CGFloat(sin(angle)) * radius * 0.75)
+    }
+}
+
 /// Background dots for just the part of the canvas in view, so the grid seems to go on forever.
 /// The spacing doubles when zoomed far out, keeping the dot count steady.
 public func dotGrid(in visible: CGRect, scale: CGFloat) -> [CGPoint] {
