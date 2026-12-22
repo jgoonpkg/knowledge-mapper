@@ -99,6 +99,9 @@ public struct GraphIndex {
     /// Every id, best-connected first; ties keep the order they came in.
     public private(set) var ranked: [String] = []
     public private(set) var rank: [String: Int] = [:]
+    /// Links needed for the middle and top levels, set by how connected this graph is.
+    public private(set) var midLinks = 2
+    public private(set) var topLinks = 3
 
     public init(ids: [String] = [], edges: [(from: String, to: String)] = []) {
         let known = Set(ids)
@@ -114,6 +117,17 @@ public struct GraphIndex {
         rank = Dictionary(ranked.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let order = rank
         neighbours = links.mapValues { $0.sorted { order[$0, default: 0] < order[$1, default: 0] } }
+        // Roughly the top quarter and the top twentieth of the connected nodes.
+        let counts = links.values.map(\.count).sorted()
+        if !counts.isEmpty {
+            midLinks = max(2, counts[counts.count * 3 / 4])
+            topLinks = max(midLinks + 1, counts[counts.count * 19 / 20])
+        }
+    }
+
+    public func level(_ id: String) -> Int {
+        let count = links(id)
+        return count >= topLinks ? 3 : count >= midLinks ? 2 : 1
     }
 
     public func links(_ id: String) -> Int { neighbours[id]?.count ?? 0 }

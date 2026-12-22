@@ -152,6 +152,42 @@ impl Edge {
     }
 }
 
+/// The singulars an English plural could come from, most likely first. Only the last word changes.
+pub(crate) fn singular_of(name: &str) -> Vec<String> {
+    if name.len() < 4 || !name.ends_with('s') || ["ss", "us", "is", "news"].iter().any(|e| name.ends_with(e)) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(stem) = name.strip_suffix("ies") {
+        out.push(format!("{stem}y"));
+    }
+    if let Some(stem) = name.strip_suffix("es") {
+        if ["s", "x", "z", "ch", "sh"].iter().any(|e| stem.ends_with(e)) {
+            out.push(stem.to_string());
+        }
+    }
+    out.push(name[..name.len() - 1].to_string());
+    out
+}
+
+/// Whether `word` is usually capitalised where English would not require it: mid-sentence.
+fn mostly_capitalised(text: &str, word: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let (mut capital, mut plain) = (0usize, 0usize);
+    for (at, _) in lower.match_indices(&word.to_ascii_lowercase()) {
+        let before = text[..at].trim_end_matches(' ').chars().next_back();
+        let whole = !text[at + word.len()..].starts_with(char::is_alphanumeric);
+        if whole && before.is_some_and(|c| c.is_lowercase() || c == ',') && text[..at].ends_with(' ') {
+            if text[at..].starts_with(char::is_uppercase) {
+                capital += 1;
+            } else {
+                plain += 1;
+            }
+        }
+    }
+    capital > plain
+}
+
 /// Persistent, multi-document attributed knowledge graph.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Graph {
@@ -286,6 +322,37 @@ impl Graph {
             },
         );
         self.merge_graph_data(data, Some(&doc_id));
+        self.merge_plurals(&doc_id);
+    }
+
+    /// Folds a plural node into its singular when one document mentions both.
+    fn merge_plurals(&mut self, doc_id: &str) {
+        let Some(content) = self.documents.get(doc_id).map(|d| d.content.clone()) else {
+            return;
+        };
+        let here = |n: &Node| n.attributions.iter().any(|s| s.doc_id == doc_id);
+        let singles: HashSet<&str> = self.nodes.iter().filter(|n| here(n)).map(|n| n.id.as_str()).collect();
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for node in self.nodes.iter().filter(|n| here(n)) {
+            let Some(singular) = singular_of(&node.label.to_lowercase())
+                .into_iter()
+                .map(|s| normalize_id(&s))
+                .find(|id| *id != node.id && singles.contains(id.as_str()))
+            else {
+                continue;
+            };
+            // A plural written as a name ("Windows") is not the plural of the common word.
+            let one = self.nodes.iter().find(|n| n.id == singular).map(|n| n.label.clone());
+            if mostly_capitalised(&content, &node.label)
+                && !one.is_some_and(|label| mostly_capitalised(&content, &label))
+            {
+                continue;
+            }
+            pairs.push((node.id.clone(), singular));
+        }
+        for (plural, singular) in pairs {
+            self.merge_nodes(&plural, &singular);
+        }
     }
 
     /// Removes a document and prunes any attributions, nodes, or edges sourced solely from it.
