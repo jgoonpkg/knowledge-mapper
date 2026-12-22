@@ -117,3 +117,16 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(result.map(\.embedding), [[1], nil])
     }
 }
+
+final class ScoringTests: XCTestCase {
+    func testNoBoostWhenEveryDocumentWouldGetIt() {
+        XCTAssertTrue(boostedDocIds(preferred: ["a", "b"], searched: ["a", "b"]).isEmpty)
+        XCTAssertEqual(boostedDocIds(preferred: ["a"], searched: ["a", "b"]), ["a"])
+    }
+
+    func testTextWithoutSpacesIsNotDropped() {
+        let content = String((0..<5000).map { Character(UnicodeScalar(0x4E00 + $0)!) })
+        let chunks = buildChunks(docId: "d", docTitle: "d", content: content)
+        XCTAssertEqual(Set(chunks.flatMap(\.text)).count, 5000)
+    }
+}
