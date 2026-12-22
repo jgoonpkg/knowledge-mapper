@@ -165,3 +165,19 @@ fn win_is_only_dropped_as_a_platform_tag() {
     let found = names("The Win includes a trophy.");
     assert!(found.iter().any(|n| n == "win"), "{found:?}");
 }
+
+#[test]
+fn the_verb_of_a_question_is_not_its_topic() {
+    let mut g = Graph::new();
+    add(&mut g, "d", "The browser contains samples.\nThe display shows decibels.\nThe studio includes a set.");
+    let topics = |q: &str| query_knowledge_graph(&g, q).map(|t| t.matched_nodes).unwrap_or_default();
+    let has = |q: &str, id: &str| topics(q).iter().any(|n| n == id);
+    for q in ["What does the browser display?", "What can the browser display?", "How do I display the browser?"] {
+        assert!(has(q, "browser") && !has(q, "display"), "{q}: {:?}", topics(q));
+    }
+    assert!(!has("How is the browser set?", "set"), "{:?}", topics("How is the browser set?"));
+    // Here the same words are nouns, and stay topics.
+    for q in ["What does the display show?", "What does the manual say about the display?", "Where is the display?"] {
+        assert!(has(q, "display"), "{q}: {:?}", topics(q));
+    }
+}
