@@ -1824,7 +1824,10 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
         "ltd.", "corp.", "e.g.", "i.e.", "fig.", "no.", "vol.", "jan.", "feb.", "mar.",
         "apr.", "aug.", "sept.", "sep.", "oct.", "nov.", "dec.",
     ];
-    ABBREVS.iter().any(|a| lower.ends_with(a))
+    // Whole words only: "list." is not "st.".
+    ABBREVS.iter().any(|a| {
+        lower.strip_suffix(a).is_some_and(|before| !before.chars().next_back().is_some_and(char::is_alphanumeric))
+    })
 }
 
 fn split_clauses(chunk: &str, sent_range: Range<usize>) -> Vec<Range<usize>> {
@@ -1922,8 +1925,12 @@ pub fn dehyphenate_text(text: &str) -> String {
         out.push('\n');
     }
     // Also handle inline broken syllables like "modula- tion"
-    let mut result = String::with_capacity(out.len());
-    let tokens: Vec<&str> = out.split_whitespace().collect();
+    out.lines().map(join_broken_syllables).collect::<Vec<_>>().join("\n").trim_end().to_string()
+}
+
+fn join_broken_syllables(line: &str) -> String {
+    let mut result = String::with_capacity(line.len());
+    let tokens: Vec<&str> = line.split_whitespace().collect();
     let mut i = 0;
     while i < tokens.len() {
         let tok = tokens[i];
@@ -1931,7 +1938,9 @@ pub fn dehyphenate_text(text: &str) -> String {
             let next = tokens[i + 1];
             let clean_tok = &tok[..tok.len() - 1];
             if clean_tok.chars().all(|c| c.is_ascii_alphabetic())
-                && next.chars().all(|c| c.is_ascii_alphabetic())
+                && next.trim_end_matches(|c: char| c.is_ascii_punctuation()).chars().all(|c| c.is_ascii_alphabetic())
+                // "pre- and post-" is not a broken word.
+                && !matches!(next, "and" | "or")
                 && next.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false)
             {
                 result.push_str(clean_tok);

@@ -341,6 +341,23 @@ impl Graph {
             .map_err(|e| format!("cannot save {}: {}", path.display(), e))
     }
 
+    /// Saves an editor's graph to a store other programs also write. `base` is what the editor last
+    /// read or wrote: if the store has moved on since, only the editor's own changes are applied to it.
+    /// An unreadable store is an error and is left as it is.
+    pub fn save_over(&mut self, path: &Path, base: &mut Graph) -> Result<(), String> {
+        let _lock = lock_store(path)?;
+        if path.exists() {
+            let stored = load_graph(path)?;
+            if stored != *base {
+                *self = three_way(base, self, stored);
+            }
+        }
+        self.save_to_file(path)
+            .map_err(|e| format!("cannot save {}: {}", path.display(), e))?;
+        *base = self.clone();
+        Ok(())
+    }
+
     /// Finds a node by normalized ID, label, or alias.
     pub fn find_node(&self, label_or_id: &str) -> Option<&Node> {
         let id = normalize_id(label_or_id);
@@ -619,12 +636,7 @@ impl Graph {
 
     /// Lists available saved workspace names.
     pub fn list_workspaces() -> Vec<String> {
-        let Some(home) = std::env::var_os("HOME") else {
-            return vec!["default".to_string()];
-        };
-        let dir = std::path::PathBuf::from(home)
-            .join(".knowledge_mapper")
-            .join("workspaces");
+        let dir = Self::data_dir().join("workspaces");
         let mut names = Vec::new();
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
@@ -672,6 +684,73 @@ impl Graph {
     pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, Error> {
         let content = fs::read_to_string(path)?;
         Self::from_json(&content)
+    }
+}
+
+/// Applies what changed from `base` to `ours` on top of `theirs`.
+fn three_way(base: &Graph, ours: &Graph, theirs: Graph) -> Graph {
+    let mut out = theirs;
+    for (id, doc) in &ours.documents {
+        if base.documents.get(id) != Some(doc) {
+            out.documents.insert(id.clone(), doc.clone());
+        }
+    }
+    for id in base.documents.keys().filter(|id| !ours.documents.contains_key(*id)) {
+        out.documents.remove(id);
+    }
+    apply_changes(&mut out.nodes, &base.nodes, &ours.nodes, |n| n.id.clone(), |n| &mut n.attributions);
+    apply_changes(
+        &mut out.edges,
+        &base.edges,
+        &ours.edges,
+        |e| (e.from.clone(), e.relation.clone(), e.to.clone()),
+        |e| &mut e.attributions,
+    );
+    out
+}
+
+/// Three-way merge of nodes or edges. Citations added elsewhere survive my edits and removals.
+fn apply_changes<T: Clone + PartialEq, K: std::hash::Hash + Eq>(
+    out: &mut Vec<T>,
+    base: &[T],
+    ours: &[T],
+    key: impl Fn(&T) -> K,
+    spans: impl Fn(&mut T) -> &mut Vec<SourceSpan>,
+) {
+    let before: std::collections::HashMap<K, &T> = base.iter().map(|x| (key(x), x)).collect();
+    let mine: std::collections::HashMap<K, &T> = ours.iter().map(|x| (key(x), x)).collect();
+    let spans_of = |item: &T| spans(&mut item.clone()).clone();
+
+    out.retain_mut(|item| match (before.get(&key(item)), mine.get(&key(item))) {
+        (Some(old), None) => {
+            let old = spans_of(old);
+            spans(item).retain(|s| !old.contains(s));
+            !spans(item).is_empty()
+        }
+        _ => true,
+    });
+
+    for item in ours {
+        let old = before.get(&key(item));
+        if old == Some(&item) {
+            continue;
+        }
+        let old_spans = old.map(|o| spans_of(o)).unwrap_or_default();
+        let at = out.iter().position(|x| key(x) == key(item));
+        let theirs = at.map(|i| spans_of(&out[i]));
+        let mut merged = item.clone();
+        if let Some(theirs) = theirs {
+            spans(&mut merged).retain(|s| !old_spans.contains(s) || theirs.contains(s));
+            for span in theirs {
+                if !old_spans.contains(&span) && !spans(&mut merged).contains(&span) {
+                    spans(&mut merged).push(span);
+                }
+            }
+        }
+        match at {
+            Some(i) => out[i] = merged,
+            None => out.push(merged),
+        }
     }
 }
 
