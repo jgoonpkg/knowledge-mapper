@@ -101,3 +101,19 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: paths.mcpGraphURL, encoding: .utf8), "not json")
     }
 }
+
+final class SafetyTests: XCTestCase {
+    func testAutoDetectLeavesSavedEndpointsAlone() {
+        XCTAssertTrue(shouldAutoDetectEndpoints(savedChat: nil, savedEmbed: nil))
+        XCTAssertFalse(shouldAutoDetectEndpoints(savedChat: "http://x", savedEmbed: nil))
+        XCTAssertFalse(shouldAutoDetectEndpoints(savedChat: nil, savedEmbed: "http://y"))
+    }
+
+    func testEmbeddingsAreReusedOnlyForUnchangedText() {
+        func chunk(_ text: String, _ embedding: [Float]? = nil) -> DocumentChunk {
+            DocumentChunk(id: "d#0", docId: "d", docTitle: "d", page: nil, text: text, embedding: embedding)
+        }
+        let result = reusingEmbeddings([chunk("same"), chunk("edited")], from: [chunk("same", [1]), chunk("before", [2])])
+        XCTAssertEqual(result.map(\.embedding), [[1], nil])
+    }
+}

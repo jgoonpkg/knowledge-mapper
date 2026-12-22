@@ -30,7 +30,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CognitiveMediatorAppTests",
-            dependencies: ["CognitiveMediatorLogic"]
+            dependencies: ["CognitiveMediatorApp", "CognitiveMediatorLogic"]
         )
     ]
 )
