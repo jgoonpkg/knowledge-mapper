@@ -864,7 +864,6 @@ mod tests {
     #[test]
     fn test_query_framing_and_zero_hit_clarity() {
         let mut graph = Graph::new();
-        // Add an isolated node with 0 edges
         graph.nodes.push(Node {
             id: "mac_os".to_string(),
             label: "Mac OS".to_string(),

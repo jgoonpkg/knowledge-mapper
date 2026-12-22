@@ -286,13 +286,11 @@ fn ensure_sidecar(model_path: &str) -> Result<String, String> {
         *guard = None;
     }
 
-    // Locate scripts
     let sidecar_script = find_sidecar_script()
         .ok_or_else(|| "Could not locate scripts/mlx_sidecar.py".to_string())?;
 
     let socket_path = sidecar_socket_path();
 
-    // Build command
     let uv_bin = std::env::var("HOME")
         .map(|h| format!("{}/Library/Python/3.9/bin/uv", h))
         .unwrap_or_else(|_| "uv".to_string());
@@ -1842,24 +1840,18 @@ fn split_clauses(chunk: &str, sent_range: Range<usize>) -> Vec<Range<usize>> {
             continue;
         }
         let rest = &slice[pos..];
-        let mut matched_sep: Option<&str> = None;
-        for sep in separators {
-            if rest.len() >= sep.len()
+        let matched = separators.iter().any(|sep| {
+            rest.len() >= sep.len()
                 && rest.is_char_boundary(sep.len())
                 && rest[..sep.len()].eq_ignore_ascii_case(sep)
-            {
-                matched_sep = Some(sep);
-                break;
-            }
-        }
-        if let Some(sep) = matched_sep {
+        });
+        if matched {
             let end = pos;
             if !slice[start..end].trim().is_empty() {
                 out.push((sent_range.start + start)..(sent_range.start + end));
             }
-            // Keep leading word of conjunction out if `; `, otherwise skip `, ` so connector stripping handles `and`.
-            let advance = if sep == "; " { 2 } else { 2 };
-            start = pos + advance;
+            // Skip only the "; " or ", "; strip_leading_connectors drops any conjunction left behind.
+            start = pos + 2;
             pos = start;
         } else {
             pos += rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
@@ -2037,7 +2029,6 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
             return true;
         }
     }
-    // Discard non-alphanumeric junk
     if !s.chars().any(|c| c.is_alphanumeric()) {
         return true;
     }
@@ -2065,7 +2056,6 @@ pub fn truncate_noun_phrase(phrase: &str) -> String {
         words.push(word.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.')));
     }
 
-    // Clean up trailing prepositions or conjunctions
     while let Some(last) = words.last() {
         let l_clean = last.to_ascii_lowercase();
         if matches!(l_clean.as_str(), "of" | "in" | "on" | "at" | "to" | "for" | "with" | "by" | "and" | "or" | "the" | "a" | "an" | "even") {
