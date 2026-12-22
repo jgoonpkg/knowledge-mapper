@@ -18,7 +18,7 @@ jobs:
       runs-on: '["ubuntu-latest","macos-latest"]'
 
   mcp-smoke:
-    needs: rust
+    needs: security
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
