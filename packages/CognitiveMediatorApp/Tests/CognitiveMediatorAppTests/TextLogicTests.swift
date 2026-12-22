@@ -101,6 +101,26 @@ final class TextLogicTests: XCTestCase {
         )
     }
 
+    func testStripTOCLinesKeepsProseEndingInANumber() {
+        let page = "Ableton Reference Manual Version 9\nDrag the field to set the tempo to 120\nThe mixer has two sections.\nLoading…\nEach track has a fader.\nSends feed the return tracks.\nReturns have their own effects.\nThe master sums every track."
+        XCTAssertEqual(stripTOCLines(page), page)
+    }
+
+    func testStripTOCLinesRemovesSpacedDotLeaders() {
+        let page = "The mixer has two sections.\nRouting . . . . 14\nEach track has a fader."
+        XCTAssertEqual(stripTOCLines(page), "The mixer has two sections.\nEach track has a fader.")
+    }
+
+    // MARK: - groundedTriples
+
+    func testGroundedTriplesKeepsThoseMentionedInTheText() {
+        let triples = ["Live Set -contains-> Scenes", "Push -part-of-> Studio", "Max -runs-> Devices", "not a triple"]
+        XCTAssertEqual(
+            groundedTriples(triples, in: "Open the live set in your studio."),
+            ["Live Set -contains-> Scenes", "Push -part-of-> Studio"]
+        )
+    }
+
     func testStripTOCLinesReturnsNilForBlankInput() {
         XCTAssertNil(stripTOCLines(""))
         XCTAssertNil(stripTOCLines("  \n\n "))
