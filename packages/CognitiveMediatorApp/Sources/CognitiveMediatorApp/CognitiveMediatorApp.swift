@@ -17,9 +17,22 @@ struct CognitiveMediatorApp: App {
         WindowGroup {
             MainSplitView(state: appState)
                 .frame(minWidth: 960, minHeight: 640)
-                .background(.ultraThinMaterial)
                 .onAppear { appDelegate.appState = appState }
         }
         .windowToolbarStyle(.unified(showsTitle: true))
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("New Query") { appState.startNewQuery() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Save As…") { appState.saveWorkspaceAs() }
+                    .keyboardShortcut("s", modifiers: .command)
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("AI Settings…") { appState.showSettings = true }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 }

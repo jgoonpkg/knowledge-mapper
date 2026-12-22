@@ -31,6 +31,64 @@ struct MainSplitView: View {
         }
     }
 
+    private var searchBar: some View {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkle.magnifyingglass")
+                    .foregroundStyle(.blue)
+                    .font(.title3)
+                
+                TextField(state.useAIExtract ? "Search or query your library..." : "Query your knowledge graph...", text: $state.currentQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(.body, design: .rounded))
+                    .onSubmit {
+                        state.executeQuery()
+                    }
+
+                if let docId = state.selectedDocId,
+                   let doc = state.loadedDocuments.first(where: { $0.id == docId }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.text.fill")
+                            .font(.caption2)
+                        Text(doc.title)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        Button(action: { state.selectedDocId = nil }) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear document scope for \(doc.title)")
+                        .help("Clear document scope")
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.blue.opacity(0.14), in: Capsule())
+                    .foregroundStyle(.blue)
+                }
+
+                Toggle("AI", isOn: $state.useAIExtract)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("Use optional local AI + embedder for extraction and grounded answers")
+
+                if state.isQuerying {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Button("Query") {
+                        state.executeQuery()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                }
+            }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: Capsule())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
     var body: some View {
         NavigationSplitView {
             List {
@@ -41,38 +99,22 @@ struct MainSplitView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(state.loadedDocuments) { doc in
-                            HStack(spacing: 6) {
-                                Button(action: { state.selectDocument(docId: doc.id) }) {
-                                    Label(doc.title, systemImage: "doc.text")
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                        .foregroundColor(state.selectedDocId == doc.id ? .blue : .primary)
-                                }
-                                .buttonStyle(.plain)
-                                Spacer()
-                                Button(action: { state.removeDocument(docId: doc.id) }) {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Remove \(doc.title)")
-                            }
+                            HoverDeleteRow(
+                                title: doc.title, icon: "doc.text", isSelected: state.selectedDocId == doc.id,
+                                deleteIcon: "xmark.circle.fill", deleteLabel: "Remove \(doc.title)",
+                                select: { state.selectDocument(docId: doc.id) },
+                                delete: { state.removeDocument(docId: doc.id) }
+                            )
                         }
                         Button(action: { state.reindexAll() }) {
                             Label("Re-index All", systemImage: "arrow.clockwise")
                                 .font(.caption)
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(.secondary)
                         .disabled(state.isIngesting)
                         .help("Read every document again from its file and rebuild the search index")
                     }
-                }
-
-                Section("AI Servers") {
-                    ServerRow(name: "Chat", health: state.chatHealth)
-                    ServerRow(name: "Embedding", health: state.embedHealth)
                 }
 
                 Section("Query History") {
@@ -82,118 +124,52 @@ struct MainSplitView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(state.chatSessions) { session in
-                            HStack(spacing: 6) {
-                                Button(action: { state.selectChat(id: session.id) }) {
-                                    Label(session.title, systemImage: "bubble.left")
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                        .foregroundColor(state.activeChatId == session.id ? .blue : .primary)
-                                }
-                                .buttonStyle(.plain)
-                                Spacer()
-                                Button(action: { state.deleteChat(id: session.id) }) {
-                                    Image(systemName: "trash")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Delete query \(session.title)")
-                                .help("Delete query permanently")
+                            // The view shows a thread's latest question, so name it by that.
+                            let title = session.messages.last(where: \.isUser)?.text ?? session.title
+                            HoverDeleteRow(
+                                title: title, icon: "clock", isSelected: state.activeChatId == session.id,
+                                deleteIcon: "trash", deleteLabel: "Delete query \(title)",
+                                select: { state.selectChat(id: session.id) },
+                                delete: { state.deleteChat(id: session.id) }
+                            )
+                            .contextMenu {
+                                Button("Delete Query") { state.deleteChat(id: session.id) }
+                                Button("Clear All History") { state.deleteAllChats() }
                             }
                         }
-                        Button(action: { state.deleteAllChats() }) {
-                            Label("Clear All History", systemImage: "trash.slash")
-                                .font(.caption2)
-                                .foregroundStyle(.red)
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
 
+                Section {
+                    AIStatusRows(chat: state.chatHealth, embedding: state.embedHealth)
+                }
             }
             .navigationTitle("Cognitive Mediator")
             .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 360)
         } detail: {
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Image(systemName: "sparkle.magnifyingglass")
-                        .foregroundStyle(.blue)
-                        .font(.title3)
-                    
-                    TextField(state.useAIExtract ? "Search or query your library..." : "Query your knowledge graph...", text: $state.currentQuery)
-                        .textFieldStyle(.plain)
-                        .font(.system(.body, design: .rounded))
-                        .onSubmit {
-                            state.executeQuery()
-                        }
-
-                    if let docId = state.selectedDocId,
-                       let doc = state.loadedDocuments.first(where: { $0.id == docId }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.text.fill")
-                                .font(.caption2)
-                            Text(doc.title)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                            Button(action: { state.selectedDocId = nil }) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption2)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Clear document scope for \(doc.title)")
-                            .help("Clear document scope")
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.blue.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.blue)
-                    }
-
-                    Toggle("AI", isOn: $state.useAIExtract)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .help("Use optional local AI + embedder for extraction and grounded answers")
-
-                    if state.isQuerying {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Button("Query") {
-                            state.executeQuery()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(.regularMaterial)
-                .overlay(Divider(), alignment: .bottom)
-
-                StatusBarView(state: state)
-                
-                HStack(spacing: 0) {
-                    Group {
-                        switch state.selectedTab {
-                        case .graph:
-                            GraphCanvasView(state: state)
-                        case .query:
-                            QueryTraceDetailView(state: state)
-                        case .ingest:
-                            DocumentStudioView(state: state)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    
-                    if state.showInspector {
-                        Divider()
-                        InspectorPaneView(state: state)
-                            .frame(width: 320)
-                            .background(.regularMaterial)
-                            .transition(reduceMotion ? .identity : .move(edge: .trailing))
-                    }
+            Group {
+                switch state.selectedTab {
+                case .graph:
+                    GraphCanvasView(state: state)
+                case .query:
+                    QueryTraceDetailView(state: state)
+                case .ingest:
+                    DocumentStudioView(state: state)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A safe-area bar, so scrolled text fades out beneath it.
+            .safeAreaBar(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    searchBar
+                    StatusBarView(state: state)
+                }
+            }
+        }
+        .inspector(isPresented: $state.showInspector) {
+            InspectorPaneView(state: state)
+                .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for provider in providers {
@@ -232,25 +208,9 @@ struct MainSplitView: View {
                     Label("Open", systemImage: "folder")
                 }
                 .keyboardShortcut("o", modifiers: .command)
-                Button(action: { state.saveWorkspaceAs() }) {
-                    Label("Save As", systemImage: "square.and.arrow.down")
-                }
-                .keyboardShortcut("s", modifiers: .command)
-                Button(action: { showClearConfirmation = true }) {
-                    Label("Clear", systemImage: "trash")
-                }
-                .confirmationDialog("Clear the graph?", isPresented: $showClearConfirmation) {
-                    Button("Clear App Documents") { state.clearGraph() }
-                    Button("Clear Everything, Including MCP Documents", role: .destructive) {
-                        state.clearGraph(includeMCPDocs: true)
-                    }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("Documents added through MCP stay in graph.json unless you clear everything.")
-                }
-                Button(action: { state.showSettings = true }) {
-                    Label("AI Settings", systemImage: "gearshape")
-                }
+            }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button(action: { 
                     if reduceMotion {
                         state.showInspector.toggle()
@@ -262,6 +222,101 @@ struct MainSplitView: View {
                 }) {
                     Label("Toggle Inspector", systemImage: "sidebar.trailing")
                 }
+                Menu {
+                    Button("New Query") { state.startNewQuery() }
+                    Button("Save As…") { state.saveWorkspaceAs() }
+                    Button("AI Settings…") { state.showSettings = true }
+                    Divider()
+                    Button("Clear All History") { state.deleteAllChats() }
+                        .disabled(state.chatSessions.isEmpty)
+                    Button("Clear Graph…") { showClearConfirmation = true }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+            }
+        }
+        .confirmationDialog("Clear the graph?", isPresented: $showClearConfirmation) {
+            Button("Clear App Documents") { state.clearGraph() }
+            Button("Clear Everything, Including MCP Documents", role: .destructive) {
+                state.clearGraph(includeMCPDocs: true)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Documents added through MCP stay in graph.json unless you clear everything.")
+        }
+    }
+}
+
+/// A sidebar row whose delete button appears under the pointer.
+struct HoverDeleteRow: View {
+    let title: String
+    let icon: String
+    let isSelected: Bool
+    let deleteIcon: String
+    let deleteLabel: String
+    let select: () -> Void
+    let delete: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: select) {
+                Label(title, systemImage: icon)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .foregroundColor(isSelected ? .accentColor : .primary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAction(named: Text(deleteLabel), delete)
+            Spacer()
+            Button(action: delete) {
+                Image(systemName: deleteIcon)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
+            .accessibilityLabel(deleteLabel)
+            .help(deleteLabel)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .contextMenu { Button(deleteLabel, action: delete) }
+    }
+}
+
+/// One line while both servers are well; the two rows on request or when something is wrong.
+struct AIStatusRows: View {
+    let chat: ServerHealth
+    let embedding: ServerHealth
+    @State private var expanded = false
+
+    var body: some View {
+        let summary = serverSummary(chat: chat, embedding: embedding)
+        let color: Color
+        switch summary.level {
+        case .ready: color = .green
+        case .checking: color = .gray
+        case .warning: color = .orange
+        case .error: color = .red
+        }
+        let open = expanded || summary.needsAttention
+        return Group {
+            Button(action: { expanded.toggle() }) {
+                HStack(spacing: 6) {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(summary.text)
+                    Spacer()
+                }
+                .font(.caption)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "Server details shown" : "Shows server details")
+            if open {
+                ServerRow(name: "Chat", health: chat)
+                ServerRow(name: "Embedding", health: embedding)
             }
         }
     }
@@ -296,40 +351,57 @@ struct ServerRow: View {
 struct StatusBarView: View {
     @ObservedObject var state: AppState
 
+    private var message: String? {
+        guard let message = state.ingestionMessage, state.isIngesting || statusLifetime(message) != 0 else { return nil }
+        return message
+    }
+
     var body: some View {
-        if state.isIngesting || state.ingestionMessage != nil || state.importWarning != nil {
-            HStack(alignment: .top, spacing: 10) {
-                if state.isIngesting { ProgressView().controlSize(.small) }
-                VStack(alignment: .leading, spacing: 2) {
-                    if let message = state.ingestionMessage {
-                        Text(message).foregroundStyle(.secondary)
-                    }
-                    if let warning = state.importWarning {
-                        Text(warning).foregroundStyle(.orange)
-                    }
+        VStack(spacing: 0) {
+            if state.isIngesting || message != nil || state.importWarning != nil {
+                banner
+            }
+        }
+        // Routine notices clear themselves; warnings and errors wait to be dismissed.
+        .task(id: "\(state.isIngesting) \(state.ingestionMessage ?? "")") {
+            guard !state.isIngesting, let current = state.ingestionMessage,
+                  let lifetime = statusLifetime(current), lifetime > 0 else { return }
+            try? await Task.sleep(nanoseconds: UInt64(lifetime * 1_000_000_000))
+            if !Task.isCancelled && state.ingestionMessage == current { state.ingestionMessage = nil }
+        }
+    }
+
+    private var banner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if state.isIngesting { ProgressView().controlSize(.small) }
+            VStack(alignment: .leading, spacing: 2) {
+                if let message {
+                    Text(message).foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .textSelection(.enabled)
-                Spacer()
-                if state.isIngesting {
-                    Button("Stop") { state.cancelIngestion() }
-                        .controlSize(.small)
-                } else {
-                    Button(action: {
-                        state.ingestionMessage = nil
-                        state.importWarning = nil
-                    }) {
-                        Image(systemName: "xmark")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss status")
+                if let warning = state.importWarning {
+                    Text(warning).foregroundStyle(.orange)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            .background(.regularMaterial)
-            .overlay(Divider(), alignment: .bottom)
+            .font(.caption)
+            .textSelection(.enabled)
+            Spacer()
+            if state.isIngesting {
+                Button("Stop") { state.cancelIngestion() }
+                    .controlSize(.small)
+                    .buttonStyle(.glass)
+            } else {
+                Button(action: {
+                    state.ingestionMessage = nil
+                    state.importWarning = nil
+                }) {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss status")
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 }
 
@@ -339,32 +411,15 @@ struct InspectorPaneView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if !state.latestSemanticExcerpts.isEmpty {
+                // The query view lists these under its answer.
+                if !state.latestSemanticExcerpts.isEmpty && state.selectedTab != .query {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Semantic Excerpts (\(state.latestSemanticExcerpts.count))")
                             .font(.headline)
 
                         ForEach(state.latestSemanticExcerpts) { excerpt in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(excerpt.docTitle)
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.blue)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if let page = excerpt.page {
-                                        Text("p. \(page)")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Text(excerpt.text)
-                                    .font(.caption)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(6)
-                            }
-                            .padding(10)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            ExcerptRow(source: excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle,
+                                       text: excerpt.text, lineLimit: 6)
                         }
                     }
                     Divider()
@@ -387,29 +442,7 @@ struct InspectorPaneView: View {
                     
                     Divider()
                     
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Source Attributions (\(node.attributions.count))")
-                            .font(.headline)
-                        
-                        ForEach(Array(node.attributions.enumerated()), id: \.offset) { _, span in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(span.docId)
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("Line \(span.line)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text("\"\(span.excerpt)\"")
-                                    .font(.subheadline)
-                                    .italic()
-                            }
-                            .padding(10)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
+                    NodeDetails(state: state, node: node)
                 } else {
                     VStack(spacing: 8) {
                         Image(systemName: "circle.dotted")
@@ -431,167 +464,48 @@ struct InspectorPaneView: View {
     }
 }
 
-struct QueryTraceDetailView: View {
+struct NodeDetails: View {
     @ObservedObject var state: AppState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let node: NodeBridge
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if !state.chatMessages.isEmpty {
-                        HStack {
-                            Label(
-                                state.useAIExtract ? "Evidence Trace" : "Deterministic Graph Trace",
-                                systemImage: state.useAIExtract ? "text.magnifyingglass" : "point.3.connected.trianglepath.dotted"
-                            ).font(.headline).foregroundStyle(.secondary)
-                            Spacer()
-                            Button(action: { state.copyTraceAsMarkdown() }) {
-                                Label("Copy Markdown", systemImage: "doc.on.doc")
-                            }.buttonStyle(.bordered).controlSize(.small)
-                            Button(action: { state.clearChat() }) {
-                                Label("New Query", systemImage: "plus.bubble")
-                            }.buttonStyle(.bordered).controlSize(.small)
-                        }
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(state.chatMessages) { msg in
-                                if msg.isUser {
-                                    HStack {
-                                        Spacer(minLength: 60)
-                                        VStack(alignment: .trailing, spacing: 4) {
-                                            if let scope = msg.scopeTitle {
-                                                Text("Scoped: \(scope)").font(.caption2).foregroundStyle(.secondary)
-                                            }
-                                            Text(msg.text)
-                                                .font(.body)
-                                                .padding(.horizontal, 14).padding(.vertical, 10)
-                                                .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
-                                                .textSelection(.enabled)
-                                        }
-                                    }
-                                } else {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack {
-                                            Label(
-                                                msg.note == "Deterministic Graph" ? "Deterministic Answer" : "Local AI Grounded Answer",
-                                                systemImage: msg.note == "Deterministic Graph" ? "point.3.connected.trianglepath.dotted" : "cpu"
-                                            ).font(.caption.weight(.semibold)).foregroundStyle(.teal)
-                                            Spacer()
-                                            if let note = msg.note { Text(note).font(.caption2).foregroundStyle(.secondary) }
-                                        }
-                                        Text(msg.text).font(.body).textSelection(.enabled)
-                                    }
-                                    .padding(14)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.teal.opacity(0.25), lineWidth: 1))
-                                }
+        let connections = state.connections(of: node.id)
+        if !connections.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Connections (\(connections.count))")
+                    .font(.headline)
+                    .padding(.bottom, 4)
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(connections) { connection in
+                        Button(action: { state.jump(to: connection.node) }) {
+                            HStack(spacing: 6) {
+                                Text(connection.node.label).lineLimit(1)
+                                Spacer()
+                                Text(connection.relations)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
                             }
-                        }.id("chatBottom")
-                    }
-
-                    if state.canTryAnywayQuestion != nil {
-                        HStack(spacing: 10) {
-                            Text("Gate blocked LLM call to prevent guessing.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Try anyway") {
-                                state.tryAnywayWithLocalAI()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .font(.callout)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
                         }
-                        .padding(10)
-                        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .buttonStyle(.plain)
                     }
-
-                    if let rTrace = state.latestRetrievalTrace {
-                        DisclosureGroup(
-                            "Retrieval Trace · \(rTrace.excerptsKept) excerpts · gate \(rTrace.gatePassed ? "PASS" : "FAIL") (\(rTrace.topScore.map { String(format: "%.3f", $0) } ?? "n/a"))",
-                            isExpanded: $state.showRetrievalTrace
-                        ) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Embed: \(rTrace.embedStatus) (\(rTrace.embedMs) ms) · Chunks: \(rTrace.chunksEmbedded)/\(rTrace.chunksTotal)")
-                                Text("Router: \(rTrace.routerStatus)\(rTrace.routerScope.map { " -> \($0)" } ?? "") (\(rTrace.routerMs) ms) · Gate: \(String(format: "%.2f", rTrace.gateThreshold))")
-                                Text("Timings: retrieval \(rTrace.retrievalMs) ms · llm \(rTrace.llmMs) ms")
-                                if !rTrace.topDocs.isEmpty {
-                                    ForEach(rTrace.topDocs) { d in
-                                        Text("  • \(d.docTitle): top \(String(format: "%.3f", d.topScore)), kept \(d.keptCount)")
-                                    }
-                                }
-                            }
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 6)
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .padding(10)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    }
-
-                    if let trace = state.latestTrace {
-                        if state.useAIExtract {
-                            DisclosureGroup("Cognitive Trace (\(trace.matchedTriples.count) Triples · \(trace.tracePath.count) Spans)", isExpanded: $state.showTraceDetails) {
-                                traceDetailsContent(trace: trace).padding(.top, 10)
-                            }.font(.headline).padding(12).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                        } else {
-                            traceDetailsContent(trace: trace)
-                        }
-                    } else if let error = state.queryError, state.chatMessages.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.orange)
-                            Text("Query Failed").font(.headline)
-                            Text(error).font(.caption).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity).padding(.top, 40)
-                    } else if state.chatMessages.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: state.useAIExtract ? "bubble.left.and.bubble.right" : "magnifyingglass").font(.largeTitle).foregroundStyle(.secondary)
-                            Text(state.useAIExtract ? "Run a Query" : "No Active Query").font(.headline)
-                            Text("Query your loaded documents above to inspect grounded page citations, matched triples, and graph evidence traces.")
-                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        }.frame(maxWidth: .infinity).padding(.top, 40)
-                    }
-                }.padding(24)
-            }
-            .onChange(of: state.chatMessages.count) { _ in
-                if reduceMotion {
-                    proxy.scrollTo("chatBottom", anchor: .bottom)
-                } else {
-                    withAnimation { proxy.scrollTo("chatBottom", anchor: .bottom) }
                 }
             }
+            Divider()
         }
-    }
 
-    @ViewBuilder
-    private func traceDetailsContent(trace: QueryTraceBridge) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Matched Knowledge Graph Triples").font(.headline)
-                ForEach(Array(trace.matchedTriples.enumerated()), id: \.offset) { _, triple in
-                    HStack {
-                        Text(triple.source).bold()
-                        Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
-                        Text(triple.relation).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.purple.opacity(0.15), in: Capsule()).foregroundStyle(.purple)
-                        Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
-                        Text(triple.target).bold()
-                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                }
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Deterministic Evidence Trail (\(trace.tracePath.count) Spans)").font(.headline)
-                ForEach(Array(trace.tracePath.enumerated()), id: \.offset) { idx, span in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Label("Evidence #\(idx + 1)", systemImage: "quote.opening").font(.caption.bold()).foregroundStyle(.blue)
-                            Spacer()
-                            Text("\(span.docId) : Line \(span.line)").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Text(span.excerpt).font(.body)
-                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Source Attributions (\(node.attributions.count))")
+                .font(.headline)
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(passages(node.attributions, in: state.loadedDocuments)) { passage in
+                    ExcerptRow(source: passage.source, text: passage.text, lineLimit: nil)
                 }
             }
         }
@@ -622,7 +536,6 @@ struct DocumentStudioView: View {
             TextEditor(text: $state.ingestedContent)
                 .font(.system(.body, design: .monospaced))
                 .padding(8)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2), lineWidth: 1))
         }
         .padding(20)

@@ -1,10 +1,10 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
     name: "CognitiveMediatorApp",
     platforms: [
-        .macOS(.v13)
+        .macOS(.v26)
     ],
     dependencies: [
         .package(path: "../CognitiveMediatorCore")
@@ -32,5 +32,7 @@ let package = Package(
             name: "CognitiveMediatorAppTests",
             dependencies: ["CognitiveMediatorApp", "CognitiveMediatorLogic"]
         )
-    ]
+    ],
+    // Tools 6.2 is needed for .v26; the code stays in the Swift 5 language mode.
+    swiftLanguageModes: [.v5]
 )

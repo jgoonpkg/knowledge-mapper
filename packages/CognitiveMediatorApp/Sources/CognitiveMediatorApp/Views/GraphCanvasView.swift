@@ -7,6 +7,7 @@ struct GraphCanvasView: View {
     @ObservedObject var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var dragState = NodeDragTracker()
+    @State private var regions = CanvasRegions()
 
     private func withMotion(_ animation: Animation, _ action: () -> Void) {
         if reduceMotion {
@@ -23,6 +24,25 @@ struct GraphCanvasView: View {
             return "\(kind), \(connectionsText)"
         }
         return connectionsText
+    }
+
+    /// Where the canvas is uncovered and where the controls sit, for the scroll and pan monitors.
+    private final class CanvasRegions {
+        let visible = NSView()
+        let controls = NSView()
+
+        func isOnCanvas(_ event: NSEvent) -> Bool {
+            func holds(_ view: NSView) -> Bool {
+                event.window === view.window && view.bounds.contains(view.convert(event.locationInWindow, from: nil))
+            }
+            return holds(visible) && !holds(controls)
+        }
+    }
+
+    private struct Probe: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
     private final class NodeDragTracker: ObservableObject {
@@ -80,7 +100,9 @@ struct GraphCanvasView: View {
                 $0.label.lowercased().contains(filter) || ($0.kind?.lowercased().contains(filter) ?? false)
             }.map(\.id)
         }
-        let ids = shownNodeIDs(state.graphIndex, hideUnconnected: true, focus: focus)
+        var ids = shownNodeIDs(state.graphIndex, hideUnconnected: true, focus: focus)
+        // Every direct neighbour of the selection, even past the limit around it.
+        if let id = state.selectedNode?.id { ids.formUnion(state.graphIndex.neighbours[id] ?? []) }
         return state.nodes.filter { ids.contains($0.id) }
     }
 
@@ -112,30 +134,33 @@ struct GraphCanvasView: View {
         let shownIDs = Set(shown.map(\.id))
         let kinds = Dictionary(state.nodes.map { ($0.id, $0.kind ?? "") }, uniquingKeysWith: { first, _ in first })
 
+        let labels = Dictionary(state.nodes.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+
         GeometryReader { geo in
             ZStack {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RadialGradient(
-                            colors: [Color.accentColor.opacity(0.08), Color.clear],
-                            center: .center,
-                            startRadius: 50,
-                            endRadius: 500
-                        )
-                    )
+                GeometryReader { full in
+                // The uncovered area's corner, in the edge-to-edge canvas.
+                let origin = CGPoint(x: geo.frame(in: .global).minX - full.frame(in: .global).minX,
+                                     y: geo.frame(in: .global).minY - full.frame(in: .global).minY)
+                ZStack {
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.08), Color.clear],
+                    center: .center,
+                    startRadius: 50,
+                    endRadius: 500
+                )
 
                 Canvas { context, size in
-                    let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                    let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
                     let scale = max(state.canvasScale, minScale)
                     let offset = state.canvasOffset
-                    context.translateBy(x: center.x + offset.width, y: center.y + offset.height)
+                    context.translateBy(x: origin.x + center.x + offset.width, y: origin.y + center.y + offset.height)
                     context.scaleBy(x: scale, y: scale)
                     context.translateBy(x: -center.x, y: -center.y)
 
                     let view = CGRect(
-                        x: center.x - (center.x + offset.width) / scale,
-                        y: center.y - (center.y + offset.height) / scale,
+                        x: center.x - (origin.x + center.x + offset.width) / scale,
+                        y: center.y - (origin.y + center.y + offset.height) / scale,
                         width: size.width / scale, height: size.height / scale
                     )
                     // Dots keep the same size on screen at any zoom.
@@ -210,13 +235,39 @@ struct GraphCanvasView: View {
                             context.stroke(Path(ellipseIn: dotRect.insetBy(dx: -2.5, dy: -2.5)), with: .color(ringColor), lineWidth: 2)
                         }
 
-                        let mustShowLabel = (!filterText.isEmpty && matchesFilter) || isSelected || isNeighbor || isMatched
-                        if mustShowLabel || (showAllLabels && !isDimmed) {
+                        let mustShowLabel = (!filterText.isEmpty && matchesFilter) || isMatched
+                        if !isSelected && !isNeighbor && (mustShowLabel || (showAllLabels && !isDimmed)) {
                             let labelPos = CGPoint(x: pos.x, y: pos.y + radius + 8)
                             let labelText = Text(node.label)
-                                .font(.system(size: isSelected ? 12 : 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
                                 .foregroundColor(isDimmed ? .secondary.opacity(0.3) : .primary)
                             context.draw(labelText, at: labelPos, anchor: .center)
+                        }
+                    }
+
+                    // The selection and its neighbours are named at any zoom, on top of everything else.
+                    if let selectedID {
+                        var used: [CGRect] = []
+                        let named = [selectedID] + (state.graphIndex.neighbours[selectedID] ?? [])
+                        for id in named {
+                            guard shownIDs.contains(id), let pos = state.nodePositions[id], visible.contains(pos),
+                                  let label = labels[id] else { continue }
+                            let isSelected = id == selectedID
+                            let points = isSelected ? max(12, 13 / scale) : max(10, 11 / scale)
+                            let text = context.resolve(Text(label)
+                                .font(.system(size: points, weight: isSelected ? .bold : .medium, design: .rounded))
+                                .foregroundColor(.primary))
+                            let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
+                            let gap = max(9, 9 / scale) + size.height / 2
+                            // Below the dot, or above it or further down if another name is there.
+                            let spots = [gap, -gap, gap + size.height, -gap - size.height].map {
+                                CGRect(x: pos.x - size.width / 2, y: pos.y + $0 - size.height / 2, width: size.width, height: size.height)
+                            }
+                            let box = spots.first { spot in !used.contains { $0.intersects(spot) } } ?? spots[0]
+                            used.append(box)
+                            context.fill(Path(roundedRect: box.insetBy(dx: -3 / scale, dy: 0), cornerRadius: 4 / scale),
+                                         with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.8)))
+                            context.draw(text, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
                         }
                     }
 
@@ -244,7 +295,7 @@ struct GraphCanvasView: View {
                             let hitRadius = 20.0 / max(state.canvasScale, minScale)
                             if dragState.activeNodeID == nil,
                                abs(val.translation.width) < 4, abs(val.translation.height) < 4,
-                               let hit = nearestNode(in: shown, to: toCanvas(val.startLocation, in: geo.size), maxDist: hitRadius),
+                               let hit = nearestNode(in: shown, to: toCanvas(CGPoint(x: val.startLocation.x - origin.x, y: val.startLocation.y - origin.y), in: geo.size), maxDist: hitRadius),
                                let pos = state.nodePositions[hit.id] {
                                 dragState.activeNodeID = hit.id
                                 dragState.startPos = pos
@@ -262,10 +313,10 @@ struct GraphCanvasView: View {
                             let moved = hypot(val.translation.width, val.translation.height)
                             if moved < 5 {
                                 let hitRadius = 22.0 / max(state.canvasScale, minScale)
-                                if let hit = nearestNode(in: shown, to: toCanvas(val.location, in: geo.size), maxDist: hitRadius) {
+                                if let hit = nearestNode(in: shown, to: toCanvas(CGPoint(x: val.location.x - origin.x, y: val.location.y - origin.y), in: geo.size), maxDist: hitRadius) {
                                     withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                        state.selectedNode = hit
                                         state.showInspector = true
+                                        state.jump(to: hit)
                                     }
                                 } else {
                                     withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
@@ -294,8 +345,8 @@ struct GraphCanvasView: View {
                     ForEach(visibleNodes.prefix(300), id: \.id) { node in
                         Button(node.label) {
                             withMotion(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                state.selectedNode = node
                                 state.showInspector = true
+                                state.jump(to: node)
                             }
                         }
                         .accessibilityLabel(node.label)
@@ -303,11 +354,13 @@ struct GraphCanvasView: View {
                         .accessibilityAddTraits(selectedID == node.id ? .isSelected : [])
                     }
                 }
+                }
+                }
+                .ignoresSafeArea()
 
                 if state.nodes.isEmpty && state.isBuildingGraph {
                     ProgressView("Building the graph…")
                         .padding(24)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else if state.nodes.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "doc.badge.plus").font(.system(size: 36)).foregroundStyle(.secondary)
@@ -316,14 +369,12 @@ struct GraphCanvasView: View {
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 320)
                     }
                     .padding(24)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
                 if shown.isEmpty && !state.nodes.isEmpty {
                     Text("No connected nodes. Turn off “Hide unconnected nodes” in Settings to see all \(state.nodes.count).")
                         .font(.caption)
                         .padding(16)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
                 if !shown.isEmpty {
@@ -338,50 +389,37 @@ struct GraphCanvasView: View {
                     }
                     .font(.caption)
                     .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .allowsHitTesting(false)
                 }
 
-                VStack {
+                VStack(spacing: 6) {
                     Spacer()
-                    HStack(spacing: 12) {
-                        Button(action: { state.canvasSize = geo.size; arrangeNodes(in: geo.size, keepPlaced: false) }) {
-                            Label("Auto Layout", systemImage: "sparkles")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.blue.opacity(0.8))
-
-                        Button(action: {
-                            withMotion(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                state.canvasScale = 1.0
-                                state.canvasOffset = .zero
-                                state.lastScale = 1.0
-                                state.lastPanOffset = .zero
+                    VStack(spacing: 6) {
+                        GlassEffectContainer(spacing: 8) {
+                            // Icon-only reset for when the inspector leaves less room.
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) {
+                                    autoLayoutButton(geo.size)
+                                    resetButton(iconOnly: false)
+                                    filterField(width: 140)
+                                }
+                                HStack(spacing: 8) {
+                                    autoLayoutButton(geo.size)
+                                    resetButton(iconOnly: true)
+                                    filterField(width: 90)
+                                }
                             }
-                        }) {
-                            Label("Reset View", systemImage: "arrow.counterclockwise")
                         }
-                        .buttonStyle(.bordered)
-
-                        TextField("Filter nodes...", text: $state.nodeFilter)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 140)
-
-                        Text(shown.count == state.nodes.count
-                             ? "\(shown.count) nodes • \(state.edges.count) edges"
-                             : "\(shown.count) of \(state.nodes.count) nodes • \(state.edges.count) edges")
-                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                        countLabel(graphCountText(shown: shown.count, total: state.nodes.count, edges: state.edges.count))
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.15), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.15), radius: 10, y: 5)
-                    .padding(.bottom, 20)
+                    .background(Probe(view: regions.controls))
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 12)
                 }
             }
-            .clipped()
+            .background(Probe(view: regions.visible))
             .onHover { hovering in state.isHoveringCanvas = hovering }
             .onDisappear {
                 if let monitor = state.scrollMonitor { NSEvent.removeMonitor(monitor); state.scrollMonitor = nil }
@@ -390,15 +428,12 @@ struct GraphCanvasView: View {
             .onAppear {
                 if state.scrollMonitor == nil {
                     state.scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-                        guard state.selectedTab == .graph, !state.showSettings, let win = event.window else { return event }
-                        let loc = event.locationInWindow
-                        let inGraphArea = loc.x > 220 && loc.x < (state.showInspector ? win.frame.width - 320 : win.frame.width) && loc.y > 75 && loc.y < win.frame.height - 95
-                        guard inGraphArea else { return event }
+                        guard state.selectedTab == .graph, !state.showSettings, regions.isOnCanvas(event) else { return event }
                         let dy = event.scrollingDeltaY
                         if dy != 0 {
                             let factor = event.hasPreciseScrollingDeltas ? 0.004 : 0.04
                             let next = max(minScale, min(3.5, state.canvasScale * (1.0 + dy * factor)))
-                            DispatchQueue.main.async { state.canvasScale = next; state.lastScale = next }
+                            DispatchQueue.main.async { state.framedNodeID = nil; state.canvasScale = next; state.lastScale = next }
                         }
                         return nil
                     }
@@ -407,12 +442,7 @@ struct GraphCanvasView: View {
                     state.panMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { event in
                         switch event.type {
                         case .leftMouseDown:
-                            if state.selectedTab == .graph && !state.showSettings,
-                               let win = event.window,
-                               event.locationInWindow.x > 220,
-                               event.locationInWindow.x < (state.showInspector ? win.frame.width - 320 : win.frame.width),
-                               event.locationInWindow.y > 80,
-                               event.locationInWindow.y < win.frame.height - 95 {
+                            if state.selectedTab == .graph && !state.showSettings, regions.isOnCanvas(event) {
                                 state.panDragOrigin = event.locationInWindow
                                 state.lastPanOffset = state.canvasOffset
                             } else {
@@ -424,6 +454,7 @@ struct GraphCanvasView: View {
                             let dy = event.locationInWindow.y - origin.y
                             if abs(dx) > 3 || abs(dy) > 3 {
                                 DispatchQueue.main.async {
+                                    state.framedNodeID = nil
                                     state.canvasOffset = CGSize(width: state.lastPanOffset.width + dx, height: state.lastPanOffset.height - dy)
                                 }
                             }
@@ -435,29 +466,82 @@ struct GraphCanvasView: View {
                         return event
                     }
                 }
-                arrangeNodes(in: geo.size)
             }
-            .onChange(of: state.nodes.count) { _ in arrangeNodes(in: geo.size) }
+            // Reported by layout itself. `onChange(of: geo.size)` can miss the size the window
+            // settles at, which left the graph unplaced and blank.
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                state.canvasSize = size
+                arrangeNodes(in: size)
+                state.frameSelection()
+            }
+            .onChange(of: state.nodes.count) { arrangeNodes(in: state.canvasSize) }
             // Hidden nodes are never placed, so place any that come into view.
-            .onChange(of: shownIDs) { _ in arrangeNodes(in: geo.size) }
-            .onChange(of: geo.size) { newSize in
-                state.canvasSize = newSize
-                if state.nodePositions.isEmpty {
-                    arrangeNodes(in: newSize)
-                }
-            }
+            .onChange(of: shownIDs) { arrangeNodes(in: state.canvasSize) }
             .gesture(
                 MagnificationGesture()
-                    .onChanged { val in state.canvasScale = max(minScale, min(3.5, state.lastScale * val)) }
+                    .onChanged { val in
+                        state.framedNodeID = nil
+                        state.canvasScale = max(minScale, min(3.5, state.lastScale * val))
+                    }
                     .onEnded { _ in state.lastScale = state.canvasScale }
             )
         }
     }
 
+    private func autoLayoutButton(_ size: CGSize) -> some View {
+        Button(action: { state.canvasSize = size; arrangeNodes(in: size, keepPlaced: false) }) {
+            Label("Auto Layout", systemImage: "sparkles")
+        }
+        .buttonStyle(.glass)
+        .fixedSize()
+    }
+
+    private func resetButton(iconOnly: Bool) -> some View {
+        Button(action: {
+            withMotion(.spring(response: 0.35, dampingFraction: 0.8)) {
+                state.framedNodeID = nil
+                state.canvasScale = 1.0
+                state.canvasOffset = .zero
+                state.lastScale = 1.0
+                state.lastPanOffset = .zero
+            }
+        }) {
+            if iconOnly {
+                Image(systemName: "arrow.counterclockwise")
+            } else {
+                Label("Reset View", systemImage: "arrow.counterclockwise")
+            }
+        }
+        .buttonStyle(.glass)
+        .fixedSize()
+        .help("Reset View")
+        .accessibilityLabel("Reset View")
+    }
+
+    private func filterField(width: CGFloat) -> some View {
+        TextField("Filter nodes...", text: $state.nodeFilter)
+            .textFieldStyle(.plain)
+            .frame(width: width)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .glassEffect(.regular.interactive(), in: Capsule())
+    }
+
+    private func countLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.9), in: Capsule())
+    }
+
     private func arrangeNodes(in size: CGSize, keepPlaced: Bool = true) {
         let nodes = shownNodes()
         let count = nodes.count
-        guard count > 0, size.width > 40, size.height > 40 else { return }
+        guard count > 0, size.width > 200, size.height > 200 else { return }
         if keepPlaced && nodes.allSatisfy({ state.nodePositions[$0.id] != nil }) { return }
         // Best-connected first, so they sit in the middle of the spiral and get first pick of room.
         let graph = state.graphIndex
@@ -485,6 +569,9 @@ struct GraphCanvasView: View {
         let ids = Set(nodes.map(\.id))
         let fixed = keepPlaced ? state.nodePositions.filter { ids.contains($0.key) }.mapValues { CGPoint(x: $0.x, y: $0.y + drop) } : [:]
         let spaced = spacedOut(boxes, fixed: fixed).mapValues { CGPoint(x: $0.x, y: $0.y - drop) }
-        withMotion(.spring(response: 0.5, dampingFraction: 0.78)) { state.nodePositions = spaced }
+        withMotion(.spring(response: 0.5, dampingFraction: 0.78)) {
+            state.nodePositions = spaced
+            state.frameSelection()
+        }
     }
 }
