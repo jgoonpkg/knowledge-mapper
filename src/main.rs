@@ -235,7 +235,7 @@ impl KnowledgeMapperApp {
             return;
         }
         for file in dropped {
-            let Some(path) = file.path else { continue };
+            let path = file.path().to_path_buf();
             let ext = path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -786,18 +786,18 @@ impl KnowledgeMapperApp {
         }
     }
 
-    fn render_top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("top_toolbar")
+    fn render_top_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("top_toolbar")
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(egui::Color32::from_rgb(20, 23, 31))
-                    .inner_margin(egui::Margin::symmetric(18.0, 10.0))
+                    .inner_margin(egui::Margin::symmetric(18, 10))
                     .stroke(egui::Stroke::new(
                         1.0_f32,
                         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 20),
                     )),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Cognitive Mediator")
@@ -924,7 +924,7 @@ impl KnowledgeMapperApp {
                 } else {
                     egui::Color32::from_rgb(10, 132, 255)
                 })
-                .rounding(egui::Rounding::same(10.0));
+                .corner_radius(egui::CornerRadius::same(10));
 
                 if ui.add_enabled(!self.is_extracting, primary).clicked() {
                     self.ingest_current_document();
@@ -935,7 +935,7 @@ impl KnowledgeMapperApp {
                             .color(egui::Color32::from_rgb(255, 120, 120))
                             .strong()
                     )
-                    .rounding(egui::Rounding::same(8.0));
+                    .corner_radius(egui::CornerRadius::same(8));
                     if ui.add(cancel_btn).clicked() {
                         self.cancel_current_extraction();
                     }
@@ -951,7 +951,7 @@ impl KnowledgeMapperApp {
                             .color(egui::Color32::from_rgb(163, 114, 255))
                             .strong()
                     )
-                    .rounding(egui::Rounding::same(8.0));
+                    .corner_radius(egui::CornerRadius::same(8));
                     if ui.add(re_btn).on_hover_text("Wipes noisy heuristic triples and re-extracts the document cleanly with local Apple Silicon MLX GPU acceleration.").clicked() {
                         self.extractor_config.backend = ExtractorBackend::PureMlx;
                         if self.extractor_config.mlx_model_path.trim().is_empty() {
@@ -1095,7 +1095,7 @@ impl KnowledgeMapperApp {
                         .color(egui::Color32::WHITE),
                 )
                 .fill(egui::Color32::from_rgb(10, 132, 255))
-                .rounding(egui::Rounding::same(10.0));
+                .corner_radius(egui::CornerRadius::same(10));
                 if ui.add(ask_btn).clicked()
                     || (q_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                 {
@@ -1149,10 +1149,10 @@ impl KnowledgeMapperApp {
         });
 
         ui.add_space(8.0);
-        egui::Frame::none()
+        egui::Frame::NONE
             .fill(egui::Color32::from_rgba_unmultiplied(24, 27, 36, 230))
-            .rounding(egui::Rounding::same(14.0))
-            .inner_margin(egui::Margin::same(4.0))
+            .corner_radius(egui::CornerRadius::same(14))
+            .inner_margin(egui::Margin::same(4))
             .stroke(egui::Stroke::new(
                 1.0_f32,
                 egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22),
@@ -1265,10 +1265,11 @@ impl KnowledgeMapperApp {
             rect,
             12.0,
             egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(100, 150, 255, 45)),
+            egui::StrokeKind::Middle,
         );
 
         if response.hovered() {
-            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            let scroll = ui.input(|i| i.smooth_scroll_delta().y);
             if scroll.abs() > 0.1 {
                 self.canvas.zoom = (self.canvas.zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.5);
             }
@@ -1891,7 +1892,7 @@ impl KnowledgeMapperApp {
                                 .color(egui::Color32::WHITE),
                         )
                         .fill(egui::Color32::from_rgb(10, 132, 255))
-                        .rounding(egui::Rounding::same(8.0)),
+                        .corner_radius(egui::CornerRadius::same(8)),
                     )
                     .clicked()
                 {
@@ -1955,35 +1956,36 @@ impl KnowledgeMapperApp {
 }
 
 impl eframe::App for KnowledgeMapperApp {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.cancel_flag.store(true, Ordering::SeqCst);
         shutdown_sidecar();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         self.process_async_messages();
         if self.is_extracting || self.is_testing_ollama || self.is_testing_mlx {
             ctx.request_repaint();
         }
         self.handle_dropped_files(ctx);
         self.handle_shortcuts(ctx);
-        self.render_top_bar(ctx);
+        self.render_top_bar(ui);
 
-        egui::SidePanel::left("macos_sidebar")
+        egui::Panel::left("macos_sidebar")
             .resizable(true)
-            .default_width(235.0)
-            .min_width(190.0)
-            .max_width(320.0)
+            .default_size(235.0)
+            .min_size(190.0)
+            .max_size(320.0)
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(egui::Color32::from_rgb(24, 27, 36))
-                    .inner_margin(egui::Margin::same(12.0))
+                    .inner_margin(egui::Margin::same(12))
                     .stroke(egui::Stroke::new(
                         1.0_f32,
                         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 18),
                     )),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("DOCUMENTS")
@@ -2043,7 +2045,7 @@ impl eframe::App for KnowledgeMapperApp {
                                                 egui::Color32::TRANSPARENT
                                             })
                                             .stroke(egui::Stroke::NONE)
-                                            .rounding(egui::Rounding::same(8.0));
+                                            .corner_radius(egui::CornerRadius::same(8));
 
                                             if ui
                                                 .add_sized([ui.available_width(), 26.0], row_btn)
@@ -2076,17 +2078,17 @@ impl eframe::App for KnowledgeMapperApp {
                 }
             });
 
-        egui::TopBottomPanel::bottom("status_bar")
+        egui::Panel::bottom("status_bar")
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(egui::Color32::from_rgb(20, 23, 31))
-                    .inner_margin(egui::Margin::symmetric(16.0, 6.0))
+                    .inner_margin(egui::Margin::symmetric(16, 6))
                     .stroke(egui::Stroke::new(
                         1.0_f32,
                         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16),
                     )),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Status:").strong().size(12.0));
                     let status = match &self.save_error {
@@ -2099,11 +2101,11 @@ impl eframe::App for KnowledgeMapperApp {
 
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(egui::Color32::from_rgb(19, 22, 29))
-                    .inner_margin(egui::Margin::same(14.0)),
+                    .inner_margin(egui::Margin::same(14)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 self.render_right_panel(ui);
             });
     }
@@ -2239,27 +2241,27 @@ fn main() -> Result<(), eframe::Error> {
 }
 
 fn glass_card_frame() -> egui::Frame {
-    egui::Frame::none()
+    egui::Frame::NONE
         .fill(egui::Color32::from_rgba_unmultiplied(28, 32, 42, 225))
-        .rounding(egui::Rounding::same(16.0))
-        .inner_margin(egui::Margin::same(14.0))
+        .corner_radius(egui::CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(14))
         .stroke(egui::Stroke::new(
             1.0_f32,
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26),
         ))
         .shadow(egui::Shadow {
-            offset: egui::vec2(0.0, 6.0),
-            blur: 18.0,
-            spread: 0.0,
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
             color: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90),
         })
 }
 
 fn pill_badge(ui: &mut egui::Ui, text: &str, fill: egui::Color32, text_color: egui::Color32) {
-    egui::Frame::none()
+    egui::Frame::NONE
         .fill(fill)
-        .rounding(egui::Rounding::same(99.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+        .corner_radius(egui::CornerRadius::same(99))
+        .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).size(12.0).strong().color(text_color));
         });
@@ -2285,7 +2287,7 @@ fn segmented_tab(
     let btn = egui::Button::new(egui::RichText::new(label).size(12.5).strong().color(text_color))
         .fill(fill)
         .stroke(egui::Stroke::NONE)
-        .rounding(egui::Rounding::same(10.0));
+        .corner_radius(egui::CornerRadius::same(10));
     if ui.add(btn).clicked() {
         *current = target;
     }
@@ -2294,9 +2296,9 @@ fn segmented_tab(
 fn apply_macos27_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     load_system_fonts(ctx);
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.window_margin = egui::Margin::same(14.0);
+    style.spacing.window_margin = egui::Margin::same(14);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
 
     let mut visuals = egui::Visuals::dark();
@@ -2305,33 +2307,33 @@ fn apply_macos27_theme(ctx: &egui::Context) {
     visuals.extreme_bg_color = egui::Color32::from_rgb(13, 15, 21);
     visuals.faint_bg_color = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10);
 
-    let glass_rounding = egui::Rounding::same(12.0);
-    let control_rounding = egui::Rounding::same(9.0);
-    visuals.window_rounding = glass_rounding;
-    visuals.menu_rounding = glass_rounding;
+    let glass_rounding = egui::CornerRadius::same(12);
+    let control_rounding = egui::CornerRadius::same(9);
+    visuals.window_corner_radius = glass_rounding;
+    visuals.menu_corner_radius = glass_rounding;
 
     let hairline = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26));
     visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgba_unmultiplied(30, 34, 44, 215);
     visuals.widgets.noninteractive.bg_stroke = hairline;
-    visuals.widgets.noninteractive.rounding = glass_rounding;
+    visuals.widgets.noninteractive.corner_radius = glass_rounding;
 
     visuals.widgets.inactive.bg_fill = egui::Color32::from_rgba_unmultiplied(44, 49, 63, 210);
     visuals.widgets.inactive.bg_stroke = hairline;
-    visuals.widgets.inactive.rounding = control_rounding;
+    visuals.widgets.inactive.corner_radius = control_rounding;
 
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgba_unmultiplied(62, 70, 90, 235);
     visuals.widgets.hovered.bg_stroke =
         egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(120, 175, 255, 110));
-    visuals.widgets.hovered.rounding = control_rounding;
+    visuals.widgets.hovered.corner_radius = control_rounding;
 
     visuals.widgets.active.bg_fill = egui::Color32::from_rgb(10, 132, 255);
-    visuals.widgets.active.rounding = control_rounding;
+    visuals.widgets.active.corner_radius = control_rounding;
     visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(10, 132, 255, 175);
     visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(90, 175, 255));
 
     style.visuals = visuals;
-    ctx.set_style(style);
-    ctx.set_visuals(ctx.style().visuals.clone());
+    ctx.set_global_style(style);
+    ctx.set_visuals(ctx.global_style().visuals.clone());
 }
 
 fn load_system_fonts(ctx: &egui::Context) {
@@ -2344,7 +2346,7 @@ fn load_system_fonts(ctx: &egui::Context) {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
-                .insert("macos_sans".to_string(), egui::FontData::from_owned(bytes));
+                .insert("macos_sans".to_string(), egui::FontData::from_owned(bytes).into());
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -2356,7 +2358,7 @@ fn load_system_fonts(ctx: &egui::Context) {
     if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Menlo.ttc") {
         fonts
             .font_data
-            .insert("macos_mono".to_string(), egui::FontData::from_owned(bytes));
+            .insert("macos_mono".to_string(), egui::FontData::from_owned(bytes).into());
         fonts
             .families
             .entry(egui::FontFamily::Monospace)
