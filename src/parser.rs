@@ -1978,6 +1978,9 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         "this", "that", "these", "those", "there", "here", "its", "their", "our", "your", "my",
         "ctrl", "alt", "cmd", "command", "shift", "opt", "option", "esc", "tab", "pc", "mac",
         "possible", "approaches",
+        // Filler words, and "Win" as written in keyboard shortcuts.
+        "all", "only", "win", "each", "every", "any", "some", "one", "more", "most",
+        "other", "such", "also", "if", "not", "no", "off",
         "watch out", "heads up", "next steps", "key takeaways", "bottom line", "short answer",
     ];
     if STOP_AND_INTERROGATIVES.contains(&s.as_str()) {
@@ -1988,6 +1991,7 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         "what ", "what's ", "whats ", "who ", "where ", "when ", "why ", "how ", "which ",
         "on ", "in ", "at ", "to ", "for ", "with ", "from ", "by ", "into ", "onto ", "about ",
         "already ", "really ", "very ", "still ", "just ",
+        "if ", "once ", "only ", "you ", "its ",
     ];
     for prefix in INVALID_PREFIXES {
         if s.starts_with(prefix) {

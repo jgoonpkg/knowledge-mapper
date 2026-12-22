@@ -99,3 +99,19 @@ fn clearing_removes_only_what_i_had() {
     mine.save_over(&path, &mut base).unwrap();
     assert_eq!(stored(&path), ["theirs"]);
 }
+
+#[test]
+fn filler_words_are_not_topics() {
+    for junk in ["all", "Only", "Win", "each", "if you", "once saved the sample", "only the samples", "you to preview clips"] {
+        assert!(is_invalid_entity_fragment(junk), "{junk}");
+    }
+    for real in ["Live", "Windows", "All Ableton Products", "Iffy Labs", "Onyx"] {
+        assert!(!is_invalid_entity_fragment(real), "{real}");
+    }
+    let data = extract_graph_data_with_doc("All tracks deliver signals. Press Ctrl F (Win).", "d", 1);
+    let mut g = Graph::new();
+    g.upsert_document_data("d", "d", "All tracks deliver signals. Press Ctrl F (Win).", data);
+    let trace = query_knowledge_graph(&g, "all win");
+    let matched = trace.map(|t| t.matched_nodes).unwrap_or_default();
+    assert!(!matched.iter().any(|n| n == "all" || n == "win"), "{matched:?}");
+}
