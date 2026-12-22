@@ -1,0 +1,27 @@
+# Only "unmaintained" notices with no fixed version are ignored, never known vulnerabilities.
+# Revisit when eframe or uniffi are upgraded; each entry expires so it cannot be forgotten.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0374"
+ignoreUntil = 2027-06-30
+reason = "basic-toml is unmaintained, no fixed version: build-time only, through uniffi_bindgen; it reads this project's own config."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+ignoreUntil = 2027-06-30
+reason = "ttf-parser is unmaintained, no fixed version: used by the egui window to draw fonts from the system and its own bundle."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2027-06-30
+reason = "zbus_names is unmaintained, no fixed version: Linux accessibility and desktop support inside eframe."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2027-06-30
+reason = "zvariant is unmaintained, no fixed version: Linux accessibility and desktop support inside eframe."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2027-06-30
+reason = "zvariant_derive is unmaintained, no fixed version: build-time macro for zvariant."
