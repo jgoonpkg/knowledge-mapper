@@ -1,0 +1,101 @@
+use knowledge_mapper::graph::{Graph, GraphData};
+use knowledge_mapper::parser::*;
+use knowledge_mapper::query::query_knowledge_graph;
+
+fn add(graph: &mut Graph, id: &str, text: &str) {
+    graph.upsert_document_data(id, id, text, extract_graph_data_with_doc(text, id, 1));
+}
+
+#[test]
+fn words_that_end_like_abbreviations_still_end_sentences() {
+    for first in ["Alice wrote the list.", "The studio has two drums.", "Carol plays the piano."] {
+        let text = format!("{first} Bob Smith founded Globex.");
+        assert_eq!(extract_graph_data_diagnosed(&text, "d", 1).sentence_count, 2, "{text}");
+    }
+    let text = "Dr. Alice Chen founded Acme Inc. in Zurich.";
+    assert_eq!(extract_graph_data_diagnosed(text, "d", 1).sentence_count, 1);
+}
+
+#[test]
+fn a_name_only_matches_whole_words() {
+    let mut g = Graph::new();
+    add(&mut g, "d", "AI Labs built AI.\nAcme Corporation acquired Beta Labs.\nArt Smith founded Rome Group.");
+    let trace = query_knowledge_graph(&g, "Please explain Acme Corporation").unwrap();
+    assert!(!trace.matched_nodes.contains(&"ai".to_string()), "{:?}", trace.matched_nodes);
+    let other = query_knowledge_graph(&g, "What did Chrome Groups start?");
+    assert!(other.map_or(true, |t| !t.matched_nodes.contains(&"rome_group".to_string())));
+    let plural = query_knowledge_graph(&g, "What do Beta Labs's owners do with AI?").unwrap();
+    assert!(plural.matched_nodes.contains(&"beta_labs".to_string()));
+}
+
+#[test]
+fn cleaned_text_keeps_its_lines_and_citations() {
+    let text = "Notes about the team.\n\nAlice Johnson works at Acme Corporation.\n\nBob Smith founded Glo-\nbex in Spring- field.";
+    let clean = dehyphenate_text(text);
+    assert_eq!(clean, "Notes about the team.\n\nAlice Johnson works at Acme Corporation.\n\nBob Smith founded Globex in Springfield.");
+}
+
+fn stored(path: &std::path::Path) -> Vec<String> {
+    Graph::load_from_file(path).unwrap().documents.keys().cloned().collect()
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("km-fix-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("graph.json")
+}
+
+#[test]
+fn saving_never_overwrites_an_unreadable_store() {
+    let path = temp("corrupt");
+    std::fs::write(&path, "{ not json").unwrap();
+    let mut mine = Graph::new();
+    add(&mut mine, "mine", "Alice Johnson works at Acme.");
+    assert!(mine.save_over(&path, &mut Graph::new()).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+}
+
+#[test]
+fn saving_keeps_what_others_added_and_applies_my_changes() {
+    let path = temp("merge");
+    let mut base = Graph::new();
+    let mut mine = Graph::new();
+    add(&mut mine, "old", "Alice Johnson works at Acme Corporation.");
+    add(&mut mine, "keep", "Carol Jones founded Initech.");
+    mine.save_over(&path, &mut base).unwrap();
+
+    // Another program adds a document that mentions an entity I am about to remove.
+    let mut theirs = Graph::load_from_file(&path).unwrap();
+    add(&mut theirs, "theirs", "Alice Johnson founded Globex.");
+    theirs.save_to_file(&path).unwrap();
+
+    mine.remove_document("old");
+    assert!(mine.rename_node("initech", "Initech Ltd"));
+    mine.save_over(&path, &mut base).unwrap();
+
+    assert_eq!(stored(&path), ["keep", "theirs"]);
+    let now = Graph::load_from_file(&path).unwrap();
+    assert_eq!(now, mine);
+    assert_eq!(now.find_node("initech").unwrap().label, "Initech Ltd");
+    let alice = now.find_node("alice_johnson").unwrap();
+    assert!(!alice.attributions.is_empty() && alice.attributions.iter().all(|s| s.doc_id == "theirs"));
+    assert!(now.find_node("acme_corporation").is_none());
+    assert_eq!(now.verify().1.len(), 0);
+}
+
+#[test]
+fn clearing_removes_only_what_i_had() {
+    let path = temp("clear");
+    let mut base = Graph::new();
+    let mut mine = Graph::new();
+    add(&mut mine, "old", "Alice Johnson works at Acme Corporation.");
+    mine.save_over(&path, &mut base).unwrap();
+    let mut theirs = Graph::load_from_file(&path).unwrap();
+    add(&mut theirs, "theirs", "Bob Smith founded Globex.");
+    theirs.save_to_file(&path).unwrap();
+
+    mine = Graph::from_graph_data(GraphData::default(), None);
+    mine.save_over(&path, &mut base).unwrap();
+    assert_eq!(stored(&path), ["theirs"]);
+}

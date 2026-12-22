@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Terminal;
 
-use knowledge_mapper::graph::{normalize_text, resolve_span, Graph};
+use knowledge_mapper::graph::{load_graph, normalize_text, resolve_span, Graph};
 use knowledge_mapper::parser::{chunk_text_for_ingestion, extract_graph_data_diagnosed_at};
 use knowledge_mapper::query::{query_knowledge_graph, QueryTrace};
 
@@ -43,7 +43,8 @@ struct AiResult {
 
 pub fn run_tui() -> Result<(), Box<dyn std::error::Error>> {
     let path = Graph::default_storage_path();
-    let mut graph = Graph::load_from_file(&path).unwrap_or_else(|_| Graph::new());
+    // Refuse to start on an unreadable store rather than showing it as empty.
+    let mut graph = load_graph(&path)?;
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -251,6 +252,7 @@ fn tui_loop(
     graph: &mut Graph,
     graph_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let mut saved = graph.clone();
     let mut mode = InputMode::Normal;
     let mut right_pane = RightPane::EntityDetails;
 
@@ -728,18 +730,17 @@ fn tui_loop(
                                             content,
                                             merged,
                                         );
-                                        let _ = graph.save_to_file(graph_path);
+                                        let outcome = graph.save_over(graph_path, &mut saved);
                                         indices = filtered_indices(graph, &search_query);
                                         list_state.select(if indices.is_empty() {
                                             None
                                         } else {
                                             Some(0)
                                         });
-                                        status = format!(
-                                            "Ingested {} ({} entities)",
-                                            fname,
-                                            graph.nodes.len()
-                                        );
+                                        status = match outcome {
+                                            Ok(()) => format!("Ingested {} ({} entities)", fname, graph.nodes.len()),
+                                            Err(e) => format!("Not saved: {}", e),
+                                        };
                                     }
                                     Err(e) => status = format!("Read error: {}", e),
                                 }

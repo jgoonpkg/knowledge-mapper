@@ -349,6 +349,19 @@ fn strip_query_framing(q_lower: &str) -> String {
     s.trim_matches(|c: char| c == '?' || c == '.' || c == '!' || c == ',').trim().to_string()
 }
 
+/// Whether `text` names `name` as whole words, allowing a trailing "s".
+/// Scripts written without spaces have no word edges, so any position counts there.
+fn mentions(text: &str, name: &str) -> bool {
+    let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && c < '\u{2E80}');
+    !name.is_empty()
+        && text.match_indices(name).any(|(start, found)| {
+            let rest = &text[start + found.len()..];
+            let rest = rest.strip_prefix('s').filter(|r| !joins(r.chars().next())).unwrap_or(rest);
+            !(joins(text[..start].chars().next_back()) && joins(name.chars().next()))
+                && !(joins(rest.chars().next()) && joins(name.chars().next_back()))
+        })
+}
+
 fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
     const BANNED_QUERY_WORDS: &[&str] = &[
         "what", "whats", "what's", "who", "where", "when", "why", "how", "which",
@@ -371,13 +384,13 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
         }
 
         // Substring mention within the stripped target
-        if clean_query.contains(&label_lower) {
+        if mentions(&clean_query, &label_lower) {
             matches.push((node, 200 + label_lower.len()));
             continue;
         }
 
         // Fallback: substring within full query (only if label is at least 3 characters)
-        if label_lower.len() >= 3 && q_lower.contains(&label_lower) {
+        if label_lower.len() >= 3 && mentions(q_lower, &label_lower) {
             matches.push((node, 50 + label_lower.len()));
             continue;
         }
@@ -385,7 +398,7 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
         if let Some(alias) = node
             .aliases
             .iter()
-            .find(|a| clean_query.contains(&a.to_ascii_lowercase()) || q_lower.contains(&a.to_ascii_lowercase()))
+            .find(|a| mentions(&clean_query, &a.to_ascii_lowercase()) || mentions(q_lower, &a.to_ascii_lowercase()))
         {
             matches.push((node, alias.len() + 30));
         }
@@ -597,7 +610,7 @@ fn score_node(node: &Node, q_lower: &str, tokens: &[String]) -> usize {
 
     if label_lower == q_lower {
         score += 100;
-    } else if q_lower.contains(&label_lower) || label_lower.contains(q_lower) {
+    } else if mentions(q_lower, &label_lower) || label_lower.contains(q_lower) {
         score += 40;
     }
 
@@ -605,7 +618,7 @@ fn score_node(node: &Node, q_lower: &str, tokens: &[String]) -> usize {
         let a_lower = alias.to_ascii_lowercase();
         if a_lower == q_lower {
             score += 80;
-        } else if q_lower.contains(&a_lower) || a_lower.contains(q_lower) {
+        } else if mentions(q_lower, &a_lower) || a_lower.contains(q_lower) {
             score += 30;
         }
     }
@@ -638,13 +651,13 @@ fn score_edge(graph: &Graph, edge: &Edge, q_lower: &str, tokens: &[String]) -> u
     let tgt_label = node_label(graph, &edge.to).to_ascii_lowercase();
 
     let mut score = 0usize;
-    if !BANNED.contains(&src_label.as_str()) && q_lower.contains(&src_label) {
+    if !BANNED.contains(&src_label.as_str()) && mentions(q_lower, &src_label) {
         score += 20;
     }
-    if !BANNED.contains(&tgt_label.as_str()) && q_lower.contains(&tgt_label) {
+    if !BANNED.contains(&tgt_label.as_str()) && mentions(q_lower, &tgt_label) {
         score += 20;
     }
-    if q_lower.contains(&rel_lower) {
+    if mentions(q_lower, &rel_lower) {
         score += 25;
     }
 
