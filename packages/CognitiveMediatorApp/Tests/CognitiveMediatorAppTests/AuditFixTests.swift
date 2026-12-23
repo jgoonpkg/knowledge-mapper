@@ -28,4 +28,13 @@ final class AuditFixTests: XCTestCase {
         let kept = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("chats.unreadable-") }
         XCTAssertEqual(kept.count, 1)
     }
+
+    func testQwen3EmbedderGetsItsOwnLimits() {
+        let qwen = embeddingProfile(for: "/models/embedder-qwen3-0.6b-8bit")
+        XCTAssertTrue(qwen.queryPrefix.hasPrefix("Instruct:"))
+        XCTAssertLessThan(qwen.minScore, 0.34)
+        XCTAssertGreaterThan(qwen.minScore, 0.21)
+        XCTAssertEqual(embeddingProfile(for: "nomic-embed-text").minScore, relevanceMinScore)
+        XCTAssertEqual(embeddingProfile(for: "nomic-embed-text").queryPrefix, "")
+    }
 }
