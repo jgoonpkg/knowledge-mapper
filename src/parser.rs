@@ -436,7 +436,9 @@ fn extract_with_mlx_runner(
 
 /// Whether the text really contains `name`; a model can return names it invented.
 fn mentioned(chunk: &str, name: &str) -> bool {
-    chunk.to_ascii_lowercase().contains(&name.to_ascii_lowercase())
+    // Hard-wrapped text can split a name across lines.
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    flat(chunk).contains(&flat(name))
 }
 
 /// Helper to parse standard structured JSON entity/relationship output into an [`ExtractionReport`].
@@ -3260,5 +3262,6 @@ mod model_output_tests {
         let report = parse_structured_json_to_report(parsed, "alice wrote this.", "d", 1).unwrap();
         assert_eq!(report.graph_data.entities.len(), 1);
         assert!(report.graph_data.relationships.is_empty());
+        assert!(mentioned("moved to New\nYork", "New York"));
     }
 }
