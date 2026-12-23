@@ -1,0 +1,44 @@
+{
+  "cases": {
+    "exact-org": [],
+    "exact-person": [],
+    "exact-unicode": [],
+    "hop-pear-cannery": [
+      "edge [\"Quillfen Orchard\",\"Harrowgate Cannery\"]"
+    ],
+    "hop-pear-owner": [
+      "edge [\"Harrowgate Cannery\",\"Lantern Preserves\"]"
+    ],
+    "hop-shared-town": [],
+    "hop-telescope-town": [
+      "edge [\"Ferrule Workshop\",\"Glasswing Mirror\"]",
+      "edge [\"Ferrule Workshop\",\"Tovenport\"]"
+    ],
+    "line-foghorn": [
+      "cite brassbell foghorn at logbook:50"
+    ],
+    "line-late-chunk": [],
+    "line-pear-multi-doc": [],
+    "none-out-of-scope": [
+      "expected no match, got [\"cold storage\"]"
+    ],
+    "none-shared-word": [
+      "expected no match, got [\"Harrowgate Cannery\", \"Harrowgate Cannery Ledger\"]"
+    ],
+    "none-unknown-name": [],
+    "none-unrelated": [],
+    "para-founder": [],
+    "para-manager": [],
+    "para-mirror": [],
+    "para-telescope": [],
+    "scope-pear": [],
+    "scope-workshop": []
+  },
+  "citation_line_accuracy": 0.929,
+  "hit_at_k": 0.818,
+  "latency_ms": {
+    "p50": 0.99,
+    "p95": 1.28
+  },
+  "ungrounded_citations": 0
+}
