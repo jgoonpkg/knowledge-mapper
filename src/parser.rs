@@ -311,33 +311,31 @@ fn ensure_sidecar(model_path: &str) -> Result<String, String> {
     // Read stdout until we see SIDECAR_READY or SIDECAR_ERROR
     let stdout = child.stdout.take()
         .ok_or_else(|| "No stdout from sidecar".to_string())?;
-    let mut reader = BufReader::new(stdout);
-
+    // Read on another thread: a silent script would otherwise block past the deadline.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     loop {
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            return Err("Sidecar startup timed out after 90 s. Is the model path correct?".to_string());
-        }
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => {
-                return Err("Sidecar exited before signalling ready".to_string());
+        let failure = match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Ok(line)) if line.trim() == "SIDECAR_READY" => break,
+            Ok(Ok(line)) => match line.trim().strip_prefix("SIDECAR_ERROR:") {
+                Some(err) => format!("Sidecar startup error: {err}"),
+                None => continue,
+            },
+            Ok(Err(e)) => format!("Error reading sidecar stdout: {e}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                "Sidecar startup timed out after 90 s. Is the model path correct?".to_string()
             }
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed == "SIDECAR_READY" {
-                    break;
-                } else if let Some(err) = trimmed.strip_prefix("SIDECAR_ERROR:") {
-                    let _ = child.kill();
-                    return Err(format!("Sidecar startup error: {err}"));
-                }
-                // SIDECAR_LOADING or other messages — keep waiting
-            }
-            Err(e) => {
-                return Err(format!("Error reading sidecar stdout: {e}"));
-            }
-        }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => "Sidecar exited before signalling ready".to_string(),
+        };
+        let _ = child.kill();
+        return Err(failure);
     }
 
     // Verify socket is accepting connections
@@ -436,6 +434,18 @@ fn extract_with_mlx_runner(
     None
 }
 
+/// "written in C++" names a language, not a place.
+fn is_code_language(name: &str) -> bool {
+    matches!(name, "C" | "C++" | "C#" | "Rust" | "Python" | "Swift" | "Java" | "Go" | "Ruby" | "Kotlin" | "JavaScript" | "TypeScript")
+}
+
+/// Whether the text really contains `name`; a model can return names it invented.
+fn mentioned(chunk: &str, name: &str) -> bool {
+    // Hard-wrapped text can split a name across lines.
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    flat(chunk).contains(&flat(name))
+}
+
 /// Helper to parse standard structured JSON entity/relationship output into an [`ExtractionReport`].
 fn parse_structured_json_to_report(
     parsed: serde_json::Value,
@@ -449,7 +459,7 @@ fn parse_structured_json_to_report(
     if let Some(arr) = parsed.get("entities").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
-                if is_invalid_entity_fragment(name) {
+                if is_invalid_entity_fragment(name) || !mentioned(chunk, name) {
                     continue;
                 }
                 let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("Entity");
@@ -469,7 +479,7 @@ fn parse_structured_json_to_report(
                 item.get("target").and_then(|v| v.as_str()),
                 item.get("type").and_then(|v| v.as_str()),
             ) {
-                if is_invalid_entity_fragment(s) || is_invalid_entity_fragment(t) {
+                if is_invalid_entity_fragment(s) || is_invalid_entity_fragment(t) || !mentioned(chunk, s) || !mentioned(chunk, t) {
                     continue;
                 }
                 relationships.push(Relationship {
@@ -1591,15 +1601,16 @@ fn extract_clause_relations(
                     "on" => format!("{}_ON", pat.rel_type),
                     "since" => format!("{}_SINCE", pat.rel_type),
                     "in" if mod_kind == "Date" => format!("{}_IN", pat.rel_type),
+                    "in" if is_code_language(&mod_clean) => "WRITTEN_IN".to_string(),
                     "in" => "LOCATED_IN".to_string(),
                     "at" => "AT".to_string(),
                     _ => "ASSOCIATED_WITH".to_string(),
                 };
-                let mod_subject = if mod_rel == "LOCATED_IN"
-                    && matches!(
-                        pat.rel_type,
-                        "FOUNDED" | "CREATED" | "BUILT" | "DEVELOPED" | "DESIGNED"
-                    ) {
+                // The language belongs to the thing made, not to its maker.
+                let mod_subject = if mod_rel == "WRITTEN_IN"
+                    || (mod_rel == "LOCATED_IN"
+                        && matches!(pat.rel_type, "FOUNDED" | "CREATED" | "BUILT" | "DEVELOPED" | "DESIGNED"))
+                {
                     tgt_name.clone()
                 } else {
                     left_clean.clone()
@@ -1720,6 +1731,7 @@ fn extract_clause_relations(
                     "in" if mod_kind == "Date" => {
                         format!("{}_IN", verb_phrase.to_ascii_uppercase().replace(' ', "_"))
                     }
+                    "in" if is_code_language(&mod_clean) => "WRITTEN_IN".to_string(),
                     "in" => "LOCATED_IN".to_string(),
                     _ => "ASSOCIATED_WITH".to_string(),
                 };
@@ -3241,5 +3253,30 @@ mod offset_tests {
         let rep = extract_graph_data_diagnosed_at(sample, "d-daw", 1, 0);
         assert!(rep.graph_data.entities.iter().any(|e| e.name == "Acme AG" && e.entity_type == "Organization"));
         assert!(rep.graph_data.entities.iter().any(|e| e.name == "Berlin" && e.entity_type == "Location"));
+    }
+}
+
+#[cfg(test)]
+mod model_output_tests {
+    use super::*;
+
+    #[test]
+    fn a_programming_language_is_not_a_place() {
+        let text = "Northwind Labs builds the Harbor engine in C++.";
+        let report = extract_graph_data_diagnosed(text, "d", 1);
+        let links: Vec<_> = report.graph_data.relationships.iter().map(|r| format!("{} {} {}", r.source, r.rel_type, r.target)).collect();
+        assert!(links.contains(&"Harbor engine WRITTEN_IN C++".to_string()), "{links:?}");
+    }
+
+    #[test]
+    fn names_missing_from_the_text_are_dropped() {
+        let parsed = serde_json::json!({
+            "entities": [{"name": "Alice"}, {"name": "Mallory"}],
+            "relationships": [{"source": "Alice", "target": "Mallory", "type": "knows"}]
+        });
+        let report = parse_structured_json_to_report(parsed, "alice wrote this.", "d", 1).unwrap();
+        assert_eq!(report.graph_data.entities.len(), 1);
+        assert!(report.graph_data.relationships.is_empty());
+        assert!(mentioned("moved to New\nYork", "New York"));
     }
 }
