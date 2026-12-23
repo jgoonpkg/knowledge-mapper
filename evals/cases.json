@@ -1,0 +1,22 @@
+[
+  {"id": "exact-person", "kind": "exact", "question": "Mara Vellin", "max_paths": 3, "entities": ["Mara Vellin"], "cites": [{"label": "Mara Vellin", "at": "orchard:3"}]},
+  {"id": "exact-org", "kind": "exact", "question": "Harrowgate Cannery", "max_paths": 3, "entities": ["Harrowgate Cannery"], "cites": [{"label": "Harrowgate Cannery", "at": "cannery:3"}]},
+  {"id": "exact-unicode", "kind": "exact", "question": "Zoë Marchétti", "max_paths": 3, "entities": ["Professor Zoë Marchétti"], "cites": [{"label": "Professor Zoë Marchétti", "at": "observatory:3"}]},
+  {"id": "para-founder", "kind": "paraphrase", "question": "Who started Quillfen Orchard?", "max_paths": 3, "entities": ["Mara Vellin"], "cites": [{"label": "Mara Vellin", "at": "orchard:3"}]},
+  {"id": "para-manager", "kind": "paraphrase", "question": "Who is in charge of the Harrowgate Cannery?", "max_paths": 3, "entities": ["Ines Coldwater"], "cites": [{"label": "Ines Coldwater", "at": "cannery:4"}]},
+  {"id": "para-mirror", "kind": "paraphrase", "question": "Which workshop made the Glasswing Mirror?", "max_paths": 3, "entities": ["Ferrule Workshop"], "cites": [{"label": "Ferrule Workshop", "at": "observatory:6"}]},
+  {"id": "para-telescope", "kind": "paraphrase", "question": "What optics does the Heron Telescope rely on?", "max_paths": 3, "entities": ["Glasswing Mirror"], "cites": [{"label": "Glasswing Mirror", "at": "observatory:5"}]},
+  {"id": "hop-pear-cannery", "kind": "multihop", "question": "How is Quillfen Orchard connected to Lantern Preserves?", "max_paths": 4, "edges": [["Quillfen Orchard", "Harrowgate Cannery"], ["Harrowgate Cannery", "Lantern Preserves"]]},
+  {"id": "hop-telescope-town", "kind": "multihop", "question": "Which town made the mirror in the Heron Telescope?", "max_paths": 5, "edges": [["Heron Telescope", "Glasswing Mirror"], ["Ferrule Workshop", "Glasswing Mirror"], ["Ferrule Workshop", "Tovenport"]]},
+  {"id": "hop-pear-owner", "kind": "multihop", "question": "Amberlin pear and Northwind Cooperative", "max_paths": 5, "edges": [["Lantern Preserves", "Amberlin pear"], ["Harrowgate Cannery", "Lantern Preserves"], ["Northwind Cooperative", "Harrowgate Cannery"]]},
+  {"id": "hop-shared-town", "kind": "multihop", "question": "What links Mara Vellin and Ferrule Workshop?", "max_paths": 3, "edges": [["Mara Vellin", "Quillfen Orchard"], ["Ferrule Workshop", "Tovenport"]]},
+  {"id": "line-late-chunk", "kind": "citation", "question": "Osric Penhallow", "max_paths": 3, "entities": ["Osric Penhallow"], "cites": [{"label": "Osric Penhallow", "at": "logbook:48"}]},
+  {"id": "line-foghorn", "kind": "citation", "question": "Brassbell Foghorn", "max_paths": 3, "entities": ["Brassbell Foghorn"], "cites": [{"label": "Brassbell Foghorn", "at": "logbook:49"}, {"label": "Brassbell Foghorn", "at": "logbook:50"}]},
+  {"id": "line-pear-multi-doc", "kind": "citation", "question": "Amberlin pear", "max_paths": 3, "entities": ["Amberlin pear"], "cites": [{"label": "Amberlin pear", "at": "orchard:4"}, {"label": "Amberlin pear", "at": "cannery:6"}]},
+  {"id": "none-unknown-name", "kind": "unanswerable", "question": "Who is Bartholomew Quince?", "max_paths": 3},
+  {"id": "none-unrelated", "kind": "unanswerable", "question": "What is the boiling point of tungsten?", "max_paths": 3},
+  {"id": "none-shared-word", "kind": "unanswerable", "question": "Who owns the Meridian Cannery?", "max_paths": 3},
+  {"id": "none-out-of-scope", "kind": "scoping", "question": "Ines Coldwater", "max_paths": 3, "doc_id": "orchard"},
+  {"id": "scope-pear", "kind": "scoping", "question": "Amberlin pear", "max_paths": 3, "doc_id": "cannery", "entities": ["Amberlin pear"], "cites": [{"label": "Amberlin pear", "at": "cannery:6"}]},
+  {"id": "scope-workshop", "kind": "scoping", "question": "Ferrule Workshop", "max_paths": 3, "doc_id": "logbook", "entities": ["Ferrule Workshop"], "cites": [{"label": "Ferrule Workshop", "at": "logbook:50"}]}
+]
