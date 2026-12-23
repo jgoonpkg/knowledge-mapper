@@ -137,3 +137,38 @@ fn objects_do_not_end_in_an_open_bracket_or_a_preposition() {
         assert!(!t.contains('(') && !t.ends_with(" into"), "{t}");
     }
 }
+
+#[test]
+fn supply_and_maintenance_verbs_become_relations_with_their_line() {
+    for (verb, rel) in [
+        ("supplies", "SUPPLIES"), ("supplied", "SUPPLIED"), ("manufactures", "MANUFACTURES"),
+        ("manufactured", "MANUFACTURED"), ("repaired", "REPAIRED"), ("commissioned", "COMMISSIONED"),
+        ("sponsored", "SPONSORED"), ("hired", "HIRED"), ("funded", "FUNDED"),
+    ] {
+        let text = format!("Notes follow.\nOrrin Works {verb} the Tallow Bridge.");
+        let data = extract_graph_data_with_doc(&text, "d", 1);
+        let found = data.relationships.iter().find(|r| r.rel_type == rel);
+        let found = found.unwrap_or_else(|| panic!("{verb}: {:?}", labels(&data)));
+        assert_eq!((found.source.as_str(), found.attribution.line), ("Orrin Works", 2), "{verb}");
+        assert!(found.target.contains("Tallow Bridge"), "{verb}: {}", found.target);
+    }
+}
+
+#[test]
+fn noun_adjective_and_passive_uses_of_those_words_make_no_relation() {
+    for text in [
+        "The office supplies arrived late.",
+        "Office supplies are kept in the Annex.",
+        "The repaired engine runs well.",
+        "The mirror was manufactured by Ferrule Workshop.",
+        "The bridge is funded by Orrin Works.",
+    ] {
+        let data = extract_graph_data_with_doc(text, "d", 1);
+        for (from, rel, to) in labels(&data) {
+            let new = ["SUPPL", "MANUFACTUR", "REPAIR", "FUND"].iter().any(|v| rel.starts_with(v));
+            // A passive may be read, but only the right way round and without the auxiliary.
+            let sound = from == "Ferrule Workshop" || from == "Orrin Works";
+            assert!(!new || sound, "{text}: {from} {rel} {to}");
+        }
+    }
+}
