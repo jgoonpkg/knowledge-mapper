@@ -311,33 +311,31 @@ fn ensure_sidecar(model_path: &str) -> Result<String, String> {
     // Read stdout until we see SIDECAR_READY or SIDECAR_ERROR
     let stdout = child.stdout.take()
         .ok_or_else(|| "No stdout from sidecar".to_string())?;
-    let mut reader = BufReader::new(stdout);
-
+    // Read on another thread: a silent script would otherwise block past the deadline.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     loop {
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            return Err("Sidecar startup timed out after 90 s. Is the model path correct?".to_string());
-        }
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => {
-                return Err("Sidecar exited before signalling ready".to_string());
+        let failure = match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Ok(line)) if line.trim() == "SIDECAR_READY" => break,
+            Ok(Ok(line)) => match line.trim().strip_prefix("SIDECAR_ERROR:") {
+                Some(err) => format!("Sidecar startup error: {err}"),
+                None => continue,
+            },
+            Ok(Err(e)) => format!("Error reading sidecar stdout: {e}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                "Sidecar startup timed out after 90 s. Is the model path correct?".to_string()
             }
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed == "SIDECAR_READY" {
-                    break;
-                } else if let Some(err) = trimmed.strip_prefix("SIDECAR_ERROR:") {
-                    let _ = child.kill();
-                    return Err(format!("Sidecar startup error: {err}"));
-                }
-                // SIDECAR_LOADING or other messages — keep waiting
-            }
-            Err(e) => {
-                return Err(format!("Error reading sidecar stdout: {e}"));
-            }
-        }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => "Sidecar exited before signalling ready".to_string(),
+        };
+        let _ = child.kill();
+        return Err(failure);
     }
 
     // Verify socket is accepting connections
@@ -436,6 +434,11 @@ fn extract_with_mlx_runner(
     None
 }
 
+/// Whether the text really contains `name`; a model can return names it invented.
+fn mentioned(chunk: &str, name: &str) -> bool {
+    chunk.to_ascii_lowercase().contains(&name.to_ascii_lowercase())
+}
+
 /// Helper to parse standard structured JSON entity/relationship output into an [`ExtractionReport`].
 fn parse_structured_json_to_report(
     parsed: serde_json::Value,
@@ -449,7 +452,7 @@ fn parse_structured_json_to_report(
     if let Some(arr) = parsed.get("entities").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
-                if is_invalid_entity_fragment(name) {
+                if is_invalid_entity_fragment(name) || !mentioned(chunk, name) {
                     continue;
                 }
                 let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("Entity");
@@ -469,7 +472,7 @@ fn parse_structured_json_to_report(
                 item.get("target").and_then(|v| v.as_str()),
                 item.get("type").and_then(|v| v.as_str()),
             ) {
-                if is_invalid_entity_fragment(s) || is_invalid_entity_fragment(t) {
+                if is_invalid_entity_fragment(s) || is_invalid_entity_fragment(t) || !mentioned(chunk, s) || !mentioned(chunk, t) {
                     continue;
                 }
                 relationships.push(Relationship {
@@ -3241,5 +3244,21 @@ mod offset_tests {
         let rep = extract_graph_data_diagnosed_at(sample, "d-daw", 1, 0);
         assert!(rep.graph_data.entities.iter().any(|e| e.name == "Acme AG" && e.entity_type == "Organization"));
         assert!(rep.graph_data.entities.iter().any(|e| e.name == "Berlin" && e.entity_type == "Location"));
+    }
+}
+
+#[cfg(test)]
+mod model_output_tests {
+    use super::*;
+
+    #[test]
+    fn names_missing_from_the_text_are_dropped() {
+        let parsed = serde_json::json!({
+            "entities": [{"name": "Alice"}, {"name": "Mallory"}],
+            "relationships": [{"source": "Alice", "target": "Mallory", "type": "knows"}]
+        });
+        let report = parse_structured_json_to_report(parsed, "alice wrote this.", "d", 1).unwrap();
+        assert_eq!(report.graph_data.entities.len(), 1);
+        assert!(report.graph_data.relationships.is_empty());
     }
 }
