@@ -1,11 +1,11 @@
 //! MCP stdio server (`--mcp`) and the shared ingestion path for `--ingest`.
 
-use knowledge_mapper::query::without_question_verb;
+use knowledge_mapper::query::{shortest_path_edges, without_question_verb};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use knowledge_mapper::graph::{load_graph, lock_store, resolve_span, Graph, GraphData, SourceSpan};
+use knowledge_mapper::graph::{load_graph, lock_store, resolve_span, Edge, Graph, GraphData, SourceSpan};
 use knowledge_mapper::parser::{chunk_text_for_ingestion, extract_graph_data_diagnosed_at};
 use serde_json::{json, Value};
 
@@ -179,7 +179,10 @@ fn score_name(name: &str, question: &[String], terms: &[String]) -> u32 {
             if label.contains(term) {
                 10
             } else if content.iter().any(|w| {
-                w.chars().count().min(term.chars().count()) >= 4
+                let (a, b) = (w.chars().count(), term.chars().count());
+                // Close lengths only: "coldwater" is not a form of "cold".
+                a.min(b) >= 4
+                    && a.abs_diff(b) <= 3
                     && (w.starts_with(term.as_str()) || term.starts_with(w.as_str()))
             }) {
                 1
@@ -277,6 +280,13 @@ fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
     if hits.first().is_some_and(|h| h.0 >= 10) {
         hits.retain(|h| h.0 >= 10);
     }
+    // Two entities the question names in full (500+) are asking how they connect.
+    let named: Vec<&str> = hits.iter().filter(|h| h.0 >= 500).take(2).map(|h| h.1.id.as_str()).collect();
+    let in_scope = |e: &Edge| doc_filter.is_none_or(|d| e.attributions.iter().any(|a| a.doc_id == d));
+    let path_edges = match named[..] {
+        [from, to] => shortest_path_edges(&graph, from, to, 6, in_scope).unwrap_or_default(),
+        _ => Vec::new(),
+    };
     hits.truncate(max_paths);
 
     let matched: HashSet<&str> = hits.iter().map(|(_, n)| n.id.as_str()).collect();
@@ -286,11 +296,15 @@ fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
         .map(|(_, n)| json!({ "label": n.label, "kind": n.kind, "cite": evidence.cite(&graph, &n.attributions, doc_filter) }))
         .collect();
     let label = |id: &str| graph.nodes.iter().find(|n| n.id == id).map_or(id.to_string(), |n| n.label.clone());
-    let edges: Vec<Value> = graph
+    let direct = graph
         .edges
         .iter()
         .filter(|e| matched.contains(e.from.as_str()) || matched.contains(e.to.as_str()))
-        .filter(|e| doc_filter.is_none_or(|d| e.attributions.iter().any(|a| a.doc_id == d)))
+        .filter(|e| in_scope(e) && !path_edges.iter().any(|p| std::ptr::eq(*p, *e)));
+    let edges: Vec<Value> = path_edges
+        .iter()
+        .copied()
+        .chain(direct)
         .take(max_paths * 4)
         .map(|e| json!({ "from": label(&e.from), "rel": e.relation, "to": label(&e.to), "cite": evidence.cite(&graph, &e.attributions, doc_filter) }))
         .collect();
@@ -541,9 +555,12 @@ mod tests {
         let q = tokens("Acme");
         let exact = score_name("Acme", &q, &q);
         let word = score_name("Acme Corporation", &q, &q);
-        let prefix = score_name("Acmeville", &q, &q);
+        let prefix = score_name("Acmeco", &q, &q);
         assert!(exact > word && word > prefix && prefix > 0);
         assert_eq!(score_name("The", &tokens("the acme"), &q), 0);
+        let terms = |s: &str| tokens(s);
+        assert_eq!(score_name("cold storage", &terms("coldwater"), &terms("coldwater")), 0);
+        assert!(score_name("owners", &terms("owner"), &terms("owner")) > 0);
     }
 
     #[test]
@@ -566,6 +583,39 @@ mod tests {
         assert_eq!(unknown["result"]["isError"], true);
         let init = rpc(r#"{"id":3,"method":"initialize"}"#).unwrap();
         assert_eq!(init["result"]["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    fn links(out: &Value) -> Vec<(String, String)> {
+        out["edges"].as_array().unwrap().iter()
+            .map(|e| (e["from"].as_str().unwrap().to_string(), e["to"].as_str().unwrap().to_string()))
+            .collect()
+    }
+
+    const CHAIN: &str = "Alice Johnson works at Acme Corporation.\nAcme Corporation acquired Beta Labs.\nBeta Labs built Gamma Engine.\nDelta Group owns Gamma Engine.\n";
+
+    #[test]
+    fn two_named_entities_return_the_path_between_them() {
+        let s = Store::new("path");
+        s.call("ingest_document", json!({ "path_or_text": CHAIN, "doc_id": "d" })).unwrap();
+        let out = s.call("query_graph", json!({ "question": "Alice Johnson and Delta Group" })).unwrap();
+        let middle = out["edges"].as_array().unwrap().iter()
+            .find(|e| e["from"] == "Acme Corporation" && e["to"] == "Beta Labs")
+            .unwrap_or_else(|| panic!("{out}"));
+        assert_eq!(middle["cite"][0], "d:2");
+        let one = s.call("query_graph", json!({ "question": "Alice Johnson" })).unwrap();
+        assert_eq!(links(&one), [("Alice Johnson".to_string(), "Acme Corporation".to_string())]);
+    }
+
+    #[test]
+    fn a_scoped_path_never_uses_another_document() {
+        let s = Store::new("scoped-path");
+        let ends = "Alice Johnson works at Acme Corporation.\nDelta Group owns Gamma Engine.\n";
+        let bridge = "Acme Corporation acquired Beta Labs.\nBeta Labs built Gamma Engine.\n";
+        s.call("ingest_document", json!({ "path_or_text": ends, "doc_id": "ends" })).unwrap();
+        s.call("ingest_document", json!({ "path_or_text": bridge, "doc_id": "bridge" })).unwrap();
+        let ask = json!({ "question": "Alice Johnson and Delta Group", "doc_id": "ends" });
+        let out = s.call("query_graph", ask).unwrap();
+        assert!(links(&out).iter().all(|(from, _)| from != "Beta Labs" && from != "Acme Corporation"), "{out}");
     }
 
     #[test]
