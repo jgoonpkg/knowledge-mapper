@@ -183,6 +183,14 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
         }
     }
 
+    // A place several hops from the first seed is out of reach of the neighbourhood below.
+    let first: Vec<&str> = seed_ids.iter().take(1).map(String::as_str).collect();
+    if let Some(path) = paths_to_place(graph, q, &first, |_| true).pop().filter(|p| p.len() > 1) {
+        if let Some(last) = path.last() {
+            return Ok(build_path_trace(graph, first[0], &last.to, &path));
+        }
+    }
+
     // 3. Collect 1-hop and 2-hop candidate edges around seed nodes (or search-matched edges).
     let mut candidate_edges: Vec<(&Edge, usize)> = Vec::new();
     if !seed_ids.is_empty() {
@@ -666,7 +674,42 @@ pub fn shortest_path_edges<'a>(
     if start_id == goal_id {
         return Some(Vec::new());
     }
+    walk_until(graph, start_id, max_depth, allowed, |_, next| next == goal_id)
+}
 
+/// For a question that asks for a place, the path from each seed to the nearest thing that
+/// something is located in. Empty otherwise.
+pub fn paths_to_place<'a>(
+    graph: &'a Graph,
+    question: &str,
+    seeds: &[&str],
+    allowed: impl Fn(&Edge) -> bool,
+) -> Vec<Vec<&'a Edge>> {
+    const PLACES: &[&str] = &["town", "city", "village", "country", "region", "place"];
+    let lower = question.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let asks_place = words.contains(&"where")
+        || words.windows(2).any(|w| matches!(w[0], "which" | "what") && PLACES.contains(&w[1]));
+    if !asks_place {
+        return Vec::new();
+    }
+    let is_place = |e: &Edge, next: &str| {
+        e.to == next && matches!(e.relation.as_str(), "LOCATED_IN" | "BASED_IN" | "LIVES_IN")
+    };
+    seeds
+        .iter()
+        .filter_map(|seed| walk_until(graph, seed, 4, &allowed, is_place))
+        .collect()
+}
+
+/// Breadth-first from `start_id` to the first edge and far node that satisfy `goal`.
+fn walk_until<'a>(
+    graph: &'a Graph,
+    start_id: &str,
+    max_depth: usize,
+    allowed: impl Fn(&Edge) -> bool,
+    goal: impl Fn(&Edge, &str) -> bool,
+) -> Option<Vec<&'a Edge>> {
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut visited: HashSet<String> = HashSet::new();
     let mut parent: HashMap<String, (String, &'a Edge)> = HashMap::new();
@@ -686,9 +729,9 @@ pub fn shortest_path_edges<'a>(
             if visited.insert(next.clone()) {
                 parent.insert(next.clone(), (curr.clone(), edge));
                 depth_map.insert(next.clone(), d + 1);
-                if next == goal_id {
+                if goal(edge, next) {
                     let mut path = Vec::new();
-                    let mut trace = goal_id.to_string();
+                    let mut trace = next.clone();
                     while let Some((prev, e)) = parent.get(&trace) {
                         path.push(*e);
                         if prev == start_id {
@@ -1114,6 +1157,16 @@ mod tests {
 
         let empty_err = query_knowledge_graph(&graph, "   ");
         assert_eq!(empty_err, Err(QueryError::EmptyQuery));
+    }
+
+    #[test]
+    fn a_place_question_walks_to_the_place_from_one_name() {
+        let mut graph = Graph::new();
+        let doc = "The Heron Telescope uses the Glasswing Mirror.\nFerrule Workshop manufactured the Glasswing Mirror.\nFerrule Workshop is located in Tovenport.";
+        graph.upsert_document_data("d", "d", doc, extract_graph_data_with_doc(doc, "d", 1));
+        let trace = query_knowledge_graph(&graph, "Which town made the mirror in the Heron Telescope?").unwrap();
+        assert!(trace.answer.contains("Tovenport"), "{}", trace.answer);
+        assert!(trace.trace_path.iter().any(|s| s.line == 3));
     }
 
     #[test]
