@@ -34,6 +34,24 @@ public struct RelevanceGateResult {
 /// The lowest score at which a passage counts as covering a question.
 public let relevanceMinScore = 0.76
 
+/// Similarity scores differ by embedding model, so the limits and the query form do too.
+public struct EmbeddingProfile {
+    public let queryPrefix: String
+    public let minScore: Double
+    public let excerptFloor: Double
+}
+
+public func embeddingProfile(for model: String) -> EmbeddingProfile {
+    let name = model.lowercased()
+    // shortcut: limits measured on a few questions with Qwen3 0.6B, re-measure if answers are refused or off-topic.
+    if name.contains("qwen3") && name.contains("embed") {
+        return EmbeddingProfile(
+            queryPrefix: "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery:",
+            minScore: 0.27, excerptFloor: 0.2)
+    }
+    return EmbeddingProfile(queryPrefix: "", minScore: relevanceMinScore, excerptFloor: 0.35)
+}
+
 public func evaluateRelevanceGate(
     scoredChunks: [ScoredChunkInput],
     minAbsoluteScore: Double = relevanceMinScore,
@@ -73,7 +91,8 @@ public func evaluateRelevanceGate(
             std = globalStd
         }
         let z = (top - mean) / std
-        let ok = top >= minAbsoluteScore && z >= minZScore
+        // A z-score is at most sqrt(n - 1), so below 8 passages none could stand out enough.
+        let ok = top >= minAbsoluteScore && (scoredChunks.count < 8 || z >= minZScore)
         decisions.append(DocRelevanceDecision(docId: docId, docTitle: entry.title, topScore: top, zScore: z, passed: ok))
     }
 

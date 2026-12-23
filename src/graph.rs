@@ -333,7 +333,8 @@ impl Graph {
         let here = |n: &Node| n.attributions.iter().any(|s| s.doc_id == doc_id);
         let singles: HashSet<&str> = self.nodes.iter().filter(|n| here(n)).map(|n| n.id.as_str()).collect();
         let mut pairs: Vec<(String, String)> = Vec::new();
-        for node in self.nodes.iter().filter(|n| here(n)) {
+        let only_here = |n: &&Node| n.attributions.iter().all(|s| s.doc_id == doc_id);
+        for node in self.nodes.iter().filter(|n| here(n)).filter(only_here) {
             let Some(singular) = singular_of(&node.label.to_lowercase())
                 .into_iter()
                 .map(|s| normalize_id(&s))
@@ -525,14 +526,16 @@ impl Graph {
     /// Exports the graph as a Mermaid `flowchart LR` diagram.
     pub fn to_mermaid(&self) -> String {
         let mut out = String::from("flowchart LR\n");
+        // Mermaid node names cannot hold "+" or "#".
+        let name = |id: &str| id.replace('+', "_plus").replace('#', "_sharp");
         for node in &self.nodes {
             let safe_label = node.label.replace('"', "'");
-            out.push_str(&format!("    {}[\"{}\"]\n", node.id, safe_label));
+            out.push_str(&format!("    {}[\"{}\"]\n", name(&node.id), safe_label));
         }
         for edge in &self.edges {
             out.push_str(&format!(
                 "    {} -->|{}| {}\n",
-                edge.from, edge.relation, edge.to
+                name(&edge.from), edge.relation, name(&edge.to)
             ));
         }
         out
@@ -852,9 +855,11 @@ pub fn normalize_id(label: &str) -> String {
         .trim()
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .map(|c| if c.is_alphanumeric() || c == '+' || c == '#' { c } else { '_' })
         .collect::<String>()
         .split('_')
+        // Kept only after a word ("c++", "c#"); a leading "#" or "+" is punctuation.
+        .map(|s| s.trim_start_matches(['+', '#']))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("_")
@@ -1067,5 +1072,30 @@ mod tests {
         // Out-of-range must return Err, never panic
         let oob = SourceSpan::new(1, 0, norm.len() + 10, needle).with_doc_id("d1");
         assert!(matches!(resolve_span(&g, &oob, 0), Err(SpanError::OutOfRange { .. })));
+    }
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use super::*;
+
+    #[test]
+    fn symbols_that_are_part_of_a_name_are_kept() {
+        assert_eq!(["C", "C++", "C#", "#1 Fan"].map(normalize_id), ["c", "c++", "c#", "1_fan"]);
+    }
+
+    #[test]
+    fn a_new_document_does_not_rename_another_documents_entity() {
+        let data = |names: &[&str]| GraphData {
+            entities: names
+                .iter()
+                .map(|n| Entity { name: (*n).to_string(), entity_type: "Concept".into(), attribution: SourceSpan::new(1, 0, 0, *n) })
+                .collect(),
+            relationships: Vec::new(),
+        };
+        let mut graph = Graph::new();
+        graph.upsert_document_data("os", "os", "x", data(&["Windows"]));
+        graph.upsert_document_data("house", "house", "a window, two windows", data(&["window", "Windows"]));
+        assert!(graph.nodes.iter().any(|n| n.id == "windows"));
     }
 }

@@ -22,6 +22,7 @@ struct MainSplitView: View {
     @ObservedObject var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showClearConfirmation = false
+    @State private var showClearHistoryConfirmation = false
     
     private var colorSchemeOverride: ColorScheme? {
         switch state.appearanceMode {
@@ -134,7 +135,7 @@ struct MainSplitView: View {
                             )
                             .contextMenu {
                                 Button("Delete Query") { state.deleteChat(id: session.id) }
-                                Button("Clear All History") { state.deleteAllChats() }
+                                Button("Clear All History…") { showClearHistoryConfirmation = true }
                             }
                         }
                     }
@@ -227,13 +228,19 @@ struct MainSplitView: View {
                     Button("Save As…") { state.saveWorkspaceAs() }
                     Button("AI Settings…") { state.showSettings = true }
                     Divider()
-                    Button("Clear All History") { state.deleteAllChats() }
+                    Button("Clear All History…") { showClearHistoryConfirmation = true }
                         .disabled(state.chatSessions.isEmpty)
                     Button("Clear Graph…") { showClearConfirmation = true }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }
             }
+        }
+        .confirmationDialog("Clear all query history?", isPresented: $showClearHistoryConfirmation) {
+            Button("Clear All History", role: .destructive) { state.deleteAllChats() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every saved query and answer is deleted. This cannot be undone.")
         }
         .confirmationDialog("Clear the graph?", isPresented: $showClearConfirmation) {
             Button("Clear App Documents") { state.clearGraph() }
