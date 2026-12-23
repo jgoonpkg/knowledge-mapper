@@ -40,7 +40,8 @@ if [[ -f "${ROOT_DIR}/assets/AppIcon.icns" ]]; then
 fi
 
 # 5. Write Info.plist
-cat << 'EOF' > "${APP_DIR}/Contents/Info.plist"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -1)"
+cat << EOF > "${APP_DIR}/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -56,9 +57,9 @@ cat << 'EOF' > "${APP_DIR}/Contents/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.4.2</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>142</string>
+    <string>${VERSION//./}</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>

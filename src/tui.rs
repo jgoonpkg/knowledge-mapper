@@ -712,6 +712,12 @@ fn tui_loop(
                                             .unwrap_or("doc")
                                             .to_string();
                                         let doc_id = format!("file-{}", fname);
+                                        if graph.documents.get(&doc_id).is_some_and(|d| d.content != content) {
+                                            status = format!("'{fname}' is already loaded with different text. Rename the file to add it.");
+                                            ingest_buf.clear();
+                                            mode = InputMode::Normal;
+                                            continue;
+                                        }
                                         let mut merged = knowledge_mapper::graph::GraphData::default();
                                         for (range, base_line) in chunk_text_for_ingestion(&content, 3000) {
                                             let rep = extract_graph_data_diagnosed_at(

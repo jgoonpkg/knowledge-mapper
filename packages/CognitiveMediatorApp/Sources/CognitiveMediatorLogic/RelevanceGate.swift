@@ -73,7 +73,8 @@ public func evaluateRelevanceGate(
             std = globalStd
         }
         let z = (top - mean) / std
-        let ok = top >= minAbsoluteScore && z >= minZScore
+        // A z-score is at most sqrt(n - 1), so below 8 passages none could stand out enough.
+        let ok = top >= minAbsoluteScore && (scoredChunks.count < 8 || z >= minZScore)
         decisions.append(DocRelevanceDecision(docId: docId, docTitle: entry.title, topScore: top, zScore: z, passed: ok))
     }
 
