@@ -1,6 +1,6 @@
 //! MCP stdio server (`--mcp`) and the shared ingestion path for `--ingest`.
 
-use knowledge_mapper::query::{shortest_path_edges, without_question_verb};
+use knowledge_mapper::query::{paths_to_place, shortest_path_edges, without_question_verb};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -283,11 +283,22 @@ fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
     // Two entities the question names in full (500+) are asking how they connect.
     let named: Vec<&str> = hits.iter().filter(|h| h.0 >= 500).take(2).map(|h| h.1.id.as_str()).collect();
     let in_scope = |e: &Edge| doc_filter.is_none_or(|d| e.attributions.iter().any(|a| a.doc_id == d));
+    hits.truncate(max_paths);
     let path_edges = match named[..] {
         [from, to] => shortest_path_edges(&graph, from, to, 6, in_scope).unwrap_or_default(),
-        _ => Vec::new(),
+        // One name or none: a place question still has to walk the chain to the place.
+        _ => {
+            let seeds: Vec<&str> = hits.iter().map(|(_, n)| n.id.as_str()).collect();
+            let mut edges: Vec<&Edge> = Vec::new();
+            let question = required_str(args, "question")?;
+            for edge in paths_to_place(&graph, question, &seeds, in_scope).into_iter().flatten() {
+                if !edges.iter().any(|e| std::ptr::eq(*e, edge)) {
+                    edges.push(edge);
+                }
+            }
+            edges
+        }
     };
-    hits.truncate(max_paths);
 
     let matched: HashSet<&str> = hits.iter().map(|(_, n)| n.id.as_str()).collect();
     let mut evidence = Evidence::default();
@@ -616,6 +627,32 @@ mod tests {
         let ask = json!({ "question": "Alice Johnson and Delta Group", "doc_id": "ends" });
         let out = s.call("query_graph", ask).unwrap();
         assert!(links(&out).iter().all(|(from, _)| from != "Beta Labs" && from != "Acme Corporation"), "{out}");
+    }
+
+    const TOWN: &str = "The Observatory built the Heron Telescope.\nThe Heron Telescope uses the Glasswing Mirror.\nFerrule Workshop manufactured the Glasswing Mirror.\nFerrule Workshop is located in Tovenport.\n";
+
+    #[test]
+    fn a_place_question_follows_the_chain_from_one_name() {
+        let s = Store::new("place");
+        s.call("ingest_document", json!({ "path_or_text": TOWN, "doc_id": "d" })).unwrap();
+        let ask = |q: &str| s.call("query_graph", json!({ "question": q, "max_paths": 5 })).unwrap();
+        let town = ("Ferrule Workshop".to_string(), "Tovenport".to_string());
+        let out = ask("Which town made the mirror in the Heron Telescope?");
+        assert!(links(&out).contains(&town), "{out}");
+        let last = out["edges"].as_array().unwrap().iter().find(|e| e["to"] == "Tovenport").unwrap();
+        assert_eq!(last["cite"][0], "d:4");
+        assert!(!links(&ask("Heron Telescope")).contains(&town));
+    }
+
+    #[test]
+    fn a_scoped_place_chain_never_uses_another_document() {
+        let s = Store::new("scoped-place");
+        let (near, far) = TOWN.split_at(TOWN.find("Ferrule Workshop is").unwrap());
+        s.call("ingest_document", json!({ "path_or_text": near, "doc_id": "near" })).unwrap();
+        s.call("ingest_document", json!({ "path_or_text": far, "doc_id": "far" })).unwrap();
+        let ask = json!({ "question": "Where was the Heron Telescope mirror made?", "doc_id": "near", "max_paths": 5 });
+        let out = s.call("query_graph", ask).unwrap();
+        assert!(links(&out).iter().all(|(_, to)| to != "Tovenport"), "{out}");
     }
 
     #[test]
