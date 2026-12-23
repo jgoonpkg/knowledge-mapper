@@ -2258,7 +2258,13 @@ const COMMON_VERBS: &[&str] = &[
     "acquired", "announced", "joined", "purchased", "became", "began", "brought", "built", "developed", "discovered", "established", "founded",
     "gave", "introduced", "invented", "launched", "led", "made", "proposed", "published", "ran",
     "took", "won", "wrote",
+    // Supply and upkeep verbs. See `NO_PASSIVE_VERBS`; "supplies" is handled on its own.
+    "commissioned", "funded", "hired", "manufactured", "manufactures", "repaired", "sponsored", "supplied",
 ];
+
+/// Read only in the active voice: "was repaired by" would otherwise give a subject ending in "was".
+const NO_PASSIVE_VERBS: &[&str] =
+    &["commissioned", "funded", "hired", "manufactured", "repaired", "sponsored", "supplied"];
 
 fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
     let words: Vec<(usize, usize, &str)> = word_spans(clause);
@@ -2274,7 +2280,22 @@ fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
         // Lowercase only, so a capitalised name is not read as a verb. An exact match also
         // rules out possessives and contractions, straight or curly.
         let starts_lower = w.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-        if !starts_lower || !COMMON_VERBS.contains(&w_lower.as_str()) {
+        // "supplies" is as often a noun, so it needs a name on both sides.
+        let capitalised = |s: &str| s.starts_with(char::is_uppercase);
+        let supplies_between_names = w_lower == "supplies"
+            && capitalised(words[idx - 1].2)
+            && words[idx + 1..]
+                .iter()
+                .map(|x| x.2)
+                .find(|x| !["a", "an", "the"].contains(&x.to_ascii_lowercase().as_str()))
+                .is_some_and(capitalised);
+        if !starts_lower || !(COMMON_VERBS.contains(&w_lower.as_str()) || supplies_between_names) {
+            continue;
+        }
+        let prev = words[idx - 1].2.to_ascii_lowercase();
+        if NO_PASSIVE_VERBS.contains(&w_lower.as_str())
+            && ["am", "are", "be", "been", "being", "is", "was", "were"].contains(&prev.as_str())
+        {
             continue;
         }
 
