@@ -5,7 +5,6 @@ Uses Apple's MLX framework and Metal GPU execution units for maximum performance
 """
 
 import sys
-import os
 import json
 import argparse
 from pathlib import Path
