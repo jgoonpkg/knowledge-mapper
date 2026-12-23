@@ -179,7 +179,10 @@ fn score_name(name: &str, question: &[String], terms: &[String]) -> u32 {
             if label.contains(term) {
                 10
             } else if content.iter().any(|w| {
-                w.chars().count().min(term.chars().count()) >= 4
+                let (a, b) = (w.chars().count(), term.chars().count());
+                // Close lengths only: "coldwater" is not a form of "cold".
+                a.min(b) >= 4
+                    && a.abs_diff(b) <= 3
                     && (w.starts_with(term.as_str()) || term.starts_with(w.as_str()))
             }) {
                 1
@@ -552,9 +555,12 @@ mod tests {
         let q = tokens("Acme");
         let exact = score_name("Acme", &q, &q);
         let word = score_name("Acme Corporation", &q, &q);
-        let prefix = score_name("Acmeville", &q, &q);
+        let prefix = score_name("Acmeco", &q, &q);
         assert!(exact > word && word > prefix && prefix > 0);
         assert_eq!(score_name("The", &tokens("the acme"), &q), 0);
+        let terms = |s: &str| tokens(s);
+        assert_eq!(score_name("cold storage", &terms("coldwater"), &terms("coldwater")), 0);
+        assert!(score_name("owners", &terms("owner"), &terms("owner")) > 0);
     }
 
     #[test]
