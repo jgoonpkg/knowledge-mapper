@@ -3,25 +3,16 @@
     "exact-org": [],
     "exact-person": [],
     "exact-unicode": [],
-    "hop-pear-cannery": [
-      "edge [\"Quillfen Orchard\",\"Harrowgate Cannery\"]"
-    ],
-    "hop-pear-owner": [
-      "edge [\"Harrowgate Cannery\",\"Lantern Preserves\"]"
-    ],
+    "hop-pear-cannery": [],
+    "hop-pear-owner": [],
     "hop-shared-town": [],
     "hop-telescope-town": [
-      "edge [\"Ferrule Workshop\",\"Glasswing Mirror\"]",
       "edge [\"Ferrule Workshop\",\"Tovenport\"]"
     ],
-    "line-foghorn": [
-      "cite brassbell foghorn at logbook:50"
-    ],
+    "line-foghorn": [],
     "line-late-chunk": [],
     "line-pear-multi-doc": [],
-    "none-out-of-scope": [
-      "expected no match, got [\"cold storage\"]"
-    ],
+    "none-out-of-scope": [],
     "none-shared-word": [
       "expected no match, got [\"Harrowgate Cannery\", \"Harrowgate Cannery Ledger\"]"
     ],
@@ -34,11 +25,11 @@
     "scope-pear": [],
     "scope-workshop": []
   },
-  "citation_line_accuracy": 0.929,
-  "hit_at_k": 0.818,
+  "citation_line_accuracy": 1.0,
+  "hit_at_k": 0.955,
   "latency_ms": {
-    "p50": 0.99,
-    "p95": 1.28
+    "p50": 0.74,
+    "p95": 1.2
   },
   "ungrounded_citations": 0
 }
