@@ -1276,7 +1276,7 @@ public final class AppState: ObservableObject {
 
     private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil, priorDocIds: Set<String> = [], bypassGate: Bool = false) async -> SemanticSearchResult {
         let retStart = Date()
-        let gateThreshold = relevanceMinScore
+        var gateThreshold = relevanceMinScore
         let chunksSnapshot = await MainActor.run { self.documentChunks }
         let baseChunks = chunksSnapshot.isEmpty
             ? docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
@@ -1293,8 +1293,10 @@ public final class AppState: ObservableObject {
             return SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
         }
 
+        let profile = embeddingProfile(for: embedModel)
+        gateThreshold = profile.minScore
         let embStart = Date()
-        let (qVecOpt, embedStatus) = await fetchEmbeddingWithStatus(text: question, embedURL: embedURL, model: embedModel)
+        let (qVecOpt, embedStatus) = await fetchEmbeddingWithStatus(text: profile.queryPrefix + question, embedURL: embedURL, model: embedModel)
         let embedMs = Int(Date().timeIntervalSince(embStart) * 1000)
         guard let qVec = qVecOpt else {
             return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
@@ -1353,7 +1355,7 @@ public final class AppState: ObservableObject {
             }
 
             let gateInputs = sortedScored.map { ScoredChunkInput(index: $0.1, docId: chunks[$0.1].docId, docTitle: chunks[$0.1].docTitle, score: $0.0) }
-            let gate = evaluateRelevanceGate(scoredChunks: gateInputs, priorDocIds: priorDocIds)
+            let gate = evaluateRelevanceGate(scoredChunks: gateInputs, minAbsoluteScore: profile.minScore, priorDocIds: priorDocIds)
             if !gate.passed && !bypassGate {
                 let closest = sortedScored.prefix(4).map { chunks[$0.1] }.map {
                     SemanticExcerpt(id: $0.id, docTitle: $0.docTitle, page: $0.page, text: $0.text)
@@ -1362,12 +1364,12 @@ public final class AppState: ObservableObject {
                     RetrievalDocScore(docId: $0.docId, docTitle: $0.docTitle, topScore: $0.topScore, keptCount: 0)
                 }
                 await MainActor.run { self.publish { $0.excerpts = closest } }
-                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: relevanceMinScore, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
             var picked = Set<Int>()
             let maxTotal = 12
-            let absoluteFloor = max(0.35, topScore - 0.08)
+            let absoluteFloor = max(profile.excerptFloor, topScore - 0.08)
             // Contents-like passages give way to other ones; the gate and the floor use the plain score.
             let demoted = demotedPassages(chunks)
             func rank(_ item: (Double, Int)) -> Double { item.0 - (demoted.contains(item.1) ? 0.05 : 0) }
