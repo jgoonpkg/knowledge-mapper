@@ -434,6 +434,11 @@ fn extract_with_mlx_runner(
     None
 }
 
+/// "written in C++" names a language, not a place.
+fn is_code_language(name: &str) -> bool {
+    matches!(name, "C" | "C++" | "C#" | "Rust" | "Python" | "Swift" | "Java" | "Go" | "Ruby" | "Kotlin" | "JavaScript" | "TypeScript")
+}
+
 /// Whether the text really contains `name`; a model can return names it invented.
 fn mentioned(chunk: &str, name: &str) -> bool {
     // Hard-wrapped text can split a name across lines.
@@ -1596,15 +1601,16 @@ fn extract_clause_relations(
                     "on" => format!("{}_ON", pat.rel_type),
                     "since" => format!("{}_SINCE", pat.rel_type),
                     "in" if mod_kind == "Date" => format!("{}_IN", pat.rel_type),
+                    "in" if is_code_language(&mod_clean) => "WRITTEN_IN".to_string(),
                     "in" => "LOCATED_IN".to_string(),
                     "at" => "AT".to_string(),
                     _ => "ASSOCIATED_WITH".to_string(),
                 };
-                let mod_subject = if mod_rel == "LOCATED_IN"
-                    && matches!(
-                        pat.rel_type,
-                        "FOUNDED" | "CREATED" | "BUILT" | "DEVELOPED" | "DESIGNED"
-                    ) {
+                // The language belongs to the thing made, not to its maker.
+                let mod_subject = if mod_rel == "WRITTEN_IN"
+                    || (mod_rel == "LOCATED_IN"
+                        && matches!(pat.rel_type, "FOUNDED" | "CREATED" | "BUILT" | "DEVELOPED" | "DESIGNED"))
+                {
                     tgt_name.clone()
                 } else {
                     left_clean.clone()
@@ -1725,6 +1731,7 @@ fn extract_clause_relations(
                     "in" if mod_kind == "Date" => {
                         format!("{}_IN", verb_phrase.to_ascii_uppercase().replace(' ', "_"))
                     }
+                    "in" if is_code_language(&mod_clean) => "WRITTEN_IN".to_string(),
                     "in" => "LOCATED_IN".to_string(),
                     _ => "ASSOCIATED_WITH".to_string(),
                 };
@@ -3252,6 +3259,14 @@ mod offset_tests {
 #[cfg(test)]
 mod model_output_tests {
     use super::*;
+
+    #[test]
+    fn a_programming_language_is_not_a_place() {
+        let text = "Northwind Labs builds the Harbor engine in C++.";
+        let report = extract_graph_data_diagnosed(text, "d", 1);
+        let links: Vec<_> = report.graph_data.relationships.iter().map(|r| format!("{} {} {}", r.source, r.rel_type, r.target)).collect();
+        assert!(links.contains(&"Harbor engine WRITTEN_IN C++".to_string()), "{links:?}");
+    }
 
     #[test]
     fn names_missing_from_the_text_are_dropped() {
