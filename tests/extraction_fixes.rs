@@ -172,3 +172,40 @@ fn noun_adjective_and_passive_uses_of_those_words_make_no_relation() {
         }
     }
 }
+
+#[test]
+fn lowercase_noun_phrases_supply_and_repair_with_their_line() {
+    for (text, from, rel, to) in [
+        ("The mill supplies flour.", "mill", "SUPPLIES", "flour"),
+        ("The farm supplies feed.", "farm", "SUPPLIES", "feed"),
+        ("The old mill supplies the bakery.", "old mill", "SUPPLIES", "bakery"),
+        ("The mill supplied flour.", "mill", "SUPPLIED", "flour"),
+        ("The mill recently repaired the wheel.", "mill", "REPAIRED", "wheel"),
+        ("The family hired the baker.", "family", "HIRED", "baker"),
+    ] {
+        let data = extract_graph_data_with_doc(&format!("Notes follow.\n{text}"), "d", 1);
+        let found = data.relationships.iter().find(|r| r.rel_type == rel);
+        let found = found.unwrap_or_else(|| panic!("{text}: {:?}", labels(&data)));
+        assert_eq!((found.source.as_str(), found.target.as_str(), found.attribution.line), (from, to, 2), "{text}");
+    }
+}
+
+#[test]
+fn supplies_as_a_noun_and_repaired_as_an_adjective_make_no_relation() {
+    for text in [
+        "The office supplies arrived late.",
+        "The office supplies budget grew.",
+        "The team supplies list grew.",
+        "The team supplies box broke.",
+        "The baker bought supplies yesterday.",
+        "The baker bought supplies the next day.",
+        "The supplies are kept in the annex.",
+        "The office supplies the firm ordered were late.",
+        "The newly repaired engine runs well.",
+    ] {
+        let data = extract_graph_data_with_doc(text, "d", 1);
+        for (from, rel, to) in labels(&data) {
+            assert!(!rel.starts_with("SUPPL") && !rel.starts_with("REPAIR"), "{text}: {from} {rel} {to}");
+        }
+    }
+}
