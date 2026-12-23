@@ -2266,6 +2266,56 @@ const COMMON_VERBS: &[&str] = &[
 const NO_PASSIVE_VERBS: &[&str] =
     &["commissioned", "funded", "hired", "manufactured", "repaired", "sponsored", "supplied"];
 
+const UPKEEP_ADVERBS: &[&str] =
+    &["newly", "recently", "freshly", "partly", "fully", "poorly", "badly", "hastily"];
+
+/// "supplies" is as often a noun. It is read as a verb between two names, or after a subject that
+/// opens with an article: before another article, or as "the mill supplies flour".
+fn supplies_reads_as_verb(words: &[(usize, usize, &str)], idx: usize) -> bool {
+    const ARTICLES: &[&str] = &["a", "an", "the"];
+    const AUXILIARIES: &[&str] = &["is", "are", "was", "were", "has", "have", "had"];
+    // "the office supplies": words that usually qualify the noun.
+    const MODIFIERS: &[&str] = &[
+        "art", "cleaning", "craft", "emergency", "food", "fuel", "kitchen", "medical", "office",
+        "party", "power", "relief", "school", "water",
+    ];
+    const NOT_AN_OBJECT: &[&str] = &[
+        "about", "after", "again", "and", "as", "at", "before", "but", "can", "for", "from", "here",
+        "in", "may", "might", "must", "of", "on", "or", "so", "than", "that", "there", "to",
+        "today", "tomorrow", "will", "with", "would",
+    ];
+    let lower: Vec<String> = words
+        .iter()
+        .map(|w| w.2.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase())
+        .collect();
+    let capitalised = |s: &str| s.starts_with(char::is_uppercase);
+    let Some(object) = (idx + 1..words.len()).find(|&i| !ARTICLES.contains(&lower[i].as_str())) else {
+        return false;
+    };
+    if capitalised(words[idx - 1].2) && capitalised(words[object].2) {
+        return true;
+    }
+    let (prev, next) = (lower[idx - 1].as_str(), lower[idx + 1].as_str());
+    let verb = |w: &str| COMMON_VERBS.contains(&w) || (w.ends_with("ed") && !w.ends_with("eed"));
+    if idx < 2 || !ARTICLES.contains(&lower[0].as_str()) || verb(prev) || prev == "bought" {
+        return false;
+    }
+    if object > idx + 1 {
+        return !lower[object..].iter().any(|w| AUXILIARIES.contains(&w.as_str()));
+    }
+    // A bare object ends the clause or hands over to a preposition; "supplies list grew" does not.
+    let ends_there = lower
+        .get(idx + 2)
+        .is_none_or(|w| ["for", "from", "in", "to", "with", "daily"].contains(&w.as_str()));
+    idx == 2
+        && ends_there
+        && !MODIFIERS.contains(&prev)
+        && !verb(next)
+        && !next.ends_with("ly")
+        && !AUXILIARIES.contains(&next)
+        && !NOT_AN_OBJECT.contains(&next)
+}
+
 fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
     let words: Vec<(usize, usize, &str)> = word_spans(clause);
     if words.len() < 3 {
@@ -2280,16 +2330,8 @@ fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
         // Lowercase only, so a capitalised name is not read as a verb. An exact match also
         // rules out possessives and contractions, straight or curly.
         let starts_lower = w.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-        // "supplies" is as often a noun, so it needs a name on both sides.
-        let capitalised = |s: &str| s.starts_with(char::is_uppercase);
-        let supplies_between_names = w_lower == "supplies"
-            && capitalised(words[idx - 1].2)
-            && words[idx + 1..]
-                .iter()
-                .map(|x| x.2)
-                .find(|x| !["a", "an", "the"].contains(&x.to_ascii_lowercase().as_str()))
-                .is_some_and(capitalised);
-        if !starts_lower || !(COMMON_VERBS.contains(&w_lower.as_str()) || supplies_between_names) {
+        let supplies = w_lower == "supplies" && supplies_reads_as_verb(&words, idx);
+        if !starts_lower || !(COMMON_VERBS.contains(&w_lower.as_str()) || supplies) {
             continue;
         }
         let prev = words[idx - 1].2.to_ascii_lowercase();
@@ -2299,7 +2341,17 @@ fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
             continue;
         }
 
-        let subj_end = words[idx - 1].1;
+        let mut subj_words = idx;
+        if NO_PASSIVE_VERBS.contains(&w_lower.as_str()) {
+            while subj_words > 1 && UPKEEP_ADVERBS.contains(&words[subj_words - 1].2.to_ascii_lowercase().as_str()) {
+                subj_words -= 1;
+            }
+            // "the newly repaired engine": only an article is left, so this is an adjective.
+            if subj_words < idx && ["a", "an", "the"].contains(&words[subj_words - 1].2.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+        }
+        let subj_end = words[subj_words - 1].1;
         let mut verb_tokens = vec![w_lower.as_str()];
         let mut obj_word_idx = idx + 1;
 
