@@ -13,22 +13,22 @@ done
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-echo "==> cargo test"
-cargo test
+# Quiet when passing; prints the whole output of the step that fails.
+quiet() {
+    local out
+    out=$("$@" 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+}
 
-echo "==> cargo clippy"
-cargo clippy --all-targets
-
+quiet cargo clippy --quiet --message-format=short --all-targets -- -D warnings
+quiet swiftlint lint --quiet --no-cache --strict --config packages/CognitiveMediatorApp/.swiftlint.yml \
+    packages/CognitiveMediatorApp/Sources packages/CognitiveMediatorApp/Tests
+quiet cargo test --quiet
 # The Swift targets link the release library, which cargo test does not build.
-echo "==> cargo build --release --lib"
-cargo build --release --lib
-
-echo "==> swift test"
-swift test --package-path packages/CognitiveMediatorApp
+quiet cargo build --quiet --release --lib
+quiet swift test --package-path packages/CognitiveMediatorApp
 
 if [[ $package -eq 1 ]]; then
     echo "==> package app"
     bash scripts/package_swiftui_app.sh
 fi
 
-echo "==> All checks passed."
