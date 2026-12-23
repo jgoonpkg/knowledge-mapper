@@ -167,7 +167,7 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     if (intent.asks_connection || mentioned_nodes.len() >= 2) && mentioned_nodes.len() >= 2 {
         let start_id = &mentioned_nodes[0].id;
         let goal_id = &mentioned_nodes[1].id;
-        if let Some(path_edges) = shortest_path_edges(graph, start_id, goal_id, 6) {
+        if let Some(path_edges) = shortest_path_edges(graph, start_id, goal_id, 6, |_| true) {
             return Ok(build_path_trace(graph, start_id, goal_id, &path_edges));
         }
     }
@@ -656,11 +656,12 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
     matches.into_iter().map(|(n, _)| n).collect()
 }
 
-fn shortest_path_edges<'a>(
+pub fn shortest_path_edges<'a>(
     graph: &'a Graph,
     start_id: &str,
     goal_id: &str,
     max_depth: usize,
+    allowed: impl Fn(&Edge) -> bool,
 ) -> Option<Vec<&'a Edge>> {
     if start_id == goal_id {
         return Some(Vec::new());
@@ -680,7 +681,7 @@ fn shortest_path_edges<'a>(
         if d >= max_depth {
             continue;
         }
-        for edge in graph.incident_edges(&curr) {
+        for edge in graph.incident_edges(&curr).into_iter().filter(|e| allowed(e)) {
             let next = if edge.from == curr { &edge.to } else { &edge.from };
             if visited.insert(next.clone()) {
                 parent.insert(next.clone(), (curr.clone(), edge));
