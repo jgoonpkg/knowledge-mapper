@@ -438,12 +438,15 @@ fn handle_line(path: &Path, line: &str) -> Option<Value> {
 }
 
 pub fn run_mcp_stdio() {
-    let path = Graph::default_storage_path();
-    let mut stdout = std::io::stdout();
-    for line in std::io::stdin().lock().lines() {
+    serve(&Graph::default_storage_path(), std::io::stdin().lock(), std::io::stdout());
+}
+
+fn serve(path: &Path, input: impl BufRead, mut output: impl Write) {
+    // Bytes, not lines(): invalid UTF-8 there is an error that would end the session.
+    for line in input.split(b'\n') {
         let Ok(line) = line else { break };
-        if let Some(response) = handle_line(&path, &line) {
-            if writeln!(stdout, "{}", response).and_then(|_| stdout.flush()).is_err() {
+        if let Some(response) = handle_line(path, &String::from_utf8_lossy(&line)) {
+            if writeln!(output, "{}", response).and_then(|_| output.flush()).is_err() {
                 break;
             }
         }
@@ -480,6 +483,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_end_the_session() {
+        let input = b"\xff\xfe bad\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\r\n";
+        let mut output = Vec::new();
+        serve(Path::new("unused"), &input[..], &mut output);
+        let replies: Vec<Value> =
+            output.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|l| serde_json::from_slice(l).unwrap()).collect();
+        assert_eq!(replies[0]["error"]["code"], -32700);
+        assert_eq!(replies[1]["id"], 2);
     }
 
     #[test]
