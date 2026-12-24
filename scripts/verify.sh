@@ -25,6 +25,7 @@ quiet swiftlint lint --quiet --no-cache --strict --config packages/CognitiveMedi
 quiet cargo test --quiet
 # The Swift targets link the release library, which cargo test does not build.
 quiet cargo build --quiet --release --lib
+quiet swift test --package-path packages/CognitiveMediatorCore
 quiet swift test --package-path packages/CognitiveMediatorApp
 
 if [[ $package -eq 1 ]]; then

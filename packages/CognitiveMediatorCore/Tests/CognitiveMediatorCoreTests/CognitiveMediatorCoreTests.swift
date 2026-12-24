@@ -3,7 +3,7 @@ import XCTest
 
 final class CognitiveMediatorCoreTests: XCTestCase {
     func testKnowledgeGraphEngineIntegration() throws {
-        let engine = KnowledgeGraphEngine.new()
+        let engine = KnowledgeGraphEngine()
         
         let sampleDoc = """
         Ableton Live was created by Gerhard Behles in 2001. Live features a warping engine for audio processing.

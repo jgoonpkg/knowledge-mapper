@@ -32,5 +32,10 @@ let package = Package(
             dependencies: ["CognitiveMediatorCore"],
             path: "Sources/CognitiveMediatorCLI"
         ),
+        .testTarget(
+            name: "CognitiveMediatorCoreTests",
+            dependencies: ["CognitiveMediatorCore"],
+            path: "Tests/CognitiveMediatorCoreTests"
+        ),
     ]
 )
