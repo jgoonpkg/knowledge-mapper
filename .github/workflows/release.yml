@@ -24,7 +24,9 @@ jobs:
 
       - name: Run Swift tests
         run: |
+          # The Swift tests link this library, so a fresh checkout must build it first.
           cargo build --release --lib
+          swift test --package-path packages/CognitiveMediatorCore
           swift test --package-path packages/CognitiveMediatorApp
 
       - name: Build and package SwiftUI app
