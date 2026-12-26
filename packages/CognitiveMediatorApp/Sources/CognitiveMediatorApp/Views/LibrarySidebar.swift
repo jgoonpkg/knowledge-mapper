@@ -1,27 +1,27 @@
 import SwiftUI
 import CognitiveMediatorLogic
 
-/// Documents choose what the graph shows; questions bring back their answers.
+/// Documents choose what the graph shows; recent searches bring back their answers.
 struct LibrarySidebar: View {
     @ObservedObject var state: AppState
 
     private enum Item: Hashable {
         case everything
         case document(String)
-        case question(UUID)
+        case search(UUID)
     }
 
     private var selection: Binding<Item?> {
         Binding(
             get: {
-                if let id = state.activeChatId { return .question(id) }
+                if let id = state.activeChatId { return .search(id) }
                 return state.selectedDocId.map(Item.document) ?? .everything
             },
             set: { item in
                 switch item {
                 case .everything: state.showDocument(nil)
                 case let .document(id): state.showDocument(id)
-                case let .question(id): state.selectChat(id: id)
+                case let .search(id): state.selectChat(id: id)
                 case nil: break
                 }
             }
@@ -43,13 +43,13 @@ struct LibrarySidebar: View {
             }
 
             if !state.chatSessions.isEmpty {
-                Section("Questions") {
+                Section("Recent Searches") {
                     ForEach(state.chatSessions) { session in
-                        // The pane shows a thread's latest question, so name it by that.
-                        row(session.messages.last(where: \.isUser)?.text ?? session.title, icon: "text.bubble", delete: "Delete") {
+                        // The pane shows a thread's latest search, so name it by that.
+                        row(session.messages.last(where: \.isUser)?.text ?? session.title, icon: "clock", delete: "Delete") {
                             state.deleteChat(id: session.id)
                         }
-                        .tag(Item.question(session.id))
+                        .tag(Item.search(session.id))
                     }
                 }
             }

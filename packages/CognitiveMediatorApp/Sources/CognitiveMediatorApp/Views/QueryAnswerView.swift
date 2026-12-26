@@ -22,7 +22,7 @@ func queryTurns(_ messages: [ChatMessage]) -> [QueryTurn] {
     return turns
 }
 
-/// The latest question in the open thread, its answer, and what the answer rests on.
+/// The open search, its answer, and what the answer rests on.
 struct AnswerView: View {
     @ObservedObject var state: AppState
     @State private var showEarlier = false
@@ -149,7 +149,7 @@ struct AnswerView: View {
     }
 
     private func earlier(_ turns: [QueryTurn]) -> some View {
-        DisclosureGroup("Earlier Questions", isExpanded: $showEarlier) {
+        DisclosureGroup("Earlier Searches", isExpanded: $showEarlier) {
             VStack(alignment: .leading, spacing: 20) {
                 ForEach(turns) { turn in
                     VStack(alignment: .leading, spacing: 6) {

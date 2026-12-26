@@ -40,8 +40,8 @@ open target/release/CognitiveMediator.app
 ### Using the App
 
 - **Add documents:** Drop PDFs or text files anywhere on the window, or use **+** to choose files or paste text.
-- **Explore the graph:** Scroll to pan, pinch (or turn a mouse wheel) to zoom, and drag dots to move them. Click a dot to see its connections and the passages that mention it. Pick a document in the sidebar to light up its part of the graph. Unconnected items are hidden by default (**Find in Graph** still finds them).
-- **Ask:** Type in the bar at the bottom. The answer opens beside the graph with its sources, and the connections it rests on light up. The menu at the left of the bar limits a question to one document; **sparkles** turns local AI on or off.
+- **Explore the graph:** Scroll to pan, pinch (or turn a mouse wheel) to zoom, and drag dots to move them. Click a dot to see its connections and the passages that mention it. Pick a document in the sidebar to light up its part of the graph. Unconnected items are hidden by default (searching still finds them).
+- **Search or ask:** Type in the bar at the bottom and matching dots light up. Press Return for an answer beside the graph with its sources, and the connections it rests on light up. Each search stands on its own. The menu in the bar limits it to one document; **sparkles** turns local AI on or off.
 - **Clear:** **File → Clear Library…** clears only the app's documents, or everything including documents added through MCP.
 - **Save & Open:** Libraries autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened with `Cmd+S` / `Cmd+O`.
 
@@ -52,7 +52,7 @@ open target/release/CognitiveMediator.app
    - **Chat Endpoint:** Main LLM for grounded synthesis (`POST /v1/chat/completions`).
    - **Embedding Endpoint:** Semantic chunk indexing and retrieval (`POST /v1/embeddings`).
    - **Router Endpoint *(optional)*:** Lightweight model for soft document-prior routing when titles aren't matched directly (under **Advanced**; leave blank if unused).
-3. Click **Test**, then turn on **Answer with local AI** (or click **sparkles** in the ask bar).
+3. Click **Test**, then turn on **Answer with local AI** (or click **sparkles** in the search bar).
 
 ## Built-in MCP Server
 

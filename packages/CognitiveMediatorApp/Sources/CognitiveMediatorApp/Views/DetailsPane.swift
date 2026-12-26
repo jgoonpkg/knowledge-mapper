@@ -26,7 +26,7 @@ struct DetailsPane: View {
             AnswerView(state: state)
         } else {
             ContentUnavailableView("Nothing Selected", systemImage: "circle.dotted",
-                                   description: Text("Click a dot, or ask a question."))
+                                   description: Text("Click a dot, or search."))
         }
     }
 }

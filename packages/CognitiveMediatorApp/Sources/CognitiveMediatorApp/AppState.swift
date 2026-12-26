@@ -131,10 +131,8 @@ public final class AppState: ObservableObject {
     @Published var isChoosingFiles = false
     @Published var isAddingText = false
     @Published var pendingClear: PendingClear?
-    /// Counts up each time the ask bar should take the keyboard.
-    @Published var askFocusRequests = 0
-    /// Counts up each time the find field should take the keyboard.
-    @Published var findRequests = 0
+    /// Counts up each time the search bar should take the keyboard.
+    @Published var searchFocusRequests = 0
     let canvasCommands = PassthroughSubject<CanvasCommand, Never>()
     @Published public var appearanceMode: String = UserDefaults.standard.string(forKey: "cm_appearance") ?? "auto" {
         didSet { UserDefaults.standard.set(appearanceMode, forKey: "cm_appearance") }
@@ -168,7 +166,6 @@ public final class AppState: ObservableObject {
         ?? "" {
         didSet { UserDefaults.standard.set(embedModelID, forKey: "cm_embed_model") }
     }
-    @Published public var nodeFilter: String = ""
     @Published public var selectedDocId: String? = nil {
         didSet { updateScopedNodes() }
     }
@@ -886,9 +883,9 @@ public final class AppState: ObservableObject {
             // The next save would replace the file that failed to load.
             do {
                 let kept = try setAsideUnreadable(chatsCacheURL)
-                self.ingestionMessage = "Your chat history could not be read. It is kept as \(kept.lastPathComponent) in the logs folder."
+                self.ingestionMessage = "Your recent searches could not be read. It is kept as \(kept.lastPathComponent) in the logs folder."
             } catch {
-                self.ingestionMessage = "Your chat history could not be read or moved: \(error.localizedDescription)"
+                self.ingestionMessage = "Your recent searches could not be read or moved: \(error.localizedDescription)"
             }
         }
     }
@@ -1031,7 +1028,8 @@ public final class AppState: ObservableObject {
         let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isQuerying else { return }
 
-        let prevUserQ = self.chatMessages.last(where: { $0.isUser })?.text
+        // Every search stands alone; nothing carries over from the last one.
+        clearChat()
         let activeDocId = self.selectedDocId
         let scopeTitle = activeDocId.flatMap { id in self.loadedDocuments.first(where: { $0.id == id })?.title }
 
@@ -1041,12 +1039,6 @@ public final class AppState: ObservableObject {
         self.isQuerying = true
         self.selectedNode = nil
         self.showInspector = true
-        self.queryError = nil
-        self.aiSynthesizedAnswer = nil
-        self.aiAnswerNote = nil
-        self.latestSemanticExcerpts = []
-        self.latestRetrievalTrace = nil
-        self.canTryAnywayQuestion = nil
 
         var triples: [String] = []
         var spans: [String] = []
@@ -1075,17 +1067,9 @@ public final class AppState: ObservableObject {
             var sCopy = activeDocId != nil
                 ? evidenceSpans(self.latestTrace?.tracePath.filter { $0.docId == activeDocId } ?? [])
                 : spans
-            let historyCopy = Array(self.chatMessages.dropLast().suffix(4))
-            let qTokens = q.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-            let isFollowUp = qTokens.count <= 6 || !Set(["it", "that", "this", "those", "them", "they", "same", "above", "more"]).isDisjoint(with: qTokens)
-            let retrievalQ = (isFollowUp && prevUserQ != nil) ? "\(prevUserQ!) \(q)" : q
-
             var versionIds: Set<String> = []
             if activeDocId == nil {
                 versionIds = matchVersionedDocuments(question: q, docs: docs)
-                if versionIds.isEmpty, isFollowUp, let prevUserQ {
-                    versionIds = matchVersionedDocuments(question: prevUserQ, docs: docs)
-                }
             }
             if !versionIds.isEmpty {
                 docs = docs.filter { versionIds.contains($0.id) }
@@ -1100,8 +1084,7 @@ public final class AppState: ObservableObject {
 
             Task.detached(priority: .userInitiated) {
                 let (ans, note) = await self.synthesizeAnswerWithLocalStack(
-                    question: q, retrievalQuery: retrievalQ, history: historyCopy,
-                    triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId, versionScoped: versionScoped
+                    question: q, triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId, versionScoped: versionScoped
                 )
                 await MainActor.run {
                     if self.activeChatId == chatId {
@@ -1542,7 +1525,7 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false, versionScoped: Bool = false) async -> (String?, String?) {
+    private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false, versionScoped: Bool = false) async -> (String?, String?) {
         await MainActor.run { self.publish { $0.tryAnyway = nil } }
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, "The chat endpoint in AI Settings is not a valid URL.") }
@@ -1571,7 +1554,7 @@ public final class AppState: ObservableObject {
                 routerStatus = "title_match"
                 routerScopeTitle = docs.filter { priorIds.contains($0.id) }.map(\.title).joined(separator: ", ")
             }
-            searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
+            searchResult = await topSemanticChunksWithTrace(question: question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
             if !searchResult.excerpts.isEmpty {
                 usedSemanticFallback = true
                 let grounded = groundedTriples(triples, in: searchResult.excerpts.joined(separator: "\n"))
@@ -1625,14 +1608,10 @@ public final class AppState: ObservableObject {
         }
 
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
-        var msgs: [[String: String]] = [[
+        let msgs: [[String: String]] = [[
             "role": "system",
-            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation. The excerpts may come from several documents; cite each claim with the source label exactly as it appears in the context, e.g. [Document Title · p.12] or [Document Title · line 40]. A line number is not a page number. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
-        ]]
-        for msg in history {
-            msgs.append(["role": msg.isUser ? "user" : "assistant", "content": msg.text])
-        }
-        msgs.append(["role": "user", "content": "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"])
+            "content": "Answer the user's question concisely using ONLY the provided context. The excerpts may come from several documents; cite each claim with the source label exactly as it appears in the context, e.g. [Document Title · p.12] or [Document Title · line 40]. A line number is not a page number. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
+        ], ["role": "user", "content": "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"]]
 
         let body: [String: Any] = [
             "model": modelId, "messages": msgs, "max_tokens": 1000, "temperature": 0.2
@@ -1669,7 +1648,7 @@ public final class AppState: ObservableObject {
                    let toks = usage["completion_tokens"] as? Int, toks > 0 {
                     note += String(format: " (%d tok @ %.1f tok/s)", toks, Double(toks) / elapsed)
                 }
-                let given = (contextParts + history.map(\.text)).joined(separator: "\n")
+                let given = contextParts.joined(separator: "\n")
                 let checked = checkedCitations(content.trimmingCharacters(in: .whitespacesAndNewlines), given: given, titles: docs.map(\.title))
                 if checked.removed > 0 {
                     note += " · \(checked.removed) unmatched or repeated citations removed"
@@ -1714,7 +1693,7 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// A fresh thread: the next question is not treated as a follow-up.
+    /// Back to the bare graph, ready to type.
     @MainActor
     public func startNewQuery() {
         clearChat()
@@ -1722,7 +1701,7 @@ public final class AppState: ObservableObject {
         selectedNode = nil
         showInspector = false
         currentQuery = ""
-        askFocusRequests += 1
+        searchFocusRequests += 1
     }
 
     struct Connection: Identifiable {

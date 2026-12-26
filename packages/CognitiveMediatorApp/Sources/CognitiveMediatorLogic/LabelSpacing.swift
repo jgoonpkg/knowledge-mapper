@@ -8,10 +8,12 @@ public func clustered(_ seeds: [CGPoint], links: [(Int, Int)], pinned: Set<Int> 
     let ideal: CGFloat = 70
     let rounds = 220
     var points = seeds
+    let isPinned = seeds.indices.map(pinned.contains)
     for round in 0..<rounds {
         var push = [CGSize](repeating: .zero, count: points.count)
         for i in points.indices {
-            for j in (i + 1)..<points.count {
+            // Placed nodes do not move, so what they do to each other does not matter.
+            for j in (i + 1)..<points.count where !(isPinned[i] && isPinned[j]) {
                 var dx = points[i].x - points[j].x, dy = points[i].y - points[j].y
                 // Two in one spot part along a direction of their own.
                 if dx == 0 && dy == 0 { (dx, dy) = (CGFloat(i % 7) - 3.5, CGFloat(j % 5) - 2.5) }
@@ -32,7 +34,7 @@ public func clustered(_ seeds: [CGPoint], links: [(Int, Int)], pinned: Set<Int> 
         }
         // Moves shrink as it settles.
         let reach = ideal * CGFloat(rounds - round) / CGFloat(rounds)
-        for i in points.indices where !pinned.contains(i) {
+        for i in points.indices where !isPinned[i] {
             // A pull to the middle keeps separate groups near one another. Weaker sideways, as windows are wide.
             let dx = push[i].width + (center.x - points[i].x) * 1.1
             let dy = push[i].height + (center.y - points[i].y) * 1.6

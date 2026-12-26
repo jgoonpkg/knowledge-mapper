@@ -21,14 +21,14 @@ struct GraphCanvasView: View {
     /// Where the canvas is uncovered and where the controls sit, for the scroll and pan monitors.
     private final class CanvasRegions {
         let visible = NSView()
-        let askBar = NSView()
+        let searchBar = NSView()
         let buttons = NSView()
 
         func isOnCanvas(_ event: NSEvent) -> Bool {
             func holds(_ view: NSView) -> Bool {
                 event.window === view.window && view.bounds.contains(view.convert(event.locationInWindow, from: nil))
             }
-            return holds(visible) && !holds(askBar) && !holds(buttons)
+            return holds(visible) && !holds(searchBar) && !holds(buttons)
         }
     }
 
@@ -68,11 +68,13 @@ struct GraphCanvasView: View {
         return state.nodes.filter { ids.contains($0.id) }
     }
 
+    /// What is being typed, once it is long enough to mean something.
     private var filterText: String {
-        state.nodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let typed = state.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return typed.count < 2 ? "" : typed
     }
 
-    /// The nodes the find field asks for; none while it is empty.
+    /// The nodes named by what is being typed. A whole question usually names none, and changes nothing.
     private func matches(_ filter: String) -> [NodeBridge] {
         guard !filter.isEmpty else { return [] }
         return state.nodes.filter {
@@ -80,10 +82,10 @@ struct GraphCanvasView: View {
         }
     }
 
-    /// What is in focus, most specific first: a search, the selection, the open answer, the chosen document.
+    /// What is in focus, most specific first: what is being typed, the selection, the open answer, the chosen document.
     private func focus() -> (lit: Set<String>?, named: [String]) {
-        if !filterText.isEmpty {
-            let found = matches(filterText).map(\.id)
+        let found = matches(filterText).map(\.id)
+        if !found.isEmpty {
             return (Set(found), Array(found.prefix(60)))
         }
         if let id = state.selectedNode?.id {
@@ -112,11 +114,12 @@ struct GraphCanvasView: View {
 
     var body: some View {
         let selectedID = state.selectedNode?.id
+        let isTyping = !matches(filterText).isEmpty
         let shown = shownNodes()
         let shownIDs = Set(shown.map(\.id))
         let focus = self.focus()
         let hovered = hoveredID.flatMap { focus.named.contains($0) ? nil : $0 }
-        let path = selectedID == nil && filterText.isEmpty
+        let path = selectedID == nil && !isTyping
             ? state.latestTrace.map { Set($0.matchedTriples.map { "\($0.source)\n\($0.target)" }) } : nil
 
         GeometryReader { geo in
@@ -183,7 +186,7 @@ struct GraphCanvasView: View {
                 .accessibilityChildren {
                     let visibleNodes = shown.filter { node in
                         guard state.nodePositions[node.id] != nil else { return false }
-                        return filterText.isEmpty || focus.lit?.contains(node.id) == true
+                        return !isTyping || focus.lit?.contains(node.id) == true
                     }
                     // A button for every one of thousands of nodes would stall the window.
                     ForEach(visibleNodes.prefix(300), id: \.id) { node in
@@ -211,8 +214,6 @@ struct GraphCanvasView: View {
                     } actions: {
                         Button("Show Them") { state.hideUnconnectedNodes = false }
                     }
-                } else if focus.lit?.isEmpty == true && !filterText.isEmpty {
-                    ContentUnavailableView.search(text: state.nodeFilter)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -220,10 +221,10 @@ struct GraphCanvasView: View {
                 GlassEffectContainer(spacing: 10) {
                     VStack(spacing: 10) {
                         StatusNotice(state: state)
-                        if !state.loadedDocuments.isEmpty { AskBar(state: state) }
+                        if !state.loadedDocuments.isEmpty { SearchBar(state: state) }
                     }
                 }
-                .background(Probe(view: regions.askBar))
+                .background(Probe(view: regions.searchBar))
                 // Leaves the corner to the zoom buttons.
                 .padding(.horizontal, 72)
                 .padding(.bottom, 20)

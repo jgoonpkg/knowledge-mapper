@@ -24,7 +24,7 @@ struct SettingsView: View {
             }
             Toggle(isOn: $state.hideUnconnectedNodes) {
                 Text("Hide unconnected items")
-                Text("Find in Graph still shows them.")
+                Text("Searching still finds them.")
             }
         }
     }

@@ -3,11 +3,10 @@ import UniformTypeIdentifiers
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
 
-/// The graph fills the window. Questions are asked over it, and answers open beside it.
+/// The graph fills the window. One bar searches it, and answers open beside it.
 struct MainSplitView: View {
     @ObservedObject var state: AppState
     @State private var isDropTarget = false
-    @FocusState private var isFinding: Bool
 
     private var scopeTitle: String? {
         state.loadedDocuments.first { $0.id == state.selectedDocId }?.title
@@ -23,7 +22,6 @@ struct MainSplitView: View {
                 .toolbar { toolbar }
                 // The graph runs up behind the toolbar's own glass.
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .onChange(of: state.findRequests) { isFinding = true }
         }
         .inspector(isPresented: $state.showInspector) {
             DetailsPane(state: state)
@@ -47,10 +45,6 @@ struct MainSplitView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        if !state.nodes.isEmpty {
-            ToolbarItem(placement: .primaryAction) { findField }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 Button("Add Files…") { state.isChoosingFiles = true }
@@ -67,28 +61,6 @@ struct MainSplitView: View {
             }
             .help(state.showInspector ? "Hide details" : "Show details")
         }
-    }
-
-    /// Narrower than the system's search field, which would take a third of the window.
-    private var findField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Find in Graph", text: $state.nodeFilter)
-                .textFieldStyle(.plain)
-                .focused($isFinding)
-                .onExitCommand {
-                    state.nodeFilter = ""
-                    isFinding = false
-                }
-            if !state.nodeFilter.isEmpty {
-                Button(action: { state.nodeFilter = "" }) { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(width: 170)
     }
 
     private var dropHint: some View {
@@ -135,11 +107,11 @@ private struct ClearDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .confirmationDialog("Clear all questions?", isPresented: isPending(.history)) {
-                Button("Clear Questions", role: .destructive) { state.deleteAllChats() }
+            .confirmationDialog("Clear recent searches?", isPresented: isPending(.history)) {
+                Button("Clear Searches", role: .destructive) { state.deleteAllChats() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Every saved question and answer is deleted. This cannot be undone.")
+                Text("Every saved search and answer is deleted. This cannot be undone.")
             }
             .confirmationDialog("Clear the library?", isPresented: isPending(.graph)) {
                 Button("Clear App Documents", role: .destructive) { state.clearGraph() }

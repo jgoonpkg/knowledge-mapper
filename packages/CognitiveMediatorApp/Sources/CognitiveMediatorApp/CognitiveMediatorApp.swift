@@ -36,7 +36,7 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Question") { state.startNewQuery() }
+            Button("New Search") { state.startNewQuery() }
                 .keyboardShortcut("n")
             Divider()
             Button("Add Files…") { state.isChoosingFiles = true }
@@ -54,7 +54,7 @@ struct AppCommands: Commands {
             Button("Read Documents Again") { state.reindexAll() }
                 .disabled(state.isIngesting || state.loadedDocuments.isEmpty)
             Button("Clear Library…") { state.pendingClear = .graph }
-            Button("Clear Questions…") { state.pendingClear = .history }
+            Button("Clear Recent Searches…") { state.pendingClear = .history }
                 .disabled(state.chatSessions.isEmpty)
         }
         CommandGroup(after: .pasteboard) {
@@ -63,9 +63,9 @@ struct AppCommands: Commands {
                 .disabled(state.chatMessages.isEmpty)
         }
         CommandGroup(replacing: .textEditing) {
-            Button("Find in Graph") { state.findRequests += 1 }
+            Button("Search") { state.searchFocusRequests += 1 }
                 .keyboardShortcut("f")
-                .disabled(state.nodes.isEmpty)
+                .disabled(state.loadedDocuments.isEmpty)
         }
         SidebarCommands()
         InspectorCommands()

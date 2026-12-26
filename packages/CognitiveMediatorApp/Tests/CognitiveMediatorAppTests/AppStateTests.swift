@@ -222,6 +222,16 @@ final class AppStateTests: XCTestCase {
         XCTAssertNil(state.latestTrace)
     }
 
+    func testEachSearchStandsAlone() async throws {
+        let state = try await makeLibrary()
+        for query in ["Omega Works", "Globex"] {
+            state.currentQuery = query
+            state.executeQuery()
+        }
+        XCTAssertEqual(state.chatMessages.filter(\.isUser).map(\.text), ["Globex"])
+        XCTAssertEqual(state.chatSessions.compactMap { $0.messages.first?.text }, ["Globex", "Omega Works"])
+    }
+
     func testClearingTheLibraryKeepsSavedQuestions() async throws {
         let state = try await makeLibrary()
         state.currentQuery = "Omega Works"

@@ -1,8 +1,8 @@
 import SwiftUI
 import CognitiveMediatorLogic
 
-/// The one control always on screen: ask, choose what to ask, and whether local AI helps.
-struct AskBar: View {
+/// The one control always on screen. Typing lights up what matches; Return answers beside the graph.
+struct SearchBar: View {
     @ObservedObject var state: AppState
     @FocusState private var isFocused: Bool
 
@@ -10,32 +10,44 @@ struct AskBar: View {
         state.loadedDocuments.first { $0.id == state.selectedDocId }?.title
     }
 
-    private var canAsk: Bool {
-        !state.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     var body: some View {
         HStack(spacing: 12) {
-            scopeMenu
-            TextField(state.chatMessages.isEmpty ? "Ask your documents" : "Ask a follow-up", text: $state.currentQuery)
+            Group {
+                if state.isQuerying {
+                    ProgressView().controlSize(.small).accessibilityLabel("Searching")
+                } else {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+            }
+            .frame(width: 20)
+            TextField("Search or ask anything", text: $state.currentQuery)
                 .textFieldStyle(.plain)
-                .font(.title3)
                 .focused($isFocused)
                 .onSubmit { state.executeQuery() }
+                .onExitCommand {
+                    if state.currentQuery.isEmpty { isFocused = false } else { state.currentQuery = "" }
+                }
+            if !state.currentQuery.isEmpty {
+                Button(action: { state.currentQuery = "" }) { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityLabel("Clear search")
+            }
+            scopeMenu
             aiButton
-            askButton
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 8)
+        .font(.title3)
+        .padding(.leading, 16)
+        .padding(.trailing, 14)
         .frame(height: 48)
         .glassEffect(.regular.interactive(), in: Capsule())
         .frame(maxWidth: 620)
-        .onChange(of: state.askFocusRequests) { isFocused = true }
+        .onChange(of: state.searchFocusRequests) { isFocused = true }
     }
 
     private var scopeMenu: some View {
         Menu {
-            Picker("Ask About", selection: $state.selectedDocId) {
+            Picker("Search In", selection: $state.selectedDocId) {
                 Text("All Documents").tag(String?.none)
                 ForEach(state.loadedDocuments) { Text($0.title).tag(Optional($0.id)) }
             }
@@ -54,8 +66,8 @@ struct AskBar: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Choose which documents to ask")
-        .accessibilityLabel("Asking \(scopeTitle ?? "all documents")")
+        .help("Choose which documents to search")
+        .accessibilityLabel("Searching \(scopeTitle ?? "all documents")")
     }
 
     private var aiButton: some View {
@@ -70,29 +82,9 @@ struct AskBar: View {
         .accessibilityLabel("Local AI")
         .accessibilityValue(state.useAIExtract ? "On" : "Off")
     }
-
-    private var askButton: some View {
-        Button(action: { state.executeQuery() }) {
-            Group {
-                if state.isQuerying {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "arrow.up")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(canAsk ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
-                }
-            }
-            .frame(width: 32, height: 32)
-            .background(canAsk && !state.isQuerying ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!canAsk || state.isQuerying)
-        .help("Ask")
-        .accessibilityLabel(state.isQuerying ? "Answering" : "Ask")
-    }
 }
 
-/// Import progress, errors and warnings, floating above the ask bar while there is something to say.
+/// Import progress, errors and warnings, floating above the search bar while there is something to say.
 struct StatusNotice: View {
     @ObservedObject var state: AppState
 
