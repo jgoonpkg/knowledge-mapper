@@ -85,7 +85,7 @@ struct GraphDrawing: View, Animatable {
                 }
                 let isHovered = lit == nil && hoveredID != nil && (edge.from == hoveredID || edge.to == hoveredID)
                 let isLit = lit.map { $0.contains(edge.from) && $0.contains(edge.to) && selectedID == nil && path == nil } ?? true
-                let shade = isHovered ? Color.accentColor.opacity(0.6) : .primary.opacity(isLit ? 0.2 : 0.06)
+                let shade = isHovered ? Color.accentColor.opacity(0.6) : .primary.opacity(isLit ? 0.2 : 0.1)
                 context.stroke(line, with: .color(shade), lineWidth: max(1, 0.5 / scale))
             }
             for edge in focused {
@@ -133,7 +133,7 @@ struct GraphDrawing: View, Animatable {
         // Opaque underneath, so lines do not show through.
         context.fill(disc, with: .color(Color(nsColor: .windowBackgroundColor)))
         let shade = isInFocus && (selectedID != nil || path != nil) ? Color.accentColor : color(level: level)
-        context.fill(disc, with: .color(shade.opacity(isLit ? 1 : 0.2)))
+        context.fill(disc, with: .color(shade.opacity(isLit ? 1 : 0.35)))
         if id == selectedID || id == hoveredID {
             let gap = 4 / scale
             let ring = CGRect(x: at.x - radius - gap, y: at.y - radius - gap, width: (radius + gap) * 2, height: (radius + gap) * 2)
@@ -171,11 +171,12 @@ struct GraphDrawing: View, Animatable {
             let name = shortName(node.label)
             // Close enough to tell whether it fits, and far cheaper than measuring every name.
             let size = CGSize(width: CGFloat(name.count) * points * 0.56, height: points * 1.3)
-            // Below the dot, or above it if another name is there.
+            // Below the dot, or above or beside it if another name is there.
             let gap = radius(level: level) + 3 / scale
-            let spots = [at.y + gap, at.y - gap - size.height].map {
-                CGRect(x: at.x - size.width / 2, y: $0, width: size.width, height: size.height)
-            }
+            let spots = [
+                CGPoint(x: at.x - size.width / 2, y: at.y + gap), CGPoint(x: at.x - size.width / 2, y: at.y - gap - size.height),
+                CGPoint(x: at.x + gap, y: at.y - size.height / 2), CGPoint(x: at.x - gap - size.width, y: at.y - size.height / 2)
+            ].map { CGRect(origin: $0, size: size) }
             guard let box = spots.first(where: { spot in !used.contains { $0.intersects(spot) } }) else { continue }
             used.append(box)
             // Lines pass behind the name, not through it.

@@ -121,4 +121,10 @@ final class PresentationTests: XCTestCase {
         state.selectChat(id: session.id)
         XCTAssertTrue(state.latestSemanticExcerpts.isEmpty)
     }
+
+    func testPassagesThatFitTheQuestionComeFirst() {
+        let texts = ["The Data Pipeline validates packets.", "It rained.", "Elena Ortiz built the Data Pipeline."]
+        XCTAssertEqual(bestFirst(texts, for: "Who built the Data Pipeline?", text: { $0 }), [texts[2], texts[0], texts[1]])
+        XCTAssertEqual(bestFirst(texts, for: "", text: { $0 }), texts)
+    }
 }

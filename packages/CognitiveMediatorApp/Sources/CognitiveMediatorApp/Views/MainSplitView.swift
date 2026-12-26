@@ -25,7 +25,7 @@ struct MainSplitView: View {
         }
         .inspector(isPresented: $state.showInspector) {
             DetailsPane(state: state)
-                .inspectorColumnWidth(min: 300, ideal: 380, max: 560)
+                .inspectorColumnWidth(min: 280, ideal: 350, max: 560)
         }
         .overlay { if isDropTarget { dropHint } }
         .onDrop(of: [.fileURL], isTargeted: $isDropTarget, perform: add)

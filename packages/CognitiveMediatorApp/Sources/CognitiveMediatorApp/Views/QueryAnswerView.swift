@@ -69,7 +69,7 @@ struct AnswerView: View {
             if let answer = turn.answer {
                 MarkdownText(source: answer.text)
                 HStack(spacing: 8) {
-                    if let note = answer.note { Text(note).font(.caption).foregroundStyle(.tertiary) }
+                    if let note = answer.note { Text(note.replacingOccurrences(of: "Deterministic Graph", with: "From your documents")).font(.caption).foregroundStyle(.tertiary) }
                     Spacer()
                     Button(action: { state.copyTraceAsMarkdown() }) { Image(systemName: "doc.on.doc") }
                         .buttonStyle(.plain)
@@ -93,7 +93,8 @@ struct AnswerView: View {
     /// The passages, the path lit up in the graph, and how the search went, in that order.
     @ViewBuilder
     private var sources: some View {
-        let evidence = state.latestTrace.map { passages($0.tracePath, in: state.loadedDocuments) } ?? []
+        let question = state.chatMessages.last(where: \.isUser)?.text ?? ""
+        let evidence = bestFirst(state.latestTrace.map { passages($0.tracePath, in: state.loadedDocuments) } ?? [], for: question, text: \.text)
         if state.latestSemanticExcerpts.isEmpty {
             PassageList(title: "Sources", passages: evidence).id(evidence)
         } else {

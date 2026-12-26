@@ -5,14 +5,20 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
-            Tab("General", systemImage: "gearshape") { general }
-            Tab("Local AI", systemImage: "sparkles") { localAI }
-            Tab("Connections", systemImage: "point.3.connected.trianglepath.dotted") { connections }
+            Tab("General", systemImage: "gearshape") { page(general) }
+            Tab("Local AI", systemImage: "sparkles") { page(localAI) }
+            Tab("Connections", systemImage: "point.3.connected.trianglepath.dotted") { page(connections) }
         }
-        .formStyle(.grouped)
-        .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(preferredScheme(for: state.appearanceMode))
+    }
+
+    /// As tall as what it holds, so nothing scrolls.
+    private func page(_ content: some View) -> some View {
+        content
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .frame(width: 520)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var general: some View {
@@ -56,17 +62,12 @@ struct SettingsView: View {
             Section("Advanced") {
                 TextField("Chat model", text: $state.aiModelID, prompt: Text("Automatic"))
                 TextField("Embedding model", text: $state.embedModelID, prompt: Text("Automatic"))
-                LabeledContent {
-                    Button("Test") { state.testRouterConnection() }
-                        .disabled(state.routerEndpointURL.isEmpty)
-                } label: {
-                    TextField("Router", text: $state.routerEndpointURL, prompt: Text("Optional"))
+                TextField("Router", text: $state.routerEndpointURL, prompt: Text("Optional"))
+                if !state.routerEndpointURL.isEmpty {
+                    LabeledContent("Router server") { Button("Test") { state.testRouterConnection() } }
                 }
-                LabeledContent {
-                    Button("Show Logs") { state.openLogsFolder() }
-                } label: {
-                    Toggle("Save a log of each search", isOn: $state.saveRetrievalTraceLog)
-                }
+                Toggle("Save a log of each search", isOn: $state.saveRetrievalTraceLog)
+                LabeledContent("Logs") { Button("Show in Finder") { state.openLogsFolder() } }
             }
         }
     }

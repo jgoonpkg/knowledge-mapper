@@ -225,12 +225,12 @@ struct GraphCanvasView: View {
                     }
                 }
                 .background(Probe(view: regions.searchBar))
-                // Leaves the corner to the zoom buttons.
-                .padding(.horizontal, 72)
+                // Leaves the corner to the zoom buttons, where there is room for them.
+                .padding(.horizontal, hasRoomForButtons(geo.size) ? 72 : 16)
                 .padding(.bottom, 20)
             }
             .overlay(alignment: .bottomTrailing) {
-                if !shown.isEmpty {
+                if !shown.isEmpty && hasRoomForButtons(geo.size) {
                     canvasButtons(geo.size)
                         .background(Probe(view: regions.buttons))
                         .padding(20)
@@ -328,6 +328,9 @@ struct GraphCanvasView: View {
                 .buttonStyle(.link)
         }
     }
+
+    /// In a narrow window the search bar needs the width; both buttons are in the View menu too.
+    private func hasRoomForButtons(_ size: CGSize) -> Bool { size.width > 520 }
 
     private func canvasButtons(_ size: CGSize) -> some View {
         VStack(spacing: 0) {

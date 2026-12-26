@@ -18,7 +18,7 @@ struct CognitiveMediatorApp: App {
         // One window: there is one library, and a second window could only mirror the first.
         Window("Cognitive Mediator", id: "main") {
             MainSplitView(state: appState)
-                .frame(minWidth: 820, minHeight: 560)
+                .frame(minWidth: 960, minHeight: 560)
                 .onAppear { appDelegate.appState = appState }
         }
         .defaultSize(width: 1240, height: 800)

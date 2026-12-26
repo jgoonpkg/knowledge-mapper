@@ -17,6 +17,7 @@ struct AddTextSheet: View {
             TextEditor(text: $state.ingestedContent)
                 .font(.body)
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
                 .focused($isWriting)
                 // The editor insets its text; line it up with the title.
                 .padding(.leading, -5)

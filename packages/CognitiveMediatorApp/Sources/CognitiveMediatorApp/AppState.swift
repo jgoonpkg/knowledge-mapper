@@ -559,8 +559,13 @@ public final class AppState: ObservableObject {
         selectedNode = nil
         showInspector = false
         selectedDocId = docId
-        // Few enough to read at once; a long document's best-connected nodes come first.
-        frame(scopedNodeIDs.map { ids in .nodes(Array(graphIndex.ranked.lazy.filter(ids.contains).prefix(40))) } ?? .everything)
+        frameScope()
+    }
+
+    /// Shows the chosen document's part of the graph, or all of it.
+    @MainActor
+    private func frameScope() {
+        frame(scopedNodeIDs.map { .nodes(Array($0)) } ?? .everything)
     }
 
     private nonisolated static func builtEngine(_ documents: [StoredDocument]) -> (KnowledgeGraphEngine, failure: String?) {
@@ -883,7 +888,7 @@ public final class AppState: ObservableObject {
             // The next save would replace the file that failed to load.
             do {
                 let kept = try setAsideUnreadable(chatsCacheURL)
-                self.ingestionMessage = "Your recent searches could not be read. It is kept as \(kept.lastPathComponent) in the logs folder."
+                self.ingestionMessage = "Your recent searches could not be read. They are kept as \(kept.lastPathComponent) in the logs folder."
             } catch {
                 self.ingestionMessage = "Your recent searches could not be read or moved: \(error.localizedDescription)"
             }
@@ -952,7 +957,10 @@ public final class AppState: ObservableObject {
     private func closeAnswer() {
         clearChat()
         latestTrace = nil
-        if selectedNode == nil { showInspector = false }
+        if selectedNode == nil {
+            showInspector = false
+            frameScope()
+        }
     }
 
     @MainActor
@@ -983,6 +991,14 @@ public final class AppState: ObservableObject {
     @MainActor
     private func documented(_ triples: [MatchedTripleBridge]) -> [MatchedTripleBridge] {
         triples.filter { $0.attributions.isEmpty || !$0.attributions.allSatisfy(isModelText) }
+    }
+
+    /// The graph's own answer or, when it only recognised a name, the sentence that says most about the question.
+    @MainActor
+    private func directAnswer(_ trace: QueryTraceBridge, to question: String) -> String {
+        guard trace.matchedTriples.isEmpty else { return trace.answer }
+        let written = trace.tracePath.filter { !isModelText($0) }
+        return bestFirst(passages(written, in: loadedDocuments), for: question, text: \.text).first?.text ?? trace.answer
     }
 
     /// Records a finding of the running query, showing it if its thread is on screen.
@@ -1032,6 +1048,11 @@ public final class AppState: ObservableObject {
         clearChat()
         let activeDocId = self.selectedDocId
         let scopeTitle = activeDocId.flatMap { id in self.loadedDocuments.first(where: { $0.id == id })?.title }
+        // Searching for the same thing again replaces the earlier result.
+        chatSessions.removeAll { session in
+            guard session.messages.filter(\.isUser).count == 1, let first = session.messages.first else { return false }
+            return first.scopeTitle == scopeTitle && first.text.caseInsensitiveCompare(q) == .orderedSame
+        }
 
         self.chatMessages.append(ChatMessage(id: UUID(), isUser: true, text: q, note: nil, scopeTitle: scopeTitle))
         self.syncActiveChat(titleHint: q)
@@ -1050,14 +1071,14 @@ public final class AppState: ObservableObject {
             spans = evidenceSpans(trace.tracePath)
             if !useAIExtract {
                 let note = trace.tracePath.contains(where: isModelText) ? "Deterministic Graph · includes AI summary" : "Deterministic Graph"
-                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: trace.answer, note: note, scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
+                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: directAnswer(trace, to: q), note: note, scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
                 self.syncActiveChat()
             }
         } catch {
             self.latestTrace = nil
             if !useAIExtract {
                 self.queryError = error.localizedDescription
-                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: "No deterministic graph match found: \(error.localizedDescription)", note: "Deterministic Graph", scopeTitle: scopeTitle))
+                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: "Nothing in your documents matches that.", note: "Deterministic Graph", scopeTitle: scopeTitle))
             }
         }
 
@@ -1701,6 +1722,7 @@ public final class AppState: ObservableObject {
         selectedNode = nil
         showInspector = false
         currentQuery = ""
+        frameScope()
         searchFocusRequests += 1
     }
 
@@ -1741,8 +1763,13 @@ public final class AppState: ObservableObject {
     @MainActor
     func deselectNode() {
         selectedNode = nil
-        if chatMessages.isEmpty { showInspector = false }
-        frameAnswer()
+        if chatMessages.isEmpty {
+            showInspector = false
+            // Unless the user has moved the view since, go back to the wider one.
+            if framing != .free { frameScope() }
+        } else {
+            frameAnswer()
+        }
     }
 
     /// Shows what the open answer rests on. With nothing to show, the view stays put.

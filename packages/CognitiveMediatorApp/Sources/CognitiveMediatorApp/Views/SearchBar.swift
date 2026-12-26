@@ -1,6 +1,11 @@
 import SwiftUI
 import CognitiveMediatorLogic
 
+extension Glass {
+    /// Frosted enough that names in the graph do not show through the text on it.
+    static var readable: Glass { .regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.7)) }
+}
+
 /// The one control always on screen. Typing lights up what matches; Return answers beside the graph.
 struct SearchBar: View {
     @ObservedObject var state: AppState
@@ -40,7 +45,7 @@ struct SearchBar: View {
         .padding(.leading, 16)
         .padding(.trailing, 14)
         .frame(height: 48)
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .glassEffect(.readable.interactive(), in: Capsule())
         .frame(maxWidth: 620)
         .onChange(of: state.searchFocusRequests) { isFocused = true }
     }
@@ -142,7 +147,7 @@ struct StatusNotice: View {
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 19))
+        .glassEffect(.readable, in: RoundedRectangle(cornerRadius: 19))
         .frame(maxWidth: 620)
     }
 }

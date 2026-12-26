@@ -145,6 +145,19 @@ public func sourceContext(in content: String, start: Int, end: Int, line: Int, e
     return SourceContext(sentence: sentence.isEmpty ? excerpt : sentence, page: page)
 }
 
+/// The passages that share most words with the question first; ties keep their order.
+public func bestFirst<Item>(_ items: [Item], for question: String, text: (Item) -> String) -> [Item] {
+    func words(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
+    }
+    let common: Set<String> = ["the", "and", "who", "what", "when", "where", "which", "why", "how", "does", "did", "was", "were", "are", "for", "with", "about"]
+    let asked = words(question).subtracting(common)
+    return items.enumerated()
+        .map { (order: $0.offset, item: $0.element, shared: words(text($0.element)).intersection(asked).count) }
+        .sorted { $0.shared == $1.shared ? $0.order < $1.order : $0.shared > $1.shared }
+        .map(\.item)
+}
+
 // MARK: - Status
 
 /// How long a finished-work notice stays: nil for progress, warnings and errors, 0 for never shown.
