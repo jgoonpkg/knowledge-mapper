@@ -22,7 +22,8 @@ func queryTurns(_ messages: [ChatMessage]) -> [QueryTurn] {
     return turns
 }
 
-struct QueryTraceDetailView: View {
+/// The open search, its answer, and what the answer rests on.
+struct AnswerView: View {
     @ObservedObject var state: AppState
     @State private var showEarlier = false
 
@@ -30,20 +31,17 @@ struct QueryTraceDetailView: View {
         let turns = queryTurns(state.chatMessages)
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 28) {
                     if let turn = turns.last {
-                        answerView(turn)
+                        answer(turn)
                         sources
                         if turns.count > 1 { earlier(Array(turns.dropLast())) }
                     } else if let error = state.queryError {
-                        placeholder("exclamationmark.triangle", "Query Failed", error)
-                    } else {
-                        placeholder("magnifyingglass", "No Active Query", "Ask a question in the search bar above.")
+                        ContentUnavailableView("No Answer", systemImage: "exclamationmark.triangle", description: Text(error))
                     }
                 }
-                .frame(maxWidth: 720, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
                 .id("top")
             }
             .onChange(of: turns.last?.id) {
@@ -53,149 +51,117 @@ struct QueryTraceDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private func answerView(_ turn: QueryTurn) -> some View {
+    private func isWaiting(for turn: QueryTurn) -> Bool {
+        state.isQuerying && (turn.answer == nil || state.canTryAnywayQuestion == nil) && turn.answer?.note?.hasPrefix("Deterministic Graph") != true
+    }
+
+    private func answer(_ turn: QueryTurn) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(turn.question.text)
                     .font(.title2.weight(.semibold))
                     .textSelection(.enabled)
                     .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button(action: { state.copyTraceAsMarkdown() }) {
-                    Image(systemName: "doc.on.doc")
+                if let scope = turn.question.scopeTitle {
+                    Text("In \(scope)").foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Copy Markdown")
-                .accessibilityLabel("Copy Markdown")
-            }
-            if let scope = turn.question.scopeTitle {
-                Text("In \(scope)").font(.caption).foregroundStyle(.secondary)
             }
             if let answer = turn.answer {
                 MarkdownText(source: answer.text)
-                if let note = answer.note {
-                    Text(note).font(.caption2).foregroundStyle(.tertiary)
+                HStack(spacing: 8) {
+                    if let note = answer.note { Text(note.replacingOccurrences(of: "Deterministic Graph", with: "From your documents")).font(.caption).foregroundStyle(.tertiary) }
+                    Spacer()
+                    Button(action: { state.copyTraceAsMarkdown() }) { Image(systemName: "doc.on.doc") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Copy as Markdown")
+                        .accessibilityLabel("Copy answer as Markdown")
                 }
             }
-            if state.isQuerying && (turn.answer == nil || state.canTryAnywayQuestion == nil) && turn.answer?.note?.hasPrefix("Deterministic Graph") != true {
-                ProgressView().controlSize(.small)
-            }
+            if isWaiting(for: turn) { ProgressView().controlSize(.small) }
             if state.canTryAnywayQuestion != nil {
-                HStack(spacing: 8) {
-                    Text("The model was not asked, to avoid guessing.")
-                        .font(.caption)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Local AI was not asked, because nothing in your documents matched well enough.")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
-                    Button("Try anyway") { state.tryAnywayWithLocalAI() }
-                        .controlSize(.small)
+                    Button("Ask Anyway") { state.tryAnywayWithLocalAI() }
                 }
             }
         }
     }
 
-    /// Excerpts, graph evidence and the retrieval trace, in that order.
+    /// The passages, the path lit up in the graph, and how the search went, in that order.
     @ViewBuilder
     private var sources: some View {
-        if !state.latestSemanticExcerpts.isEmpty {
-            Divider()
-            VStack(alignment: .leading, spacing: 12) {
-                sectionTitle("Source Excerpts (\(state.latestSemanticExcerpts.count))")
-                ForEach(state.latestSemanticExcerpts) { excerpt in
-                    ExcerptRow(source: excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle,
-                               text: excerpt.text, lineLimit: 4)
-                }
-            }
+        let question = state.chatMessages.last(where: \.isUser)?.text ?? ""
+        let evidence = bestFirst(state.latestTrace.map { passages($0.tracePath, in: state.loadedDocuments) } ?? [], for: question, text: \.text)
+        if state.latestSemanticExcerpts.isEmpty {
+            PassageList(title: "Sources", passages: evidence).id(evidence)
+        } else {
+            PassageList(title: "Sources", passages: state.latestSemanticExcerpts.map { excerpt in
+                Passage(source: excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle, text: excerpt.text)
+            })
+            .id(state.latestSemanticExcerpts.map(\.id))
         }
-        if let trace = state.latestTrace {
-            Divider()
-            if state.useAIExtract {
-                DisclosureGroup("Graph Evidence · \(trace.matchedTriples.count) triples · \(trace.tracePath.count) spans",
-                                isExpanded: $state.showTraceDetails) {
-                    evidence(trace).padding(.top, 10)
+        if let trace = state.latestTrace, !trace.matchedTriples.isEmpty || !state.latestSemanticExcerpts.isEmpty && !evidence.isEmpty {
+            DisclosureGroup("In the Graph", isExpanded: $state.showTraceDetails) {
+                VStack(alignment: .leading, spacing: 20) {
+                    connections(trace.matchedTriples)
+                    if !state.latestSemanticExcerpts.isEmpty { PassageList(title: "Graph Passages", passages: evidence) }
                 }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            } else {
-                evidence(trace)
+                .padding(.top, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .font(.headline)
         }
         if let trace = state.latestRetrievalTrace {
-            DisclosureGroup(
-                "Retrieval Trace · \(trace.excerptsKept) excerpts · gate \(trace.gatePassed ? "PASS" : "FAIL") (\(trace.topScore.map { String(format: "%.3f", $0) } ?? "n/a"))",
-                isExpanded: $state.showRetrievalTrace
-            ) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Embed: \(trace.embedStatus) (\(trace.embedMs) ms) · Chunks: \(trace.chunksEmbedded)/\(trace.chunksTotal)")
-                    Text("Router: \(trace.routerStatus)\(trace.routerScope.map { " -> \($0)" } ?? "") (\(trace.routerMs) ms) · Gate: \(String(format: "%.2f", trace.gateThreshold))")
-                    Text("Timings: retrieval \(trace.retrievalMs) ms · llm \(trace.llmMs) ms")
-                    ForEach(trace.topDocs) { d in
-                        Text("  • \(d.docTitle): top \(String(format: "%.3f", d.topScore)), kept \(d.keptCount)")
-                    }
-                }
-                .font(.caption.monospaced())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 6)
+            DisclosureGroup("Search Details", isExpanded: $state.showRetrievalTrace) {
+                searchDetails(trace).padding(.top, 8)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .font(.headline)
         }
     }
 
-    @ViewBuilder
-    private func evidence(_ trace: QueryTraceBridge) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if !trace.matchedTriples.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    sectionTitle("Matched Triples (\(trace.matchedTriples.count))")
-                    ForEach(Array(trace.matchedTriples.enumerated()), id: \.offset) { _, triple in
-                        Text("\(Text(triple.source).bold())  \(Text(triple.relation).foregroundStyle(.secondary))  \(Text(triple.target).bold())")
-                            .font(.callout)
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-            if !trace.tracePath.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    let passages = passages(trace.tracePath, in: state.loadedDocuments)
-                    sectionTitle("Evidence (\(passages.count))")
-                    ForEach(passages) { passage in
-                        ExcerptRow(source: passage.source, text: passage.text, lineLimit: nil)
-                    }
+    private func connections(_ triples: [MatchedTripleBridge]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(triples.enumerated()), id: \.offset) { _, triple in
+                NodeRow(title: triple.source, detail: "\(readableRelation(triple.relation)) → \(triple.target)") {
+                    if let node = state.nodes.first(where: { $0.label == triple.source }) { state.jump(to: node) }
                 }
             }
         }
+        .font(.body)
+    }
+
+    private func searchDetails(_ trace: RetrievalTrace) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Excerpts: \(trace.excerptsKept) kept · best \(trace.topScore.map { String(format: "%.3f", $0) } ?? "n/a") · gate \(String(format: "%.2f", trace.gateThreshold)) \(trace.gatePassed ? "passed" : "not passed")")
+            Text("Embed: \(trace.embedStatus) (\(trace.embedMs) ms) · Chunks: \(trace.chunksEmbedded)/\(trace.chunksTotal)")
+            Text("Router: \(trace.routerStatus)\(trace.routerScope.map { " → \($0)" } ?? "") (\(trace.routerMs) ms)")
+            Text("Time: search \(trace.retrievalMs) ms · AI \(trace.llmMs) ms")
+            ForEach(trace.topDocs) { doc in
+                Text("\(doc.docTitle): best \(String(format: "%.3f", doc.topScore)), kept \(doc.keptCount)")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func earlier(_ turns: [QueryTurn]) -> some View {
-        DisclosureGroup("Earlier in this thread (\(turns.count))", isExpanded: $showEarlier) {
-            VStack(alignment: .leading, spacing: 16) {
+        DisclosureGroup("Earlier Searches", isExpanded: $showEarlier) {
+            VStack(alignment: .leading, spacing: 20) {
                 ForEach(turns) { turn in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(turn.question.text).font(.headline).foregroundStyle(.primary).textSelection(.enabled)
-                        if let answer = turn.answer { MarkdownText(source: answer.text).foregroundStyle(.primary) }
+                        Text(turn.question.text).font(.headline).textSelection(.enabled)
+                        if let answer = turn.answer { MarkdownText(source: answer.text) }
                     }
                 }
             }
             .padding(.top, 8)
         }
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-    }
-
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-    }
-
-    private func placeholder(_ symbol: String, _ title: String, _ detail: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: symbol).font(.largeTitle).foregroundStyle(.tertiary)
-            Text(title).font(.headline)
-            Text(detail).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 60)
+        .font(.headline)
     }
 }
 
@@ -219,27 +185,6 @@ func passages(_ spans: [SourceSpanBridge], in documents: [StoredDocument]) -> [P
         if document?.isModelText(start: Int(span.start)) == true { place = "AI summary, not document text" }
         let passage = Passage(source: "\(document?.title ?? span.docId) · \(place)", text: context?.sentence ?? span.excerpt)
         return seen.insert(passage).inserted ? passage : nil
-    }
-}
-
-/// A quoted passage behind a thin rule, with where it came from.
-struct ExcerptRow: View {
-    let source: String
-    let text: String
-    let lineLimit: Int?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(source).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            Text(text)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .lineLimit(lineLimit)
-                .textSelection(.enabled)
-        }
-        .padding(.leading, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .leading) { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width: 2) }
     }
 }
 
@@ -270,6 +215,7 @@ struct MarkdownText: View {
             }
         }
         .font(.body)
+        .lineSpacing(3)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -145,6 +145,40 @@ public func sourceContext(in content: String, start: Int, end: Int, line: Int, e
     return SourceContext(sentence: sentence.isEmpty ? excerpt : sentence, page: page)
 }
 
+/// How many of the question's telling words the text also has. "store" counts as "stores".
+public func sharedWords(_ text: String, with question: String) -> Int {
+    func words(_ text: String) -> Set<String> {
+        let all = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        return Set(all.filter { $0.count > 2 }.map { $0.count > 3 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 })
+    }
+    let common = words("the and who what when where which why how does did was were are for with about")
+    return words(question).subtracting(common).intersection(words(text)).count
+}
+
+/// The ids whose whole name appears in the text, ignoring case and punctuation.
+public func namesMentioned(in text: String, among names: [(id: String, name: String)]) -> [String] {
+    func plain(_ text: String) -> String {
+        " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+    }
+    let said = plain(text)
+    return names.filter { $0.name.count > 2 && said.contains(plain($0.name)) }.map(\.id)
+}
+
+/// The passages that share most words with the question first; ties keep their order.
+public func bestFirst<Item>(_ items: [Item], for question: String, text: (Item) -> String) -> [Item] {
+    let scored = items.enumerated().map { order, item in
+        (order: order, item: item, shared: sharedWords(text(item), with: question))
+    }
+    return scored
+        .sorted { $0.shared == $1.shared ? $0.order < $1.order : $0.shared > $1.shared }
+        .map(\.item)
+}
+
+/// "LOCATED_IN" as it would be said: "located in".
+public func readableRelation(_ relation: String) -> String {
+    relation.replacingOccurrences(of: "_", with: " ").lowercased()
+}
+
 // MARK: - Status
 
 /// How long a finished-work notice stays: nil for progress, warnings and errors, 0 for never shown.
@@ -188,9 +222,9 @@ public func framing(_ points: [CGPoint], in size: CGSize, current: CGFloat) -> (
     for point in points.dropFirst() { box = box.union(CGRect(origin: point, size: .zero)) }
     var scale = min(max(current, 0.8), 1.2)
     if box.width > 0 || box.height > 0 {
-        let fit = min((size.width - 200) / max(box.width, 1), (size.height - 160) / max(box.height, 1))
+        let fit = min((size.width - 200) / max(box.width, 1), (size.height - 220) / max(box.height, 1))
         scale = max(0.06, min(1.2, fit))
     }
     // A little above the middle, clear of the bottom bar.
-    return (scale, CGSize(width: (size.width / 2 - box.midX) * scale, height: (size.height / 2 - box.midY) * scale - 20))
+    return (scale, CGSize(width: (size.width / 2 - box.midX) * scale, height: (size.height / 2 - box.midY) * scale - 40))
 }

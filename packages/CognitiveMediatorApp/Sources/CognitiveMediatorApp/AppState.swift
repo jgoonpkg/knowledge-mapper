@@ -2,6 +2,7 @@ import AppKit
 import PDFKit
 import Foundation
 import Combine
+import SwiftUI
 import UniformTypeIdentifiers
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
@@ -58,6 +59,24 @@ public struct RetrievalTrace: Codable {
     public let llmMs: Int
 }
 
+/// Something the menu bar asks of the graph, which lives in the view.
+enum CanvasCommand {
+    case zoomToFit, tidyUp
+}
+
+/// What the canvas keeps in view while the window and the graph change.
+enum CanvasFraming: Equatable {
+    case everything
+    case nodes([String])
+    /// The user has panned or zoomed, so the view is theirs.
+    case free
+}
+
+/// A deletion waiting for the user's yes.
+enum PendingClear {
+    case graph, history
+}
+
 public final class AppState: ObservableObject {
     /// The running query and what it has found, kept even while another thread is on screen.
     private var inFlight: (chatId: UUID?, sources: QuerySources)? = nil
@@ -71,10 +90,14 @@ public final class AppState: ObservableObject {
     @Published public var loadedDocuments: [StoredDocument] = []
     @Published public var selectedNode: NodeBridge? = nil
     @Published public var selectedEdge: EdgeBridge? = nil
-    @Published public var showInspector: Bool = true
+    @Published public var showInspector: Bool = false
 
     @Published public var currentQuery: String = ""
-    @Published public var latestTrace: QueryTraceBridge? = nil
+    @Published public var latestTrace: QueryTraceBridge? = nil {
+        didSet { updateAnswerNodes() }
+    }
+    /// What the open answer is about: the names the search recognised and those the answer mentions.
+    private(set) var answerNodeIDs: [String] = []
     @Published public var isQuerying: Bool = false
     @Published public var queryError: String? = nil
     @Published public var aiSynthesizedAnswer: String? = nil
@@ -86,7 +109,9 @@ public final class AppState: ObservableObject {
     }
     @Published public var canTryAnywayQuestion: String? = nil
     @Published public var latestSemanticExcerpts: [SemanticExcerpt] = []
-    @Published public var chatMessages: [ChatMessage] = []
+    @Published public var chatMessages: [ChatMessage] = [] {
+        didSet { updateAnswerNodes() }
+    }
     @Published public var chatSessions: [ChatSession] = []
     @Published public var activeChatId: UUID? = nil
     @Published public var showTraceDetails: Bool = false
@@ -109,8 +134,12 @@ public final class AppState: ObservableObject {
     @Published public var canvasScale: CGFloat = 1.0
     @Published public var canvasOffset: CGSize = .zero
     @Published public var nodePositions: [String: CGPoint] = [:]
-    @Published public var selectedTab: AppTab = .graph
-    @Published public var showSettings: Bool = false
+    @Published var isChoosingFiles = false
+    @Published var isAddingText = false
+    @Published var pendingClear: PendingClear?
+    /// Counts up each time the search bar should take the keyboard.
+    @Published var searchFocusRequests = 0
+    let canvasCommands = PassthroughSubject<CanvasCommand, Never>()
     @Published public var appearanceMode: String = UserDefaults.standard.string(forKey: "cm_appearance") ?? "auto" {
         didSet { UserDefaults.standard.set(appearanceMode, forKey: "cm_appearance") }
     }
@@ -143,20 +172,21 @@ public final class AppState: ObservableObject {
         ?? "" {
         didSet { UserDefaults.standard.set(embedModelID, forKey: "cm_embed_model") }
     }
-    @Published public var nodeFilter: String = ""
-    @Published public var selectedDocId: String? = nil
+    @Published public var selectedDocId: String? = nil {
+        didSet { updateScopedNodes() }
+    }
+    /// The nodes the chosen document mentions. Nil when every document is in scope.
+    private(set) var scopedNodeIDs: Set<String>?
 
     public var lastPanOffset: CGSize = .zero
     public var lastScale: CGFloat = 1.0
     public var dragStartPositions: [String: CGPoint] = [:]
     public var canvasSize: CGSize = CGSize(width: 800, height: 600)
-    public var isHoveringCanvas: Bool = false
     public var isDraggingNode: Bool = false
     public var scrollMonitor: Any? = nil
     public var panMonitor: Any? = nil
     public var panDragOrigin: CGPoint? = nil
-    /// The node the canvas is framing, until the user pans or zooms.
-    var framedNodeID: String? = nil
+    var framing = CanvasFraming.everything
     private let imports = SerialTaskQueue()
     /// Serial, so an older chunk cache never lands on top of a newer one.
     private let cacheQueue = DispatchQueue(label: "cm.chunk-cache", qos: .utility)
@@ -190,8 +220,27 @@ public final class AppState: ObservableObject {
             self.nodes = try engine.getNodes()
             self.edges = try engine.getEdges()
             self.graphIndex = GraphIndex(ids: nodes.map(\.id), edges: edges.map { (from: $0.from, to: $0.to) })
+            updateScopedNodes()
+            updateAnswerNodes()
         } catch {
             print("Failed to refresh graph: \(error)")
+        }
+    }
+
+    private func updateAnswerNodes() {
+        let matched = latestTrace?.matchedNodes ?? []
+        guard let answer = chatMessages.last, !answer.isUser else {
+            answerNodeIDs = matched
+            return
+        }
+        let known = Set(matched)
+        let named = graphIndex.ranked.isEmpty ? [] : namesMentioned(in: answer.text, among: nodes.map { (id: $0.id, name: $0.label) })
+        answerNodeIDs = matched + named.filter { !known.contains($0) }.prefix(20)
+    }
+
+    private func updateScopedNodes() {
+        scopedNodeIDs = selectedDocId.map { id in
+            Set(nodes.filter { $0.attributions.contains { $0.docId == id } }.map(\.id))
         }
     }
 
@@ -230,6 +279,8 @@ public final class AppState: ObservableObject {
             }
             await self.ingestText(docId: docId, title: finalTitle, content: content, extracted: summary, noteSuffix: suffix)
         }
+        ingestedTitle = ""
+        ingestedContent = ""
     }
 
     @MainActor
@@ -381,7 +432,6 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func ingestFile(url: URL) {
-        self.selectedTab = .graph
         let runAI = self.useAIExtract
         enqueueImport("Reading \(url.lastPathComponent)...") {
             await self.importFile(url, runAI: runAI)
@@ -444,11 +494,6 @@ public final class AppState: ObservableObject {
                 }
             }
 
-            self.ingestedTitle = title
-            // Keep SwiftUI preview bounded so 700-page PDFs never freeze the text editor
-            self.ingestedContent = rawText.count > 20_000
-                ? String(rawText.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
-                : rawText
             await self.ingestText(docId: docId, title: title, content: rawText, extracted: summary, sourcePath: url.path, noteSuffix: suffix, reindexing: reindexing)
         } catch {
             self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
@@ -524,10 +569,21 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Shows one document's part of the graph, or all of it, and puts away any open answer.
     @MainActor
-    public func selectDocument(docId: String) {
-        self.selectedNode = nil
-        self.selectedDocId = (self.selectedDocId == docId) ? nil : docId
+    func showDocument(_ docId: String?) {
+        clearChat()
+        latestTrace = nil
+        selectedNode = nil
+        showInspector = false
+        selectedDocId = docId
+        frameScope()
+    }
+
+    /// Shows the chosen document's part of the graph, or all of it.
+    @MainActor
+    private func frameScope() {
+        frame(scopedNodeIDs.map { .nodes(Array($0)) } ?? .everything)
     }
 
     private nonisolated static func builtEngine(_ documents: [StoredDocument]) -> (KnowledgeGraphEngine, failure: String?) {
@@ -608,11 +664,10 @@ public final class AppState: ObservableObject {
         self.selectedNode = nil
         self.selectedEdge = nil
         self.latestTrace = nil
-        self.queryError = nil
-        self.aiSynthesizedAnswer = nil
-        self.aiAnswerNote = nil
-        self.latestSemanticExcerpts = []
-        self.chatMessages = []
+        self.selectedDocId = nil
+        self.showInspector = false
+        self.clearChat()
+        self.framing = .everything
         self.canvasScale = 1.0
         self.canvasOffset = .zero
         self.lastScale = 1.0
@@ -851,9 +906,9 @@ public final class AppState: ObservableObject {
             // The next save would replace the file that failed to load.
             do {
                 let kept = try setAsideUnreadable(chatsCacheURL)
-                self.ingestionMessage = "Your chat history could not be read. It is kept as \(kept.lastPathComponent) in the logs folder."
+                self.ingestionMessage = "Your recent searches could not be read. They are kept as \(kept.lastPathComponent) in the logs folder."
             } catch {
-                self.ingestionMessage = "Your chat history could not be read or moved: \(error.localizedDescription)"
+                self.ingestionMessage = "Your recent searches could not be read or moved: \(error.localizedDescription)"
             }
         }
     }
@@ -880,7 +935,8 @@ public final class AppState: ObservableObject {
     @MainActor
     public func selectChat(id: UUID) {
         guard let session = self.chatSessions.first(where: { $0.id == id }) else { return }
-        self.selectedTab = .query
+        self.selectedNode = nil
+        self.showInspector = true
         // Already on screen: reloading would only drop what is showing.
         guard session.id != self.activeChatId else { return }
         self.activeChatId = session.id
@@ -893,6 +949,7 @@ public final class AppState: ObservableObject {
         } else {
             show(queryTurns(session.messages).last?.answer?.sources ?? QuerySources())
         }
+        frameAnswer()
     }
 
     @MainActor
@@ -900,7 +957,7 @@ public final class AppState: ObservableObject {
         self.chatSessions.removeAll { $0.id == id }
         saveChats()
         if self.activeChatId == id {
-            clearChat()
+            closeAnswer()
         }
     }
 
@@ -910,7 +967,18 @@ public final class AppState: ObservableObject {
         // Queued behind earlier saves, so none of them brings the file back.
         let url = chatsCacheURL
         cacheQueue.async { try? FileManager.default.removeItem(at: url) }
+        closeAnswer()
+    }
+
+    /// Puts the open answer away, leaving a selected node on screen.
+    @MainActor
+    private func closeAnswer() {
         clearChat()
+        latestTrace = nil
+        if selectedNode == nil {
+            showInspector = false
+            frameScope()
+        }
     }
 
     @MainActor
@@ -941,6 +1009,15 @@ public final class AppState: ObservableObject {
     @MainActor
     private func documented(_ triples: [MatchedTripleBridge]) -> [MatchedTripleBridge] {
         triples.filter { $0.attributions.isEmpty || !$0.attributions.allSatisfy(isModelText) }
+    }
+
+    /// The graph's own answer or, where one says more about the question, a sentence from the documents.
+    @MainActor
+    private func directAnswer(_ trace: QueryTraceBridge, to question: String) -> String {
+        let written = passages(trace.tracePath.filter { !isModelText($0) }, in: loadedDocuments)
+        guard let best = bestFirst(written, for: question, text: \.text).first?.text else { return trace.answer }
+        let saysMore = sharedWords(best, with: question) > sharedWords(trace.answer, with: question)
+        return trace.matchedTriples.isEmpty || saysMore ? best : trace.answer
     }
 
     /// Records a finding of the running query, showing it if its thread is on screen.
@@ -974,6 +1051,7 @@ public final class AppState: ObservableObject {
         if activeChatId == chatId {
             chatMessages.append(message)
             syncActiveChat()
+            if selectedNode == nil && framing != .free { frameAnswer() }
         } else if let idx = chatSessions.firstIndex(where: { $0.id == chatId }) {
             chatSessions[idx].messages.append(message)
             chatSessions[idx].updatedAt = Date()
@@ -983,46 +1061,45 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func executeQuery() {
-        if self.selectedTab == .ingest { self.selectedTab = .query }
         let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isQuerying else { return }
 
-        let prevUserQ = self.chatMessages.last(where: { $0.isUser })?.text
+        // Every search stands alone; nothing carries over from the last one.
+        clearChat()
         let activeDocId = self.selectedDocId
         let scopeTitle = activeDocId.flatMap { id in self.loadedDocuments.first(where: { $0.id == id })?.title }
+        // Searching for the same thing again replaces the earlier result.
+        chatSessions.removeAll { session in
+            guard session.messages.filter(\.isUser).count == 1, let first = session.messages.first else { return false }
+            return first.scopeTitle == scopeTitle && first.text.caseInsensitiveCompare(q) == .orderedSame
+        }
 
         self.chatMessages.append(ChatMessage(id: UUID(), isUser: true, text: q, note: nil, scopeTitle: scopeTitle))
         self.syncActiveChat(titleHint: q)
         self.currentQuery = ""
         self.isQuerying = true
-        self.queryError = nil
-        self.aiSynthesizedAnswer = nil
-        self.aiAnswerNote = nil
-        self.latestSemanticExcerpts = []
-        self.latestRetrievalTrace = nil
-        self.canTryAnywayQuestion = nil
+        self.selectedNode = nil
+        self.showInspector = true
 
         var triples: [String] = []
         var spans: [String] = []
         do {
             let trace = try engine.query(question: q)
             self.latestTrace = trace
-            if let firstNodeId = trace.matchedNodes.first {
-                self.selectedNode = self.nodes.first(where: { $0.id == firstNodeId })
-            }
-            self.zoomToFitMatchedNodes()
+            self.frameAnswer()
             triples = documented(trace.matchedTriples).map { "\($0.source) -\($0.relation)-> \($0.target)" }
             spans = evidenceSpans(trace.tracePath)
             if !useAIExtract {
                 let note = trace.tracePath.contains(where: isModelText) ? "Deterministic Graph · includes AI summary" : "Deterministic Graph"
-                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: trace.answer, note: note, scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
+                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: directAnswer(trace, to: q), note: note, scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
                 self.syncActiveChat()
+                self.frameAnswer()
             }
         } catch {
             self.latestTrace = nil
             if !useAIExtract {
                 self.queryError = error.localizedDescription
-                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: "No deterministic graph match found: \(error.localizedDescription)", note: "Deterministic Graph", scopeTitle: scopeTitle))
+                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: "Nothing in your documents matches that.", note: "Deterministic Graph", scopeTitle: scopeTitle))
             }
         }
 
@@ -1032,17 +1109,9 @@ public final class AppState: ObservableObject {
             var sCopy = activeDocId != nil
                 ? evidenceSpans(self.latestTrace?.tracePath.filter { $0.docId == activeDocId } ?? [])
                 : spans
-            let historyCopy = Array(self.chatMessages.dropLast().suffix(4))
-            let qTokens = q.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-            let isFollowUp = qTokens.count <= 6 || !Set(["it", "that", "this", "those", "them", "they", "same", "above", "more"]).isDisjoint(with: qTokens)
-            let retrievalQ = (isFollowUp && prevUserQ != nil) ? "\(prevUserQ!) \(q)" : q
-
             var versionIds: Set<String> = []
             if activeDocId == nil {
                 versionIds = matchVersionedDocuments(question: q, docs: docs)
-                if versionIds.isEmpty, isFollowUp, let prevUserQ {
-                    versionIds = matchVersionedDocuments(question: prevUserQ, docs: docs)
-                }
             }
             if !versionIds.isEmpty {
                 docs = docs.filter { versionIds.contains($0.id) }
@@ -1057,8 +1126,7 @@ public final class AppState: ObservableObject {
 
             Task.detached(priority: .userInitiated) {
                 let (ans, note) = await self.synthesizeAnswerWithLocalStack(
-                    question: q, retrievalQuery: retrievalQ, history: historyCopy,
-                    triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId, versionScoped: versionScoped
+                    question: q, triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId, versionScoped: versionScoped
                 )
                 await MainActor.run {
                     if self.activeChatId == chatId {
@@ -1215,7 +1283,9 @@ public final class AppState: ObservableObject {
                 await MainActor.run {
                     if Task.isCancelled { return }
                     self.isIndexing = false
-                    self.ingestionMessage = [self.ingestionMessage, "Semantic search is off: no embedding model at \(embedEndpoint)."]
+                    // Without local AI nothing uses the index, so there is nothing to warn about.
+                    guard self.useAIExtract else { return }
+                    self.ingestionMessage = [self.ingestionMessage, "Semantic search is off. Check the embedding server in Settings."]
                         .compactMap { $0 }.joined(separator: " · ")
                 }
                 return
@@ -1497,7 +1567,7 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func synthesizeAnswerWithLocalStack(question: String, retrievalQuery: String? = nil, history: [ChatMessage] = [], triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false, versionScoped: Bool = false) async -> (String?, String?) {
+    private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false, versionScoped: Bool = false) async -> (String?, String?) {
         await MainActor.run { self.publish { $0.tryAnyway = nil } }
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, "The chat endpoint in AI Settings is not a valid URL.") }
@@ -1526,7 +1596,7 @@ public final class AppState: ObservableObject {
                 routerStatus = "title_match"
                 routerScopeTitle = docs.filter { priorIds.contains($0.id) }.map(\.title).joined(separator: ", ")
             }
-            searchResult = await topSemanticChunksWithTrace(question: retrievalQuery ?? question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
+            searchResult = await topSemanticChunksWithTrace(question: question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
             if !searchResult.excerpts.isEmpty {
                 usedSemanticFallback = true
                 let grounded = groundedTriples(triples, in: searchResult.excerpts.joined(separator: "\n"))
@@ -1576,18 +1646,14 @@ public final class AppState: ObservableObject {
 
         if contextParts.isEmpty {
             await recordTrace(llmMs: 0)
-            return ("Not enough context in your loaded documents to answer that. Try dropping a relevant document or pasting text in Document Studio.", "No matching graph or document context")
+            return ("Not enough context in your loaded documents to answer that. Try adding a document that covers it.", "No matching graph or document context")
         }
 
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
-        var msgs: [[String: String]] = [[
+        let msgs: [[String: String]] = [[
             "role": "system",
-            "content": "Answer the user's question concisely using ONLY the provided context and prior conversation. The excerpts may come from several documents; cite each claim with the source label exactly as it appears in the context, e.g. [Document Title · p.12] or [Document Title · line 40]. A line number is not a page number. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
-        ]]
-        for msg in history {
-            msgs.append(["role": msg.isUser ? "user" : "assistant", "content": msg.text])
-        }
-        msgs.append(["role": "user", "content": "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"])
+            "content": "Answer the user's question concisely using ONLY the provided context. The excerpts may come from several documents; cite each claim with the source label exactly as it appears in the context, e.g. [Document Title · p.12] or [Document Title · line 40]. A line number is not a page number. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
+        ], ["role": "user", "content": "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"]]
 
         let body: [String: Any] = [
             "model": modelId, "messages": msgs, "max_tokens": 1000, "temperature": 0.2
@@ -1624,7 +1690,7 @@ public final class AppState: ObservableObject {
                    let toks = usage["completion_tokens"] as? Int, toks > 0 {
                     note += String(format: " (%d tok @ %.1f tok/s)", toks, Double(toks) / elapsed)
                 }
-                let given = (contextParts + history.map(\.text)).joined(separator: "\n")
+                let given = contextParts.joined(separator: "\n")
                 let checked = checkedCitations(content.trimmingCharacters(in: .whitespacesAndNewlines), given: given, titles: docs.map(\.title))
                 if checked.removed > 0 {
                     note += " · \(checked.removed) unmatched or repeated citations removed"
@@ -1669,13 +1735,16 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// A fresh thread: the next question is not treated as a follow-up.
+    /// Back to the bare graph, ready to type.
     @MainActor
     public func startNewQuery() {
         clearChat()
         latestTrace = nil
+        selectedNode = nil
+        showInspector = false
         currentQuery = ""
-        selectedTab = .query
+        frameScope()
+        searchFocusRequests += 1
     }
 
     struct Connection: Identifiable {
@@ -1692,7 +1761,8 @@ public final class AppState: ObservableObject {
         var relations: [String: [String]] = [:]
         for edge in edges where edge.from == id || edge.to == id {
             let other = edge.from == id ? edge.to : edge.from
-            var name = edge.from == id ? "\(edge.relation) →" : "← \(edge.relation)"
+            let relation = readableRelation(edge.relation)
+            var name = edge.from == id ? "\(relation) →" : "← \(relation)"
             // A link only the model's own sentences support.
             if !edge.attributions.isEmpty && edge.attributions.allSatisfy(isModelText) { name += " (AI)" }
             if !relations[other, default: []].contains(name) { relations[other, default: []].append(name) }
@@ -1703,54 +1773,67 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Every sentence about the node: those that name it and those its connections come from.
+    @MainActor
+    func mentions(of node: NodeBridge) -> [Passage] {
+        let linked = edges.filter { $0.from == node.id || $0.to == node.id }.flatMap(\.attributions)
+        return passages(node.attributions + linked, in: loadedDocuments)
+    }
+
     /// Selects a node and keeps it and its neighbours in view until the user moves the canvas.
     @MainActor
     func jump(to node: NodeBridge) {
         selectedNode = node
-        framedNodeID = node.id
-        frameSelection()
+        showInspector = true
+        frame(.nodes([node.id] + (graphIndex.neighbours[node.id] ?? [])))
     }
 
-    /// Run again whenever the layout or the canvas size changes, as when the inspector opens.
+    /// Back to the open answer, or to the bare graph when there is none.
     @MainActor
-    func frameSelection() {
-        guard let id = framedNodeID, id == selectedNode?.id, let point = nodePositions[id] else { return }
-        let points = [point] + (graphIndex.neighbours[id] ?? []).compactMap { nodePositions[$0] }
-        guard let view = framing(points, in: canvasSize, current: canvasScale) else { return }
-        canvasScale = view.scale
+    func deselectNode() {
+        selectedNode = nil
+        if chatMessages.isEmpty {
+            showInspector = false
+            // Unless the user has moved the view since, go back to the wider one.
+            if framing != .free { frameScope() }
+        } else {
+            frameAnswer()
+        }
+    }
+
+    /// Shows what the open answer rests on. With nothing to show, the view stays put.
+    @MainActor
+    private func frameAnswer() {
+        guard !answerNodeIDs.isEmpty else { return }
+        frame(.nodes(answerNodeIDs))
+    }
+
+    @MainActor
+    func frame(_ target: CanvasFraming) {
+        framing = target
+        reframe()
+    }
+
+    /// Run again whenever the layout or the canvas size changes, as when the details pane opens.
+    @MainActor
+    func reframe() {
+        let placed = nodePositions, size = canvasSize
+        let points: [CGPoint]
+        switch framing {
+        case .everything: points = Array(nodePositions.values)
+        case let .nodes(ids): points = ids.compactMap { nodePositions[$0] }
+        case .free: return
+        }
+        guard let view = CognitiveMediatorLogic.framing(points, in: canvasSize, current: canvasScale) else { return }
+        withMotion {
+            canvasScale = view.scale
+            canvasOffset = view.offset
+        }
         lastScale = view.scale
-        canvasOffset = view.offset
         lastPanOffset = view.offset
-    }
-
-    @MainActor
-    public func zoomToFitMatchedNodes() {
-        guard let matched = latestTrace?.matchedNodes, !matched.isEmpty else { return }
-        let points = matched.compactMap { nodePositions[$0] }
-        guard !points.isEmpty, canvasSize.width > 100, canvasSize.height > 100 else { return }
-
-        let minX = points.map(\.x).min() ?? 0
-        let maxX = points.map(\.x).max() ?? 0
-        let minY = points.map(\.y).min() ?? 0
-        let maxY = points.map(\.y).max() ?? 0
-
-        let boxW = max(maxX - minX, 180)
-        let boxH = max(maxY - minY, 140)
-        let targetScale = max(0.6, min(1.8, min((canvasSize.width * 0.65) / boxW, (canvasSize.height * 0.65) / boxH)))
-
-        let midX = (minX + maxX) / 2
-        let midY = (minY + maxY) / 2
-        let viewMidX = canvasSize.width / 2
-        let viewMidY = canvasSize.height / 2
-
-        let offset = CGSize(
-            width: (viewMidX - midX) * targetScale,
-            height: (viewMidY - midY) * targetScale
-        )
-        self.canvasScale = targetScale
-        self.canvasOffset = offset
-        self.lastScale = targetScale
-        self.lastPanOffset = offset
+        // Publishing the view can make the canvas place more dots, or resize, before the lines above
+        // finish; they then overwrite the newer view with this older one.
+        if nodePositions != placed || canvasSize != size { reframe() }
     }
 
     private func autoDetectLocalAIIfNeeded() {
@@ -1816,5 +1899,15 @@ public final class AppState: ObservableObject {
         let reply = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 2))
         return serverHealth(status: (reply?.1 as? HTTPURLResponse)?.statusCode, body: reply?.0,
                             needsEmbedder: needsEmbedder, chosenModel: needsEmbedder ? embedModelID : "")
+    }
+}
+
+/// Animates a change, unless the user has asked macOS for less motion.
+@MainActor
+func withMotion(_ change: () -> Void) {
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        change()
+    } else {
+        withAnimation(.smooth(duration: 0.45), change)
     }
 }
