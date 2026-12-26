@@ -27,7 +27,9 @@ final class ContentsPassagesTests: XCTestCase {
 
     func testOnlyAMinorityIsDemoted() {
         func chunks(_ texts: [String]) -> [DocumentChunk] {
-            texts.enumerated().map { DocumentChunk(id: "d#\($0.offset)", docId: "d", docTitle: "d", page: nil, text: $0.element, embedding: nil) }
+            texts.enumerated().map {
+                DocumentChunk(id: "d#\($0.offset)", docId: "d", docTitle: "d", page: nil, text: $0.element, embedding: nil)
+            }
         }
         XCTAssertEqual(demotedPassages(chunks([leaders, "Some prose.", "More prose."])), [0])
         XCTAssertEqual(demotedPassages(chunks([leaders, headings, "Some prose."])), [])

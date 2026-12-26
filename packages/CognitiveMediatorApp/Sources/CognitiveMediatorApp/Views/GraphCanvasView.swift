@@ -119,83 +119,94 @@ struct GraphCanvasView: View {
         let shownIDs = Set(shown.map(\.id))
         let focus = self.focus()
         let hovered = hoveredID.flatMap { focus.named.contains($0) ? nil : $0 }
-        let path = selectedID == nil && !isTyping
+        let path =
+            selectedID == nil && !isTyping
             ? state.latestTrace.map { Set($0.matchedTriples.map { "\($0.source)\n\($0.target)" }) } : nil
 
         GeometryReader { geo in
             ZStack {
                 GeometryReader { full in
-                // The uncovered area's corner, in the edge-to-edge canvas.
-                let origin = CGPoint(x: geo.frame(in: .global).minX - full.frame(in: .global).minX,
-                                     y: geo.frame(in: .global).minY - full.frame(in: .global).minY)
-                GraphDrawing(
-                    nodes: shown, edges: state.edges, positions: state.nodePositions, index: state.graphIndex,
-                    scale: state.canvasScale, offset: state.canvasOffset, origin: origin, viewSize: geo.size,
-                    selectedID: selectedID, hoveredID: hoveredID, lit: focus.lit,
-                    named: focus.named + (hovered.map { [$0] } ?? []), path: path
-                )
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { val in
-                            let hitRadius = 20.0 / max(state.canvasScale, minCanvasScale)
-                            if dragState.activeNodeID == nil,
-                               abs(val.translation.width) < 4, abs(val.translation.height) < 4,
-                               let hit = nearestNode(in: shown, to: toCanvas(CGPoint(x: val.startLocation.x - origin.x, y: val.startLocation.y - origin.y), in: geo.size), maxDist: hitRadius),
-                               let pos = state.nodePositions[hit.id] {
-                                dragState.activeNodeID = hit.id
-                                dragState.startPos = pos
-                                state.isDraggingNode = true
-                            }
-                            if let id = dragState.activeNodeID {
-                                let scale = max(state.canvasScale, minCanvasScale)
-                                state.nodePositions[id] = CGPoint(
-                                    x: dragState.startPos.x + val.translation.width / scale,
-                                    y: dragState.startPos.y + val.translation.height / scale
-                                )
-                            }
-                        }
-                        .onEnded { val in
-                            let moved = hypot(val.translation.width, val.translation.height)
-                            if moved < 5 {
-                                let hitRadius = 22.0 / max(state.canvasScale, minCanvasScale)
-                                if let hit = nearestNode(in: shown, to: toCanvas(CGPoint(x: val.location.x - origin.x, y: val.location.y - origin.y), in: geo.size), maxDist: hitRadius) {
-                                    state.jump(to: hit)
-                                } else if selectedID != nil {
-                                    state.deselectNode()
+                    // The uncovered area's corner, in the edge-to-edge canvas.
+                    let origin = CGPoint(
+                        x: geo.frame(in: .global).minX - full.frame(in: .global).minX,
+                        y: geo.frame(in: .global).minY - full.frame(in: .global).minY)
+                    GraphDrawing(
+                        nodes: shown, edges: state.edges, positions: state.nodePositions, index: state.graphIndex,
+                        scale: state.canvasScale, offset: state.canvasOffset, origin: origin, viewSize: geo.size,
+                        selectedID: selectedID, hoveredID: hoveredID, lit: focus.lit,
+                        named: focus.named + (hovered.map { [$0] } ?? []), path: path
+                    )
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { val in
+                                let hitRadius = 20.0 / max(state.canvasScale, minCanvasScale)
+                                if dragState.activeNodeID == nil,
+                                    abs(val.translation.width) < 4, abs(val.translation.height) < 4,
+                                    let hit = nearestNode(
+                                        in: shown,
+                                        to: toCanvas(
+                                            CGPoint(x: val.startLocation.x - origin.x, y: val.startLocation.y - origin.y), in: geo.size),
+                                        maxDist: hitRadius),
+                                    let pos = state.nodePositions[hit.id]
+                                {
+                                    dragState.activeNodeID = hit.id
+                                    dragState.startPos = pos
+                                    state.isDraggingNode = true
                                 }
-                            } else if dragState.activeNodeID != nil {
-                                state.autoSave()
+                                if let id = dragState.activeNodeID {
+                                    let scale = max(state.canvasScale, minCanvasScale)
+                                    state.nodePositions[id] = CGPoint(
+                                        x: dragState.startPos.x + val.translation.width / scale,
+                                        y: dragState.startPos.y + val.translation.height / scale
+                                    )
+                                }
                             }
-                            dragState.activeNodeID = nil
-                            state.isDraggingNode = false
+                            .onEnded { val in
+                                let moved = hypot(val.translation.width, val.translation.height)
+                                if moved < 5 {
+                                    let hitRadius = 22.0 / max(state.canvasScale, minCanvasScale)
+                                    if let hit = nearestNode(
+                                        in: shown,
+                                        to: toCanvas(CGPoint(x: val.location.x - origin.x, y: val.location.y - origin.y), in: geo.size),
+                                        maxDist: hitRadius)
+                                    {
+                                        state.jump(to: hit)
+                                    } else if selectedID != nil {
+                                        state.deselectNode()
+                                    }
+                                } else if dragState.activeNodeID != nil {
+                                    state.autoSave()
+                                }
+                                dragState.activeNodeID = nil
+                                state.isDraggingNode = false
+                            }
+                    )
+                    .onContinuousHover { phase in
+                        var found: String?
+                        if case let .active(at) = phase, !state.isDraggingNode {
+                            let point = toCanvas(CGPoint(x: at.x - origin.x, y: at.y - origin.y), in: geo.size)
+                            found = nearestNode(in: shown, to: point, maxDist: 14 / max(state.canvasScale, minCanvasScale))?.id
                         }
-                )
-                .onContinuousHover { phase in
-                    var found: String?
-                    if case let .active(at) = phase, !state.isDraggingNode {
-                        let point = toCanvas(CGPoint(x: at.x - origin.x, y: at.y - origin.y), in: geo.size)
-                        found = nearestNode(in: shown, to: point, maxDist: 14 / max(state.canvasScale, minCanvasScale))?.id
+                        if hoveredID != found { hoveredID = found }
                     }
-                    if hoveredID != found { hoveredID = found }
-                }
-                .pointerStyle(hoveredID == nil ? nil : .link)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Knowledge graph canvas")
-                .accessibilityValue("\(shown.count) nodes, \(state.edges.count) edges")
-                .accessibilityChildren {
-                    let visibleNodes = shown.filter { node in
-                        guard state.nodePositions[node.id] != nil else { return false }
-                        return !isTyping || focus.lit?.contains(node.id) == true
+                    .pointerStyle(hoveredID == nil ? nil : .link)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Knowledge graph canvas")
+                    .accessibilityValue("\(shown.count) nodes, \(state.edges.count) edges")
+                    .accessibilityChildren {
+                        let visibleNodes = shown.filter { node in
+                            guard state.nodePositions[node.id] != nil else { return false }
+                            return !isTyping || focus.lit?.contains(node.id) == true
+                        }
+                        // A button for every one of thousands of nodes would stall the window.
+                        ForEach(visibleNodes.prefix(300), id: \.id) { node in
+                            Button(node.label) { state.jump(to: node) }
+                                .accessibilityLabel(node.label)
+                                .accessibilityValue(nodeAccessibilityValue(for: node))
+                                .accessibilityAddTraits(selectedID == node.id ? .isSelected : [])
+                        }
                     }
-                    // A button for every one of thousands of nodes would stall the window.
-                    ForEach(visibleNodes.prefix(300), id: \.id) { node in
-                        Button(node.label) { state.jump(to: node) }
-                        .accessibilityLabel(node.label)
-                        .accessibilityValue(nodeAccessibilityValue(for: node))
-                        .accessibilityAddTraits(selectedID == node.id ? .isSelected : [])
-                    }
-                }
                 }
                 .ignoresSafeArea()
 
@@ -204,8 +215,9 @@ struct GraphCanvasView: View {
                 } else if state.nodes.isEmpty && state.loadedDocuments.isEmpty {
                     welcome
                 } else if state.nodes.isEmpty {
-                    ContentUnavailableView("Nothing to Show", systemImage: "circle.dotted",
-                                           description: Text("No names or connections were found. You can still ask about the text."))
+                    ContentUnavailableView(
+                        "Nothing to Show", systemImage: "circle.dotted",
+                        description: Text("No names or connections were found. You can still ask about the text."))
                 } else if shown.isEmpty {
                     ContentUnavailableView {
                         Label("No Connections Yet", systemImage: "circle.dotted")
@@ -252,15 +264,17 @@ struct GraphCanvasView: View {
                             let at = regions.visible.convert(event.locationInWindow, from: nil)
                             let bounds = regions.visible.bounds
                             // AppKit counts up from the bottom.
-                            zoom(to: state.canvasScale * (1 + event.scrollingDeltaY * factor),
-                                 about: CGSize(width: at.x - bounds.midX, height: bounds.midY - at.y))
+                            zoom(
+                                to: state.canvasScale * (1 + event.scrollingDeltaY * factor),
+                                about: CGSize(width: at.x - bounds.midX, height: bounds.midY - at.y))
                             state.lastScale = state.canvasScale
                         }
                         return nil
                     }
                 }
                 if state.panMonitor == nil {
-                    state.panMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { event in
+                    state.panMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
+                        event in
                         switch event.type {
                         case .leftMouseDown:
                             if regions.isOnCanvas(event) {
@@ -276,7 +290,8 @@ struct GraphCanvasView: View {
                             if abs(dx) > 3 || abs(dy) > 3 {
                                 DispatchQueue.main.async {
                                     state.framing = .free
-                                    state.canvasOffset = CGSize(width: state.lastPanOffset.width + dx, height: state.lastPanOffset.height - dy)
+                                    state.canvasOffset = CGSize(
+                                        width: state.lastPanOffset.width + dx, height: state.lastPanOffset.height - dy)
                                 }
                             }
                         case .leftMouseUp:
@@ -290,7 +305,9 @@ struct GraphCanvasView: View {
             }
             // Reported by layout itself. `onChange(of: geo.size)` can miss the size the window
             // settles at, which left the graph unplaced and blank.
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            .onGeometryChange(for: CGSize.self) {
+                $0.size
+            } action: { size in
                 state.canvasSize = size
                 arrangeNodes(in: size)
                 state.reframe()
@@ -307,8 +324,10 @@ struct GraphCanvasView: View {
             .gesture(
                 MagnifyGesture()
                     .onChanged { value in
-                        zoom(to: state.lastScale * value.magnification,
-                             about: CGSize(width: value.startLocation.x - geo.size.width / 2, height: value.startLocation.y - geo.size.height / 2))
+                        zoom(
+                            to: state.lastScale * value.magnification,
+                            about: CGSize(
+                                width: value.startLocation.x - geo.size.width / 2, height: value.startLocation.y - geo.size.height / 2))
                     }
                     .onEnded { _ in state.lastScale = state.canvasScale }
             )
@@ -365,8 +384,9 @@ struct GraphCanvasView: View {
         state.framing = .free
         let next = max(minCanvasScale, min(maxCanvasScale, scale))
         let change = next / max(state.canvasScale, minCanvasScale)
-        state.canvasOffset = CGSize(width: point.width - (point.width - state.canvasOffset.width) * change,
-                                    height: point.height - (point.height - state.canvasOffset.height) * change)
+        state.canvasOffset = CGSize(
+            width: point.width - (point.width - state.canvasOffset.width) * change,
+            height: point.height - (point.height - state.canvasOffset.height) * change)
         state.canvasScale = next
         state.lastPanOffset = state.canvasOffset
     }
@@ -406,8 +426,9 @@ struct GraphCanvasView: View {
             }
         }
         let pinned = keepPlaced ? Set(ordered.indices.filter { state.nodePositions[ordered[$0].id] != nil }) : []
-        let settled = clustered(ordered.map { pos[$0.id] ?? .zero }, links: links, pinned: pinned,
-                                around: CGPoint(x: size.width / 2, y: size.height / 2))
+        let settled = clustered(
+            ordered.map { pos[$0.id] ?? .zero }, links: links, pinned: pinned,
+            around: CGPoint(x: size.width / 2, y: size.height / 2))
         for (node, point) in zip(ordered, settled) { pos[node.id] = point }
         // Give every dot and its label room of their own.
         let font = NSFont.systemFont(ofSize: 10, weight: .medium)

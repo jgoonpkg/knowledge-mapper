@@ -67,7 +67,8 @@ public func markdownBlocks(_ source: String) -> [MarkdownBlock] {
 private func balanced(_ text: String) -> String {
     // Inside backticks, asterisks are meant literally.
     guard !text.contains("`"), (text.components(separatedBy: "**").count - 1) % 2 == 1,
-          let last = text.range(of: "**", options: .backwards) else { return text }
+        let last = text.range(of: "**", options: .backwards)
+    else { return text }
     return text.replacingCharacters(in: last, with: "")
 }
 
@@ -169,7 +170,8 @@ public func bestFirst<Item>(_ items: [Item], for question: String, text: (Item) 
     let scored = items.enumerated().map { order, item in
         (order: order, item: item, shared: sharedWords(text(item), with: question))
     }
-    return scored
+    return
+        scored
         .sorted { $0.shared == $1.shared ? $0.order < $1.order : $0.shared > $1.shared }
         .map(\.item)
 }

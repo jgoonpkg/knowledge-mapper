@@ -1,6 +1,6 @@
 use crate::graph::{Entity, GraphData, Relationship, SourceSpan};
-use std::ops::Range;
 use std::io::{BufRead, BufReader, Write};
+use std::ops::Range;
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -71,15 +71,13 @@ use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};
 
 /// Extractor backends supported by CognitiveMediator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ExtractorBackend {
     #[default]
     Deterministic,
     PureMlx,
     Ollama,
 }
-
 
 /// Configuration for CognitiveMediator's multi-tier extraction pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,9 +93,15 @@ impl ExtractorConfig {
     /// Auto-detects standard local MLX model directories on macOS
     pub fn auto_detect_mlx_path() -> Option<String> {
         let candidates = [
-            std::env::var("HOME").map(|h| format!("{}/Documents/mlxmodel", h)).ok(),
-            std::env::var("HOME").map(|h| format!("{}/models/mlx", h)).ok(),
-            std::env::var("HOME").map(|h| format!("{}/.cache/mlx_models", h)).ok(),
+            std::env::var("HOME")
+                .map(|h| format!("{}/Documents/mlxmodel", h))
+                .ok(),
+            std::env::var("HOME")
+                .map(|h| format!("{}/models/mlx", h))
+                .ok(),
+            std::env::var("HOME")
+                .map(|h| format!("{}/.cache/mlx_models", h))
+                .ok(),
         ];
         for cand in candidates.into_iter().flatten() {
             let p = std::path::Path::new(&cand);
@@ -155,7 +159,9 @@ pub fn extract_with_config(
                     Ok(socket_path) => {
                         match call_sidecar(&socket_path, chunk) {
                             Ok(parsed) => {
-                                if let Some(report) = parse_structured_json_to_report(parsed, chunk, doc_id, base_line) {
+                                if let Some(report) = parse_structured_json_to_report(
+                                    parsed, chunk, doc_id, base_line,
+                                ) {
                                     return report;
                                 }
                             }
@@ -191,15 +197,27 @@ pub fn extract_with_config(
             });
 
             let output = Command::new("curl")
-                .args(["-s", "-m", "15", "-X", "POST", &config.endpoint, "-d", &body.to_string()])
+                .args([
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
+                    &config.endpoint,
+                    "-d",
+                    &body.to_string(),
+                ])
                 .output();
 
             if let Ok(out) = output {
                 if out.status.success() {
                     if let Ok(resp) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                         if let Some(raw_json) = resp.get("response").and_then(|v| v.as_str()) {
-                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_json) {
-                                if let Some(report) = parse_structured_json_to_report(parsed, chunk, doc_id, base_line) {
+                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_json)
+                            {
+                                if let Some(report) = parse_structured_json_to_report(
+                                    parsed, chunk, doc_id, base_line,
+                                ) {
                                     return report;
                                 }
                             }
@@ -250,9 +268,7 @@ fn sidecar_socket_path() -> String {
 /// Returns the absolute path to `scripts/mlx_sidecar.py`.
 fn find_sidecar_script() -> Option<String> {
     let candidates: Vec<std::path::PathBuf> = {
-        let mut v = vec![
-            std::path::PathBuf::from("scripts/mlx_sidecar.py"),
-        ];
+        let mut v = vec![std::path::PathBuf::from("scripts/mlx_sidecar.py")];
         if let Ok(exe) = std::env::current_exe() {
             if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
                 v.push(contents.join("Resources/scripts/mlx_sidecar.py"));
@@ -261,14 +277,18 @@ fn find_sidecar_script() -> Option<String> {
         v.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/mlx_sidecar.py"));
         v
     };
-    candidates.into_iter().find(|p| p.exists())
+    candidates
+        .into_iter()
+        .find(|p| p.exists())
         .map(|p| p.to_string_lossy().to_string())
 }
 
 /// Ensures the sidecar is running for `model_path`. Spawns it if needed.
 /// Returns `Ok(socket_path)` when the sidecar is ready, `Err(msg)` on failure.
 fn ensure_sidecar(model_path: &str) -> Result<String, String> {
-    let mut guard = sidecar_mutex().lock().map_err(|e| format!("Sidecar lock poisoned: {e}"))?;
+    let mut guard = sidecar_mutex()
+        .lock()
+        .map_err(|e| format!("Sidecar lock poisoned: {e}"))?;
 
     // If we already have a live sidecar for the same model, return immediately
     if let Some(ref mut proc) = *guard {
@@ -294,22 +314,41 @@ fn ensure_sidecar(model_path: &str) -> Result<String, String> {
 
     let mut cmd = if std::path::Path::new(&uv_bin).exists() {
         let mut c = std::process::Command::new(&uv_bin);
-        c.args(["run", "--with", "mlx-lm", "python", &sidecar_script,
-                "--model", model_path, "--socket", &socket_path]);
+        c.args([
+            "run",
+            "--with",
+            "mlx-lm",
+            "python",
+            &sidecar_script,
+            "--model",
+            model_path,
+            "--socket",
+            &socket_path,
+        ]);
         c
     } else {
         let mut c = std::process::Command::new("python3");
-        c.args([&sidecar_script, "--model", model_path, "--socket", &socket_path]);
+        c.args([
+            &sidecar_script,
+            "--model",
+            model_path,
+            "--socket",
+            &socket_path,
+        ]);
         c
     };
 
     cmd.stdout(std::process::Stdio::piped())
-       .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null());
 
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn MLX sidecar: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn MLX sidecar: {e}"))?;
 
     // Read stdout until we see SIDECAR_READY or SIDECAR_ERROR
-    let stdout = child.stdout.take()
+    let stdout = child
+        .stdout
+        .take()
         .ok_or_else(|| "No stdout from sidecar".to_string())?;
     // Read on another thread: a silent script would otherwise block past the deadline.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -322,18 +361,21 @@ fn ensure_sidecar(model_path: &str) -> Result<String, String> {
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     loop {
-        let failure = match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Ok(line)) if line.trim() == "SIDECAR_READY" => break,
-            Ok(Ok(line)) => match line.trim().strip_prefix("SIDECAR_ERROR:") {
-                Some(err) => format!("Sidecar startup error: {err}"),
-                None => continue,
-            },
-            Ok(Err(e)) => format!("Error reading sidecar stdout: {e}"),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                "Sidecar startup timed out after 90 s. Is the model path correct?".to_string()
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => "Sidecar exited before signalling ready".to_string(),
-        };
+        let failure =
+            match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(Ok(line)) if line.trim() == "SIDECAR_READY" => break,
+                Ok(Ok(line)) => match line.trim().strip_prefix("SIDECAR_ERROR:") {
+                    Some(err) => format!("Sidecar startup error: {err}"),
+                    None => continue,
+                },
+                Ok(Err(e)) => format!("Error reading sidecar stdout: {e}"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    "Sidecar startup timed out after 90 s. Is the model path correct?".to_string()
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    "Sidecar exited before signalling ready".to_string()
+                }
+            };
         let _ = child.kill();
         return Err(failure);
     }
@@ -370,15 +412,18 @@ fn call_sidecar(socket_path: &str, text: &str) -> Result<serde_json::Value, Stri
     stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
 
     let request = serde_json::json!({ "text": text });
-    let mut payload = serde_json::to_string(&request)
-        .map_err(|e| format!("Serialization error: {e}"))?;
+    let mut payload =
+        serde_json::to_string(&request).map_err(|e| format!("Serialization error: {e}"))?;
     payload.push('\n');
 
-    stream.write_all(payload.as_bytes())
+    stream
+        .write_all(payload.as_bytes())
         .map_err(|e| format!("Write to sidecar failed: {e}"))?;
 
     let reader = BufReader::new(stream);
-    let line = reader.lines().next()
+    let line = reader
+        .lines()
+        .next()
         .ok_or_else(|| "Sidecar returned no response".to_string())?
         .map_err(|e| format!("Read from sidecar failed: {e}"))?;
 
@@ -391,7 +436,6 @@ pub fn shutdown_sidecar() {
         *guard = None; // Drop triggers child.kill()
     }
 }
-
 
 /// Invokes the native Apple Silicon MLX runner script via uv or python (fallback, test-only).
 #[allow(dead_code)]
@@ -410,7 +454,15 @@ fn extract_with_mlx_runner(
 
     let mut cmd = if std::path::Path::new(&uv_bin).exists() {
         let mut c = Command::new(&uv_bin);
-        c.args(["run", "--with", "mlx-lm", "python", &script_path, "--model", model_path]);
+        c.args([
+            "run",
+            "--with",
+            "mlx-lm",
+            "python",
+            &script_path,
+            "--model",
+            model_path,
+        ]);
         c
     } else {
         let mut c = Command::new("python3");
@@ -418,7 +470,9 @@ fn extract_with_mlx_runner(
         c
     };
 
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().ok()?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -436,13 +490,31 @@ fn extract_with_mlx_runner(
 
 /// "written in C++" names a language, not a place.
 fn is_code_language(name: &str) -> bool {
-    matches!(name, "C" | "C++" | "C#" | "Rust" | "Python" | "Swift" | "Java" | "Go" | "Ruby" | "Kotlin" | "JavaScript" | "TypeScript")
+    matches!(
+        name,
+        "C" | "C++"
+            | "C#"
+            | "Rust"
+            | "Python"
+            | "Swift"
+            | "Java"
+            | "Go"
+            | "Ruby"
+            | "Kotlin"
+            | "JavaScript"
+            | "TypeScript"
+    )
 }
 
 /// Whether the text really contains `name`; a model can return names it invented.
 fn mentioned(chunk: &str, name: &str) -> bool {
     // Hard-wrapped text can split a name across lines.
-    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let flat = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    };
     flat(chunk).contains(&flat(name))
 }
 
@@ -462,11 +534,20 @@ fn parse_structured_json_to_report(
                 if is_invalid_entity_fragment(name) || !mentioned(chunk, name) {
                     continue;
                 }
-                let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("Entity");
+                let kind = item
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Entity");
                 entities.push(Entity {
                     name: name.to_string(),
                     entity_type: kind.to_string(),
-                    attribution: resolve_span_in_range(chunk, 0..chunk.len(), name, doc_id, base_line),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        0..chunk.len(),
+                        name,
+                        doc_id,
+                        base_line,
+                    ),
                 });
             }
         }
@@ -479,7 +560,11 @@ fn parse_structured_json_to_report(
                 item.get("target").and_then(|v| v.as_str()),
                 item.get("type").and_then(|v| v.as_str()),
             ) {
-                if is_invalid_entity_fragment(s) || is_invalid_entity_fragment(t) || !mentioned(chunk, s) || !mentioned(chunk, t) {
+                if is_invalid_entity_fragment(s)
+                    || is_invalid_entity_fragment(t)
+                    || !mentioned(chunk, s)
+                    || !mentioned(chunk, t)
+                {
                     continue;
                 }
                 relationships.push(Relationship {
@@ -494,7 +579,10 @@ fn parse_structured_json_to_report(
 
     if !entities.is_empty() {
         Some(ExtractionReport {
-            graph_data: GraphData { entities, relationships },
+            graph_data: GraphData {
+                entities,
+                relationships,
+            },
             warnings: Vec::new(),
             sentence_count: split_sentences(chunk).len(),
             clause_count: 1,
@@ -509,7 +597,10 @@ pub fn find_mlx_runner_script() -> Option<String> {
     // 1. Current working directory / relative
     let candidate = std::path::Path::new("scripts/mlx_runner.py");
     if candidate.exists() {
-        return candidate.canonicalize().ok().map(|p| p.to_string_lossy().to_string());
+        return candidate
+            .canonicalize()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string());
     }
 
     // 2. Relative to current executable (inside .app/Contents/MacOS/ -> ../Resources/)
@@ -527,7 +618,8 @@ pub fn find_mlx_runner_script() -> Option<String> {
     }
 
     // 3. Fallback absolute project path
-    let project_fallback = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/mlx_runner.py");
+    let project_fallback =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/mlx_runner.py");
     if project_fallback.exists() {
         return Some(project_fallback.to_string_lossy().to_string());
     }
@@ -546,7 +638,16 @@ pub fn test_mlx_model(model_path: &str) -> Result<String, String> {
 
     let mut cmd = if std::path::Path::new(&uv_bin).exists() {
         let mut c = Command::new(&uv_bin);
-        c.args(["run", "--with", "mlx-lm", "python", &script_path, "--model", model_path, "--test"]);
+        c.args([
+            "run",
+            "--with",
+            "mlx-lm",
+            "python",
+            &script_path,
+            "--model",
+            model_path,
+            "--test",
+        ]);
         c
     } else {
         let mut c = Command::new("python3");
@@ -554,7 +655,9 @@ pub fn test_mlx_model(model_path: &str) -> Result<String, String> {
         c
     };
 
-    let output = cmd.output().map_err(|e| format!("Failed to spawn MLX test runner: {}", e))?;
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to spawn MLX test runner: {}", e))?;
     if output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok(if stdout.is_empty() {
@@ -626,8 +729,15 @@ pub fn extract_graph_data_with_doc(chunk: &str, doc_id: &str, base_line: usize) 
 /// Splits a large document into coherent chunks (approx 2,000 to 3,500 characters each)
 /// along paragraph boundaries (\n\n) or sentence boundaries, so each chunk fits comfortably
 /// within local LLM context limits and can be extracted incrementally.
-pub fn chunk_text_for_ingestion(text: &str, target_chars: usize) -> Vec<(std::ops::Range<usize>, usize)> {
-    let target = if target_chars == 0 { 3000 } else { target_chars };
+pub fn chunk_text_for_ingestion(
+    text: &str,
+    target_chars: usize,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    let target = if target_chars == 0 {
+        3000
+    } else {
+        target_chars
+    };
     let mut chunks = Vec::new();
     if text.trim().is_empty() {
         return chunks;
@@ -732,7 +842,10 @@ fn extract_graph_data_diagnosed_inner(
 
     let legal = legal_ranges(chunk);
     for sent_range in sentences {
-        if legal.iter().any(|l| l.start < sent_range.end && sent_range.start < l.end) {
+        if legal
+            .iter()
+            .any(|l| l.start < sent_range.end && sent_range.start < l.end)
+        {
             continue;
         }
         let sent_text = chunk[sent_range.clone()].trim();
@@ -766,11 +879,8 @@ fn extract_graph_data_diagnosed_inner(
                 continue;
             }
 
-            let antecedent = select_antecedent(
-                clause_raw,
-                last_person.as_deref(),
-                last_subject.as_deref(),
-            );
+            let antecedent =
+                select_antecedent(clause_raw, last_person.as_deref(), last_subject.as_deref());
             let extracted = extract_clause_relations(
                 chunk,
                 clause_range.clone(),
@@ -804,7 +914,9 @@ fn extract_graph_data_diagnosed_inner(
             if kind == "Person" && last_person.is_none() {
                 last_person = Some(phrase.clone());
             }
-            if !is_noisy_entity(&phrase, NoiseProfile::Strict) && !entities_contains(&entities, &phrase) {
+            if !is_noisy_entity(&phrase, NoiseProfile::Strict)
+                && !entities_contains(&entities, &phrase)
+            {
                 entities.push(Entity {
                     name: phrase.clone(),
                     entity_type: kind.to_string(),
@@ -837,7 +949,9 @@ fn extract_graph_data_diagnosed_inner(
             attribution: resolve_span_in_range(chunk, 0..chunk.len(), &name, doc_id, base_line),
         });
     } else if relationships.is_empty() {
-        warnings.push("Extracted entities, but no explicit or implied relationships were found.".to_string());
+        warnings.push(
+            "Extracted entities, but no explicit or implied relationships were found.".to_string(),
+        );
     }
 
     let mut dedup_entities: Vec<Entity> = Vec::with_capacity(entities.len());
@@ -1501,12 +1615,18 @@ fn extract_clause_relations(
             }
 
             let (src_name, tgt_name, src_hint, tgt_hint) = match pat.direction {
-                PatternDirection::Active => {
-                    (left_clean.clone(), right_clean.clone(), pat.source_hint, pat.target_hint)
-                }
-                PatternDirection::PassiveAgentAsSource => {
-                    (right_clean.clone(), left_clean.clone(), pat.source_hint, pat.target_hint)
-                }
+                PatternDirection::Active => (
+                    left_clean.clone(),
+                    right_clean.clone(),
+                    pat.source_hint,
+                    pat.target_hint,
+                ),
+                PatternDirection::PassiveAgentAsSource => (
+                    right_clean.clone(),
+                    left_clean.clone(),
+                    pat.source_hint,
+                    pat.target_hint,
+                ),
             };
 
             if is_invalid_entity_fragment(&src_name) || is_invalid_entity_fragment(&tgt_name) {
@@ -1609,8 +1729,10 @@ fn extract_clause_relations(
                 // The language belongs to the thing made, not to its maker.
                 let mod_subject = if mod_rel == "WRITTEN_IN"
                     || (mod_rel == "LOCATED_IN"
-                        && matches!(pat.rel_type, "FOUNDED" | "CREATED" | "BUILT" | "DEVELOPED" | "DESIGNED"))
-                {
+                        && matches!(
+                            pat.rel_type,
+                            "FOUNDED" | "CREATED" | "BUILT" | "DEVELOPED" | "DESIGNED"
+                        )) {
                     tgt_name.clone()
                 } else {
                     left_clean.clone()
@@ -1667,7 +1789,11 @@ fn extract_clause_relations(
         let obj = clean_noun_phrase(&obj_truncated);
         let subj_truncated = truncate_noun_phrase(&subj);
         let subj_final = clean_noun_phrase(&subj_truncated);
-        if !subj_final.is_empty() && !obj.is_empty() && !is_invalid_entity_fragment(&subj_final) && !is_invalid_entity_fragment(&obj) {
+        if !subj_final.is_empty()
+            && !obj.is_empty()
+            && !is_invalid_entity_fragment(&subj_final)
+            && !is_invalid_entity_fragment(&obj)
+        {
             if !used_pronoun {
                 out.entities.push(Entity {
                     name: subj_final.clone(),
@@ -1711,10 +1837,8 @@ fn extract_clause_relations(
                 if mod_clean.is_empty() {
                     continue;
                 }
-                let mod_kind = infer_entity_type(
-                    &mod_clean,
-                    if prep == "on" { Some("Date") } else { None },
-                );
+                let mod_kind =
+                    infer_entity_type(&mod_clean, if prep == "on" { Some("Date") } else { None });
                 out.entities.push(Entity {
                     name: mod_clean.clone(),
                     entity_type: mod_kind.to_string(),
@@ -1776,10 +1900,20 @@ fn build_relation_snippet<'a>(
 /// states nothing about what the document is about. "A trademark is a sign" is not one.
 pub(crate) fn is_legal_notice(sentence: &str) -> bool {
     const MARKERS: &[&str] = &[
-        "trademarks of", "trademark of", "registered trademark", "are trademarks",
-        "all rights reserved", "copyright ©", "copyright (c)", "used under license",
+        "trademarks of",
+        "trademark of",
+        "registered trademark",
+        "are trademarks",
+        "all rights reserved",
+        "copyright ©",
+        "copyright (c)",
+        "used under license",
     ];
-    let flat = sentence.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let flat = sentence
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     MARKERS.iter().any(|m| flat.contains(m))
 }
 
@@ -1795,7 +1929,11 @@ fn legal_ranges(text: &str) -> Vec<Range<usize>> {
             && !ends_with_abbreviation(&text[start..=i]);
         let blank = b == b'\n' && bytes.get(i + 1) == Some(&b'\n');
         if stop || blank || i + 1 == bytes.len() {
-            let end = if text.is_char_boundary(i + 1) { i + 1 } else { text.len() };
+            let end = if text.is_char_boundary(i + 1) {
+                i + 1
+            } else {
+                text.len()
+            };
             if is_legal_notice(&text[start..end]) {
                 out.push(start..end);
             }
@@ -1810,27 +1948,55 @@ fn legal_ranges(text: &str) -> Vec<Range<usize>> {
 /// back at something else ("it easy to ...").
 fn trim_object(object: &str) -> String {
     let mut words: Vec<&str> = object.split_whitespace().collect();
-    if words.first().is_some_and(|w| matches!(*w, "it" | "them" | "as")) {
+    if words
+        .first()
+        .is_some_and(|w| matches!(*w, "it" | "them" | "as"))
+    {
         return String::new();
     }
     let clause_start = |w: &str| {
-        matches!(w, "you" | "we" | "they" | "he" | "she" | "that" | "which" | "who" | "where" | "when")
+        matches!(
+            w,
+            "you" | "we" | "they" | "he" | "she" | "that" | "which" | "who" | "where" | "when"
+        )
     };
     // An opening bracket that never closes starts an aside the object was cut inside.
     // The closing bracket at the very end is stripped later, so it does not count.
-    let unclosed = !object.trim_end_matches(['.', ',', ';', ':', ')']).contains(')');
-    if let Some(at) = words.iter().skip(1).position(|w| clause_start(w) || (unclosed && w.starts_with('('))) {
+    let unclosed = !object
+        .trim_end_matches(['.', ',', ';', ':', ')'])
+        .contains(')');
+    if let Some(at) = words
+        .iter()
+        .skip(1)
+        .position(|w| clause_start(w) || (unclosed && w.starts_with('(')))
+    {
         words.truncate(at + 1);
     }
     while words.last().is_some_and(|w| {
         matches!(
             w.trim_matches(|c: char| !c.is_alphanumeric()),
-            "" | "and" | "or" | "but" | "nor" | "of" | "to" | "into" | "from" | "the" | "a" | "an" | "with" | "for" | "although"
+            "" | "and"
+                | "or"
+                | "but"
+                | "nor"
+                | "of"
+                | "to"
+                | "into"
+                | "from"
+                | "the"
+                | "a"
+                | "an"
+                | "with"
+                | "for"
+                | "although"
         )
     }) {
         words.pop();
     }
-    words.join(" ").trim_end_matches([',', ';', ':']).to_string()
+    words
+        .join(" ")
+        .trim_end_matches([',', ';', ':'])
+        .to_string()
 }
 
 fn split_sentences(text: &str) -> Vec<Range<usize>> {
@@ -1891,13 +2057,18 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
     let trimmed = prefix.trim_end();
     let lower = trimmed.to_ascii_lowercase();
     const ABBREVS: &[&str] = &[
-        "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "inc.",
-        "ltd.", "corp.", "e.g.", "i.e.", "fig.", "no.", "vol.", "jan.", "feb.", "mar.",
-        "apr.", "aug.", "sept.", "sep.", "oct.", "nov.", "dec.",
+        "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "inc.", "ltd.",
+        "corp.", "e.g.", "i.e.", "fig.", "no.", "vol.", "jan.", "feb.", "mar.", "apr.", "aug.",
+        "sept.", "sep.", "oct.", "nov.", "dec.",
     ];
     // Whole words only: "list." is not "st.".
     ABBREVS.iter().any(|a| {
-        lower.strip_suffix(a).is_some_and(|before| !before.chars().next_back().is_some_and(char::is_alphanumeric))
+        lower.strip_suffix(a).is_some_and(|before| {
+            !before
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        })
     })
 }
 
@@ -1974,7 +2145,6 @@ fn strip_leading_connectors(s: &str) -> &str {
     cur
 }
 
-
 /// Cleans raw text extracted from documents or PDFs by re-joining words broken
 /// across line-wraps with hyphens (e.g., "modula- \n tion" -> "modulation").
 pub fn dehyphenate_text(text: &str) -> String {
@@ -1986,7 +2156,13 @@ pub fn dehyphenate_text(text: &str) -> String {
             let next_line = lines[i + 1].trim_start();
             // Check if next line starts with lowercase letters (continuation of broken word)
             if let Some(first_word) = next_line.split_whitespace().next() {
-                if first_word.chars().all(|c| c.is_ascii_alphabetic()) && first_word.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+                if first_word.chars().all(|c| c.is_ascii_alphabetic())
+                    && first_word
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_lowercase())
+                        .unwrap_or(false)
+                {
                     out.push_str(&trimmed_line[..trimmed_line.len() - 1]);
                     continue;
                 }
@@ -1996,7 +2172,12 @@ pub fn dehyphenate_text(text: &str) -> String {
         out.push('\n');
     }
     // Also handle inline broken syllables like "modula- tion"
-    out.lines().map(join_broken_syllables).collect::<Vec<_>>().join("\n").trim_end().to_string()
+    out.lines()
+        .map(join_broken_syllables)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string()
 }
 
 fn join_broken_syllables(line: &str) -> String {
@@ -2042,27 +2223,100 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
     }
     // Discard interrogatives, prepositions, articles, pronouns, and keyboard/UI modifiers erroneously parsed as entities
     const STOP_AND_INTERROGATIVES: &[&str] = &[
-        "what", "what's", "whats", "who", "who's", "whos", "where", "where's",
-        "when", "when's", "why", "how", "which", "whose", "whom",
-        "to", "on", "in", "at", "by", "for", "with", "from", "of", "as", "into", "onto", "upon", "about",
-        "the", "a", "an", "and", "or", "but", "nor", "so", "yet",
-        "this", "that", "these", "those", "there", "here", "its", "their", "our", "your", "my",
-        "ctrl", "alt", "cmd", "command", "shift", "opt", "option", "esc", "tab", "pc", "mac",
-        "possible", "approaches",
+        "what",
+        "what's",
+        "whats",
+        "who",
+        "who's",
+        "whos",
+        "where",
+        "where's",
+        "when",
+        "when's",
+        "why",
+        "how",
+        "which",
+        "whose",
+        "whom",
+        "to",
+        "on",
+        "in",
+        "at",
+        "by",
+        "for",
+        "with",
+        "from",
+        "of",
+        "as",
+        "into",
+        "onto",
+        "upon",
+        "about",
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "but",
+        "nor",
+        "so",
+        "yet",
+        "this",
+        "that",
+        "these",
+        "those",
+        "there",
+        "here",
+        "its",
+        "their",
+        "our",
+        "your",
+        "my",
+        "ctrl",
+        "alt",
+        "cmd",
+        "command",
+        "shift",
+        "opt",
+        "option",
+        "esc",
+        "tab",
+        "pc",
+        "mac",
+        "possible",
+        "approaches",
         // Filler words.
-        "all", "only", "each", "every", "any", "some", "one", "more", "most",
-        "other", "such", "also", "if", "not", "no", "off",
-        "watch out", "heads up", "next steps", "key takeaways", "bottom line", "short answer",
+        "all",
+        "only",
+        "each",
+        "every",
+        "any",
+        "some",
+        "one",
+        "more",
+        "most",
+        "other",
+        "such",
+        "also",
+        "if",
+        "not",
+        "no",
+        "off",
+        "watch out",
+        "heads up",
+        "next steps",
+        "key takeaways",
+        "bottom line",
+        "short answer",
     ];
     if STOP_AND_INTERROGATIVES.contains(&s.as_str()) {
         return true;
     }
     // Reject phrases starting with interrogatives, prepositions, or filler adverbs
     const INVALID_PREFIXES: &[&str] = &[
-        "what ", "what's ", "whats ", "who ", "where ", "when ", "why ", "how ", "which ",
-        "on ", "in ", "at ", "to ", "for ", "with ", "from ", "by ", "into ", "onto ", "about ",
-        "already ", "really ", "very ", "still ", "just ",
-        "if ", "once ", "only ", "you ", "its ",
+        "what ", "what's ", "whats ", "who ", "where ", "when ", "why ", "how ", "which ", "on ",
+        "in ", "at ", "to ", "for ", "with ", "from ", "by ", "into ", "onto ", "about ",
+        "already ", "really ", "very ", "still ", "just ", "if ", "once ", "only ", "you ", "its ",
     ];
     for prefix in INVALID_PREFIXES {
         if s.starts_with(prefix) {
@@ -2071,8 +2325,21 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
     }
     // Reject English negative contractions inside fragment labels (e.g. "Wall Don't Fight It")
     const CONTRACTIONS: &[&str] = &[
-        "don't", "won't", "can't", "isn't", "aren't", "wasn't", "weren't",
-        "doesn't", "didn't", "haven't", "hasn't", "hadn't", "shouldn't", "couldn't", "wouldn't",
+        "don't",
+        "won't",
+        "can't",
+        "isn't",
+        "aren't",
+        "wasn't",
+        "weren't",
+        "doesn't",
+        "didn't",
+        "haven't",
+        "hasn't",
+        "hadn't",
+        "shouldn't",
+        "couldn't",
+        "wouldn't",
     ];
     if s.split_whitespace().any(|w| {
         let clean = w.trim_matches(|c: char| !c.is_ascii_alphabetic() && c != '\'');
@@ -2088,7 +2355,11 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         }
     }
     // Reject lowercase-starting gerund verb phrases (e.g. "losing game of whack-a-mole")
-    if trimmed.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+    if trimmed
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase())
+    {
         if let Some(first_word) = s.split_whitespace().next() {
             let first_clean = first_word.trim_matches(|c: char| !c.is_alphanumeric());
             if first_clean.len() > 4 && first_clean.ends_with("ing") {
@@ -2098,10 +2369,9 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
     }
 
     const SUFFIX_FRAGMENTS: &[&str] = &[
-        "tion", "tions", "sion", "sions", "ing", "ings", "ment", "ments",
-        "able", "ible", "ness", "nesses", "ity", "ities", "ive", "ives",
-        "ous", "ful", "less", "ship", "ships", "ance", "ence",
-        "ally", "ately", "edly", "ingly",
+        "tion", "tions", "sion", "sions", "ing", "ings", "ment", "ments", "able", "ible", "ness",
+        "nesses", "ity", "ities", "ive", "ives", "ous", "ful", "less", "ship", "ships", "ance",
+        "ence", "ally", "ately", "edly", "ingly",
     ];
     if SUFFIX_FRAGMENTS.contains(&s.as_str()) {
         return true;
@@ -2116,21 +2386,22 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
     !s.chars().any(|c| c.is_alphanumeric())
 }
 
-
 /// Truncates a candidate noun phrase at the boundary before auxiliary/modal verbs,
 /// prepositions, or punctuation to prevent capturing fragments like "warping engine has",
 /// "interface can be", or "Library is now".
 pub fn truncate_noun_phrase(phrase: &str) -> String {
     const VERB_CUTOFFS: &[&str] = &[
-        "is", "are", "was", "were", "has", "have", "had", "can", "could",
-        "will", "would", "may", "might", "shall", "should", "must",
-        "does", "do", "did", "now", "also", "then", "which", "that", "where",
-        "when", "while", "as", "offers", "offer", "creates", "create", "features", "feature",
+        "is", "are", "was", "were", "has", "have", "had", "can", "could", "will", "would", "may",
+        "might", "shall", "should", "must", "does", "do", "did", "now", "also", "then", "which",
+        "that", "where", "when", "while", "as", "offers", "offer", "creates", "create", "features",
+        "feature",
     ];
 
     let mut words = Vec::new();
     for word in phrase.split_whitespace() {
-        let clean = word.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+        let clean = word
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase();
         if VERB_CUTOFFS.contains(&clean.as_str()) {
             break;
         }
@@ -2139,7 +2410,22 @@ pub fn truncate_noun_phrase(phrase: &str) -> String {
 
     while let Some(last) = words.last() {
         let l_clean = last.to_ascii_lowercase();
-        if matches!(l_clean.as_str(), "of" | "in" | "on" | "at" | "to" | "for" | "with" | "by" | "and" | "or" | "the" | "a" | "an" | "even") {
+        if matches!(
+            l_clean.as_str(),
+            "of" | "in"
+                | "on"
+                | "at"
+                | "to"
+                | "for"
+                | "with"
+                | "by"
+                | "and"
+                | "or"
+                | "the"
+                | "a"
+                | "an"
+                | "even"
+        ) {
             words.pop();
         } else {
             break;
@@ -2150,9 +2436,12 @@ pub fn truncate_noun_phrase(phrase: &str) -> String {
 }
 
 fn clean_noun_phrase(raw: &str) -> String {
-    let mut s = raw
-        .trim()
-        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')'));
+    let mut s = raw.trim().trim_matches(|c: char| {
+        matches!(
+            c,
+            '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')'
+        )
+    });
     let articles = ["the ", "a ", "an "];
     loop {
         let mut changed = false;
@@ -2187,15 +2476,18 @@ fn find_phrase_boundary<'a>(
     while let Some(rel) = lower[search_from..].find(&pat) {
         let start = search_from + rel;
         let end = start + pat.len();
-        let left_ok = start == 0 || !clause[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric());
-        let right_ok = end == clause.len() || !clause[end..].chars().next().is_some_and(|c| c.is_alphanumeric());
+        let left_ok = start == 0
+            || !clause[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric());
+        let right_ok = end == clause.len()
+            || !clause[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric());
         if left_ok && right_ok && clause.is_char_boundary(start) && clause.is_char_boundary(end) {
-            return Some((
-                clause[..start].trim(),
-                start,
-                end,
-                clause[end..].trim(),
-            ));
+            return Some((clause[..start].trim(), start, end, clause[end..].trim()));
         }
         search_from = start + 1;
         while search_from < lower.len() && !lower.is_char_boundary(search_from) {
@@ -2223,10 +2515,9 @@ fn split_trailing_modifiers(right: &str) -> (&str, Vec<(&'static str, String, St
                     "at" => looks_like_proper_noun(candidate),
                     _ => false,
                 };
-                if is_valid_mod && idx > 0
-                    && best.is_none_or(|(b_idx, _)| idx > b_idx) {
-                        best = Some((idx, prep.trim()));
-                    }
+                if is_valid_mod && idx > 0 && best.is_none_or(|(b_idx, _)| idx > b_idx) {
+                    best = Some((idx, prep.trim()));
+                }
             }
         }
 
@@ -2248,38 +2539,196 @@ fn split_trailing_modifiers(right: &str) -> (&str, Vec<(&'static str, String, St
 /// guessing from a trailing "s" or "ed" turned nouns ("species") and possessives into verbs.
 /// Words that are as often nouns or adjectives ("samples", "effects", "selected") stay out.
 const COMMON_VERBS: &[&str] = &[
-    "accepts", "achieves", "acquires", "activates", "adds", "affects", "allows", "applies",
-    "appears", "attracts", "avoids", "becomes", "begins", "belongs", "borders", "brings",
-    "builds", "carries", "causes", "collects", "combines", "compares", "completes", "comprises",
-    "connects", "consists", "consumes", "contains", "controls", "converts", "covers", "creates",
-    "defines", "delivers", "depends", "describes", "destroys", "determines", "develops", "eats",
-    "emits", "enables", "encodes", "enhances", "ensures", "establishes", "exceeds", "explains",
-    "exposes", "extends", "feeds", "follows", "forms", "generates", "gives", "governs", "grows",
-    "guides", "handles", "helps", "hosts", "identifies", "illustrates", "implements",
-    "improves", "includes", "increases", "indicates", "influences", "inherits", "introduces",
-    "involves", "invokes", "keeps", "leads", "lets", "makes", "manages", "maps", "measures",
-    "mentors", "modifies", "monitors", "needs", "occupies", "occurs", "offers", "operates",
-    "opens", "owns", "performs", "permits", "plays", "pollinates", "precedes", "prepares",
-    "prevents", "produces", "protects", "provides", "publishes", "raises", "reaches",
-    "receives", "recognizes", "reduces", "refers", "reflects", "regulates", "relates", "relies",
-    "removes", "replaces", "represents", "requires", "resembles", "resets", "resides",
-    "responds", "restores", "retains", "returns", "reveals", "runs", "sells", "sends", "serves",
-    "shares", "shows", "specifies", "stores", "supports", "surrounds", "synchronizes", "takes",
-    "teaches", "treats", "uses", "varies", "writes",
+    "accepts",
+    "achieves",
+    "acquires",
+    "activates",
+    "adds",
+    "affects",
+    "allows",
+    "applies",
+    "appears",
+    "attracts",
+    "avoids",
+    "becomes",
+    "begins",
+    "belongs",
+    "borders",
+    "brings",
+    "builds",
+    "carries",
+    "causes",
+    "collects",
+    "combines",
+    "compares",
+    "completes",
+    "comprises",
+    "connects",
+    "consists",
+    "consumes",
+    "contains",
+    "controls",
+    "converts",
+    "covers",
+    "creates",
+    "defines",
+    "delivers",
+    "depends",
+    "describes",
+    "destroys",
+    "determines",
+    "develops",
+    "eats",
+    "emits",
+    "enables",
+    "encodes",
+    "enhances",
+    "ensures",
+    "establishes",
+    "exceeds",
+    "explains",
+    "exposes",
+    "extends",
+    "feeds",
+    "follows",
+    "forms",
+    "generates",
+    "gives",
+    "governs",
+    "grows",
+    "guides",
+    "handles",
+    "helps",
+    "hosts",
+    "identifies",
+    "illustrates",
+    "implements",
+    "improves",
+    "includes",
+    "increases",
+    "indicates",
+    "influences",
+    "inherits",
+    "introduces",
+    "involves",
+    "invokes",
+    "keeps",
+    "leads",
+    "lets",
+    "makes",
+    "manages",
+    "maps",
+    "measures",
+    "mentors",
+    "modifies",
+    "monitors",
+    "needs",
+    "occupies",
+    "occurs",
+    "offers",
+    "operates",
+    "opens",
+    "owns",
+    "performs",
+    "permits",
+    "plays",
+    "pollinates",
+    "precedes",
+    "prepares",
+    "prevents",
+    "produces",
+    "protects",
+    "provides",
+    "publishes",
+    "raises",
+    "reaches",
+    "receives",
+    "recognizes",
+    "reduces",
+    "refers",
+    "reflects",
+    "regulates",
+    "relates",
+    "relies",
+    "removes",
+    "replaces",
+    "represents",
+    "requires",
+    "resembles",
+    "resets",
+    "resides",
+    "responds",
+    "restores",
+    "retains",
+    "returns",
+    "reveals",
+    "runs",
+    "sells",
+    "sends",
+    "serves",
+    "shares",
+    "shows",
+    "specifies",
+    "stores",
+    "supports",
+    "surrounds",
+    "synchronizes",
+    "takes",
+    "teaches",
+    "treats",
+    "uses",
+    "varies",
+    "writes",
     // Past forms that are rarely used as adjectives.
-    "acquired", "announced", "joined", "purchased", "became", "began", "brought", "built", "developed", "discovered", "established", "founded",
-    "gave", "introduced", "invented", "launched", "led", "made", "proposed", "published", "ran",
-    "took", "won", "wrote",
+    "acquired",
+    "announced",
+    "joined",
+    "purchased",
+    "became",
+    "began",
+    "brought",
+    "built",
+    "developed",
+    "discovered",
+    "established",
+    "founded",
+    "gave",
+    "introduced",
+    "invented",
+    "launched",
+    "led",
+    "made",
+    "proposed",
+    "published",
+    "ran",
+    "took",
+    "won",
+    "wrote",
     // Supply and upkeep verbs. See `NO_PASSIVE_VERBS`; "supplies" is handled on its own.
-    "commissioned", "funded", "hired", "manufactured", "manufactures", "repaired", "sponsored", "supplied",
+    "commissioned",
+    "funded",
+    "hired",
+    "manufactured",
+    "manufactures",
+    "repaired",
+    "sponsored",
+    "supplied",
 ];
 
 /// Read only in the active voice: "was repaired by" would otherwise give a subject ending in "was".
-const NO_PASSIVE_VERBS: &[&str] =
-    &["commissioned", "funded", "hired", "manufactured", "repaired", "sponsored", "supplied"];
+const NO_PASSIVE_VERBS: &[&str] = &[
+    "commissioned",
+    "funded",
+    "hired",
+    "manufactured",
+    "repaired",
+    "sponsored",
+    "supplied",
+];
 
-const UPKEEP_ADVERBS: &[&str] =
-    &["newly", "recently", "freshly", "partly", "fully", "poorly", "badly", "hastily"];
+const UPKEEP_ADVERBS: &[&str] = &[
+    "newly", "recently", "freshly", "partly", "fully", "poorly", "badly", "hastily",
+];
 
 /// "supplies" is as often a noun. It is read as a verb between two names, or after a subject that
 /// opens with an article: before another article, or as "the mill supplies flour".
@@ -2288,20 +2737,36 @@ fn supplies_reads_as_verb(words: &[(usize, usize, &str)], idx: usize) -> bool {
     const AUXILIARIES: &[&str] = &["is", "are", "was", "were", "has", "have", "had"];
     // "the office supplies": words that usually qualify the noun.
     const MODIFIERS: &[&str] = &[
-        "art", "cleaning", "craft", "emergency", "food", "fuel", "kitchen", "medical", "office",
-        "party", "power", "relief", "school", "water",
+        "art",
+        "cleaning",
+        "craft",
+        "emergency",
+        "food",
+        "fuel",
+        "kitchen",
+        "medical",
+        "office",
+        "party",
+        "power",
+        "relief",
+        "school",
+        "water",
     ];
     const NOT_AN_OBJECT: &[&str] = &[
-        "about", "after", "again", "and", "as", "at", "before", "but", "can", "for", "from", "here",
-        "in", "may", "might", "must", "of", "on", "or", "so", "than", "that", "there", "to",
-        "today", "tomorrow", "will", "with", "would",
+        "about", "after", "again", "and", "as", "at", "before", "but", "can", "for", "from",
+        "here", "in", "may", "might", "must", "of", "on", "or", "so", "than", "that", "there",
+        "to", "today", "tomorrow", "will", "with", "would",
     ];
     let lower: Vec<String> = words
         .iter()
-        .map(|w| w.2.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase())
+        .map(|w| {
+            w.2.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
         .collect();
     let capitalised = |s: &str| s.starts_with(char::is_uppercase);
-    let Some(object) = (idx + 1..words.len()).find(|&i| !ARTICLES.contains(&lower[i].as_str())) else {
+    let Some(object) = (idx + 1..words.len()).find(|&i| !ARTICLES.contains(&lower[i].as_str()))
+    else {
         return false;
     };
     if capitalised(words[idx - 1].2) && capitalised(words[object].2) {
@@ -2313,7 +2778,9 @@ fn supplies_reads_as_verb(words: &[(usize, usize, &str)], idx: usize) -> bool {
         return false;
     }
     if object > idx + 1 {
-        return !lower[object..].iter().any(|w| AUXILIARIES.contains(&w.as_str()));
+        return !lower[object..]
+            .iter()
+            .any(|w| AUXILIARIES.contains(&w.as_str()));
     }
     // A bare object ends the clause or hands over to a preposition; "supplies list grew" does not.
     let ends_there = lower
@@ -2355,11 +2822,16 @@ fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
 
         let mut subj_words = idx;
         if NO_PASSIVE_VERBS.contains(&w_lower.as_str()) {
-            while subj_words > 1 && UPKEEP_ADVERBS.contains(&words[subj_words - 1].2.to_ascii_lowercase().as_str()) {
+            while subj_words > 1
+                && UPKEEP_ADVERBS.contains(&words[subj_words - 1].2.to_ascii_lowercase().as_str())
+            {
                 subj_words -= 1;
             }
             // "the newly repaired engine": only an article is left, so this is an adjective.
-            if subj_words < idx && ["a", "an", "the"].contains(&words[subj_words - 1].2.to_ascii_lowercase().as_str()) {
+            if subj_words < idx
+                && ["a", "an", "the"]
+                    .contains(&words[subj_words - 1].2.to_ascii_lowercase().as_str())
+            {
                 continue;
             }
         }
@@ -2476,7 +2948,23 @@ fn is_capitalized_entity_start(tok: &str, is_first_word: bool) -> bool {
         let lower = tok.to_ascii_lowercase();
         !matches!(
             lower.as_str(),
-            "the" | "a" | "an" | "it" | "this" | "that" | "these" | "those" | "he" | "she" | "they" | "we" | "in" | "on" | "at" | "when" | "while"
+            "the"
+                | "a"
+                | "an"
+                | "it"
+                | "this"
+                | "that"
+                | "these"
+                | "those"
+                | "he"
+                | "she"
+                | "they"
+                | "we"
+                | "in"
+                | "on"
+                | "at"
+                | "when"
+                | "while"
         )
     } else {
         true
@@ -2500,7 +2988,10 @@ fn is_pronoun(s: &str) -> bool {
 
 fn looks_like_acronym(word: &str) -> bool {
     let trimmed = word.strip_suffix('s').unwrap_or(word);
-    let letters: Vec<char> = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    let letters: Vec<char> = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .collect();
     letters.len() >= 2 && letters.iter().all(|c| c.is_ascii_uppercase())
 }
 
@@ -2514,9 +3005,30 @@ fn looks_like_proper_noun(s: &str) -> bool {
 fn looks_like_date(s: &str) -> bool {
     let lower = s.trim().to_ascii_lowercase();
     const MONTHS: &[&str] = &[
-        "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun",
-        "june", "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october",
-        "nov", "november", "dec", "december",
+        "jan",
+        "january",
+        "feb",
+        "february",
+        "mar",
+        "march",
+        "apr",
+        "april",
+        "may",
+        "jun",
+        "june",
+        "jul",
+        "july",
+        "aug",
+        "august",
+        "sep",
+        "sept",
+        "september",
+        "oct",
+        "october",
+        "nov",
+        "november",
+        "dec",
+        "december",
     ];
     if MONTHS
         .iter()
@@ -2544,8 +3056,22 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
     }
 
     const ORG_MARKERS: &[&str] = &[
-        "inc", "corp", "llc", "ltd", "gmbh", "ag", "sa", "sarl", "labs", "lab",
-        "university", "institute", "foundation", "company", "association", "org",
+        "inc",
+        "corp",
+        "llc",
+        "ltd",
+        "gmbh",
+        "ag",
+        "sa",
+        "sarl",
+        "labs",
+        "lab",
+        "university",
+        "institute",
+        "foundation",
+        "company",
+        "association",
+        "org",
     ];
     if !lower.contains("group track")
         && lower
@@ -2556,11 +3082,34 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
     }
 
     const LOCATION_MARKERS: &[&str] = &[
-        "allee", "strasse", "avenue", "boulevard", "berlin", "germany", "london",
-        "tokyo", "munich", "zurich", "austin", "boston", "uk", "japan", "france",
-        "switzerland", "california", "texas", "york", "francisco",
+        "allee",
+        "strasse",
+        "avenue",
+        "boulevard",
+        "berlin",
+        "germany",
+        "london",
+        "tokyo",
+        "munich",
+        "zurich",
+        "austin",
+        "boston",
+        "uk",
+        "japan",
+        "france",
+        "switzerland",
+        "california",
+        "texas",
+        "york",
+        "francisco",
     ];
-    const LOCATION_PHRASES: &[&str] = &["united states", "united kingdom", "new york", "san francisco", "los angeles"];
+    const LOCATION_PHRASES: &[&str] = &[
+        "united states",
+        "united kingdom",
+        "new york",
+        "san francisco",
+        "los angeles",
+    ];
     if LOCATION_PHRASES.iter().any(|p| lower.contains(p))
         || lower
             .split(|c: char| !c.is_alphanumeric())
@@ -2570,11 +3119,49 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
     }
 
     const TECH_MARKERS: &[&str] = &[
-        "llm", "llms", "api", "sdk", "cli", "gui", "nlp", "rag", "sql", "json", "rust",
-        "python", "database", "engine", "system", "service", "application", "mapper",
-        "protocol", "framework", "model", "transformer", "graph", "search", "cloud",
-        "audio", "midi", "synth", "synthesizer", "plugin", "units", "editor", "player",
-        "chooser", "surface", "fx", "logic", "mac", "macos", "siri", "track", "tracks", "mixer",
+        "llm",
+        "llms",
+        "api",
+        "sdk",
+        "cli",
+        "gui",
+        "nlp",
+        "rag",
+        "sql",
+        "json",
+        "rust",
+        "python",
+        "database",
+        "engine",
+        "system",
+        "service",
+        "application",
+        "mapper",
+        "protocol",
+        "framework",
+        "model",
+        "transformer",
+        "graph",
+        "search",
+        "cloud",
+        "audio",
+        "midi",
+        "synth",
+        "synthesizer",
+        "plugin",
+        "units",
+        "editor",
+        "player",
+        "chooser",
+        "surface",
+        "fx",
+        "logic",
+        "mac",
+        "macos",
+        "siri",
+        "track",
+        "tracks",
+        "mixer",
     ];
     if lower
         .split(|c: char| !c.is_alphanumeric())
@@ -2657,10 +3244,29 @@ fn extract_implied_relations(
             let left = clean_noun_phrase(&sent[..open]);
             let inner = clean_noun_phrase(&sent[open + 1..close]);
             // Discard platform annotations like (PC), (Mac), (iOS), (Windows)
-            let is_platform_tag = matches!(inner.to_ascii_lowercase().as_str(), "pc" | "mac" | "win" | "windows" | "ios" | "linux" | "android" | "osx");
+            let is_platform_tag = matches!(
+                inner.to_ascii_lowercase().as_str(),
+                "pc" | "mac" | "win" | "windows" | "ios" | "linux" | "android" | "osx"
+            );
             // "(as chosen by you)" comments on the subject rather than saying what it is.
             let is_aside = inner.split_whitespace().next().is_some_and(|w| {
-                matches!(w.to_ascii_lowercase().as_str(), "as" | "or" | "and" | "see" | "for" | "if" | "when" | "which" | "although" | "not" | "with" | "e.g" | "e.g." | "i.e" | "i.e.")
+                matches!(
+                    w.to_ascii_lowercase().as_str(),
+                    "as" | "or"
+                        | "and"
+                        | "see"
+                        | "for"
+                        | "if"
+                        | "when"
+                        | "which"
+                        | "although"
+                        | "not"
+                        | "with"
+                        | "e.g"
+                        | "e.g."
+                        | "i.e"
+                        | "i.e."
+                )
             });
             let subj_words: Vec<&str> = left
                 .split_whitespace()
@@ -2671,23 +3277,48 @@ fn extract_implied_relations(
                 .rev()
                 .collect();
             let subj = subj_words.join(" ");
-            if !is_platform_tag && !is_aside && !subj.is_empty() && !inner.is_empty() && looks_like_proper_noun(&subj) && !is_invalid_entity_fragment(&subj) && !is_invalid_entity_fragment(&inner) {
+            if !is_platform_tag
+                && !is_aside
+                && !subj.is_empty()
+                && !inner.is_empty()
+                && looks_like_proper_noun(&subj)
+                && !is_invalid_entity_fragment(&subj)
+                && !is_invalid_entity_fragment(&inner)
+            {
                 let snippet = sent[..=close].trim();
                 out.entities.push(Entity {
                     name: subj.clone(),
                     entity_type: infer_entity_type(&subj, None).to_string(),
-                    attribution: resolve_span_in_range(chunk, sent_range.clone(), &subj, doc_id, base_line),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        sent_range.clone(),
+                        &subj,
+                        doc_id,
+                        base_line,
+                    ),
                 });
                 out.entities.push(Entity {
                     name: inner.clone(),
                     entity_type: infer_entity_type(&inner, Some("Concept")).to_string(),
-                    attribution: resolve_span_in_range(chunk, sent_range.clone(), &inner, doc_id, base_line),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        sent_range.clone(),
+                        &inner,
+                        doc_id,
+                        base_line,
+                    ),
                 });
                 out.relationships.push(Relationship {
                     source: subj,
                     target: inner,
                     rel_type: "IS_A".to_string(),
-                    attribution: resolve_span_in_range(chunk, sent_range.clone(), snippet, doc_id, base_line),
+                    attribution: resolve_span_in_range(
+                        chunk,
+                        sent_range.clone(),
+                        snippet,
+                        doc_id,
+                        base_line,
+                    ),
                 });
             }
         }
@@ -2705,15 +3336,24 @@ fn extract_implied_relations(
                 || app_lower.starts_with("an ");
             // "A, the B, the C and others" is a list of names, not A described.
             let rest = after[second_comma + 2..].trim_start().to_ascii_lowercase();
-            let is_list = ["the ", "a ", "an ", "and "].iter().any(|w| rest.starts_with(w));
-            if starts_with_article && !is_list && !head.is_empty() && looks_like_proper_noun(&head) {
+            let is_list = ["the ", "a ", "an ", "and "]
+                .iter()
+                .any(|w| rest.starts_with(w));
+            if starts_with_article && !is_list && !head.is_empty() && looks_like_proper_noun(&head)
+            {
                 let app_clean = clean_noun_phrase(appositive_raw);
                 if !app_clean.is_empty() {
                     let full_app = &sent[..first_comma + 2 + second_comma];
                     out.entities.push(Entity {
                         name: head.clone(),
                         entity_type: infer_entity_type(&head, None).to_string(),
-                        attribution: resolve_span_in_range(chunk, sent_range.clone(), &head, doc_id, base_line),
+                        attribution: resolve_span_in_range(
+                            chunk,
+                            sent_range.clone(),
+                            &head,
+                            doc_id,
+                            base_line,
+                        ),
                     });
 
                     // Split "lead architect of Meridian Labs" into role + org if present.
@@ -2724,39 +3364,76 @@ fn extract_implied_relations(
                             out.entities.push(Entity {
                                 name: role.clone(),
                                 entity_type: "Concept".to_string(),
-                                attribution: resolve_span_in_range(chunk, sent_range.clone(), &role, doc_id, base_line),
+                                attribution: resolve_span_in_range(
+                                    chunk,
+                                    sent_range.clone(),
+                                    &role,
+                                    doc_id,
+                                    base_line,
+                                ),
                             });
                             out.relationships.push(Relationship {
                                 source: head.clone(),
                                 target: role,
                                 rel_type: "IS_A".to_string(),
-                                attribution: resolve_span_in_range(chunk, sent_range.clone(), full_app, doc_id, base_line),
+                                attribution: resolve_span_in_range(
+                                    chunk,
+                                    sent_range.clone(),
+                                    full_app,
+                                    doc_id,
+                                    base_line,
+                                ),
                             });
                         }
                         if !org.is_empty() {
                             out.entities.push(Entity {
                                 name: org.clone(),
-                                entity_type: infer_entity_type(&org, Some("Organization")).to_string(),
-                                attribution: resolve_span_in_range(chunk, sent_range.clone(), &org, doc_id, base_line),
+                                entity_type: infer_entity_type(&org, Some("Organization"))
+                                    .to_string(),
+                                attribution: resolve_span_in_range(
+                                    chunk,
+                                    sent_range.clone(),
+                                    &org,
+                                    doc_id,
+                                    base_line,
+                                ),
                             });
                             out.relationships.push(Relationship {
                                 source: head,
                                 target: org,
                                 rel_type: "PART_OF".to_string(),
-                                attribution: resolve_span_in_range(chunk, sent_range.clone(), full_app, doc_id, base_line),
+                                attribution: resolve_span_in_range(
+                                    chunk,
+                                    sent_range.clone(),
+                                    full_app,
+                                    doc_id,
+                                    base_line,
+                                ),
                             });
                         }
                     } else {
                         out.entities.push(Entity {
                             name: app_clean.clone(),
                             entity_type: "Concept".to_string(),
-                            attribution: resolve_span_in_range(chunk, sent_range.clone(), &app_clean, doc_id, base_line),
+                            attribution: resolve_span_in_range(
+                                chunk,
+                                sent_range.clone(),
+                                &app_clean,
+                                doc_id,
+                                base_line,
+                            ),
                         });
                         out.relationships.push(Relationship {
                             source: head,
                             target: app_clean,
                             rel_type: "IS_A".to_string(),
-                            attribution: resolve_span_in_range(chunk, sent_range.clone(), full_app, doc_id, base_line),
+                            attribution: resolve_span_in_range(
+                                chunk,
+                                sent_range.clone(),
+                                full_app,
+                                doc_id,
+                                base_line,
+                            ),
                         });
                     }
                 }
@@ -2794,18 +3471,36 @@ fn extract_implied_relations(
             out.entities.push(Entity {
                 name: owner.clone(),
                 entity_type: infer_entity_type(&owner, None).to_string(),
-                attribution: resolve_span_in_range(chunk, sent_range.clone(), &owner, doc_id, base_line),
+                attribution: resolve_span_in_range(
+                    chunk,
+                    sent_range.clone(),
+                    &owner,
+                    doc_id,
+                    base_line,
+                ),
             });
             out.entities.push(Entity {
                 name: clean_owned.clone(),
                 entity_type: infer_entity_type(&clean_owned, None).to_string(),
-                attribution: resolve_span_in_range(chunk, sent_range.clone(), &clean_owned, doc_id, base_line),
+                attribution: resolve_span_in_range(
+                    chunk,
+                    sent_range.clone(),
+                    &clean_owned,
+                    doc_id,
+                    base_line,
+                ),
             });
             out.relationships.push(Relationship {
                 source: owner,
                 target: clean_owned,
                 rel_type: "OWNS".to_string(),
-                attribution: resolve_span_in_range(chunk, sent_range.clone(), &snippet, doc_id, base_line),
+                attribution: resolve_span_in_range(
+                    chunk,
+                    sent_range.clone(),
+                    &snippet,
+                    doc_id,
+                    base_line,
+                ),
             });
         }
     }
@@ -2814,10 +3509,12 @@ fn extract_implied_relations(
 }
 
 fn normalize_entity_name(raw: &str) -> String {
-    raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '-' | '•' | '`' | '#' | '"' | '\'' | ':'))
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    raw.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '*' | '-' | '•' | '`' | '#' | '"' | '\'' | ':')
+    })
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2855,8 +3552,18 @@ fn strip_leading_appositive(raw: &str) -> &str {
     let head_first_lower = head_words[0].to_ascii_lowercase();
     let is_lead_prep = matches!(
         head_first_lower.as_str(),
-        "in" | "on" | "at" | "by" | "for" | "during" | "after" | "before" | "since" | "from"
-            | "under" | "over" | "between"
+        "in" | "on"
+            | "at"
+            | "by"
+            | "for"
+            | "during"
+            | "after"
+            | "before"
+            | "since"
+            | "from"
+            | "under"
+            | "over"
+            | "between"
     );
     if !head_starts_upper || head_has_digit || head_words.len() > 4 || is_lead_prep {
         return raw;
@@ -2877,11 +3584,18 @@ fn is_noisy_entity(name: &str, profile: NoiseProfile) -> bool {
         return true;
     }
     let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if trimmed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',') {
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+    {
         return true;
     }
     // Drop PDF TOC/page-number artifacts like "Browser 100" or "score 840"
-    if words.len() >= 2 && words.last().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
+    if words.len() >= 2
+        && words
+            .last()
+            .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+    {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -2906,17 +3620,43 @@ fn is_noisy_entity(name: &str, profile: NoiseProfile) -> bool {
     // Hard rule: bare pronouns / UI verbs / directions
     if matches!(
         lower.as_str(),
-        "you" | "we" | "they" | "it" | "this" | "that" | "these" | "those" | "other"
-            | "add" | "use" | "see" | "view" | "show" | "edit" | "open" | "click" | "save"
-            | "note" | "left" | "right" | "top" | "bottom" | "none"
+        "you"
+            | "we"
+            | "they"
+            | "it"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+            | "other"
+            | "add"
+            | "use"
+            | "see"
+            | "view"
+            | "show"
+            | "edit"
+            | "open"
+            | "click"
+            | "save"
+            | "note"
+            | "left"
+            | "right"
+            | "top"
+            | "bottom"
+            | "none"
     ) {
         return true;
     }
-    let starts_lower = trimmed.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+    let starts_lower = trimmed
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase());
     // Hard rule: pronoun embedded in a lowercase-starting span like "dragging them into the note"
     if starts_lower
         && words.iter().any(|w| {
-            let w_clean = w.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_lowercase();
+            let w_clean = w
+                .trim_matches(|c: char| !c.is_ascii_alphabetic())
+                .to_ascii_lowercase();
             matches!(
                 w_clean.as_str(),
                 "them" | "their" | "him" | "her" | "ourselves" | "themselves"
@@ -2971,7 +3711,10 @@ mod tests {
 
         assert!(data.entities.iter().any(|e| e.name == "Knowledge Mapper"));
         assert!(data.entities.iter().any(|e| e.name == "Jane Doe"));
-        assert!(data.entities.iter().any(|e| e.name == "Nov 1st" && e.entity_type == "Date"));
+        assert!(data
+            .entities
+            .iter()
+            .any(|e| e.name == "Nov 1st" && e.entity_type == "Date"));
         assert!(data.entities.iter().any(|e| e.name == "black-box LLMs"));
 
         assert!(data.relationships.iter().any(|r| {
@@ -2988,11 +3731,17 @@ mod tests {
 
         for ent in &data.entities {
             assert_eq!(ent.attribution.doc_id, "doc-1");
-            assert_eq!(&text[ent.attribution.start..ent.attribution.end], ent.attribution.excerpt);
+            assert_eq!(
+                &text[ent.attribution.start..ent.attribution.end],
+                ent.attribution.excerpt
+            );
         }
         for rel in &data.relationships {
             assert_eq!(rel.attribution.doc_id, "doc-1");
-            assert_eq!(&text[rel.attribution.start..rel.attribution.end], rel.attribution.excerpt);
+            assert_eq!(
+                &text[rel.attribution.start..rel.attribution.end],
+                rel.attribution.excerpt
+            );
         }
     }
 
@@ -3007,9 +3756,10 @@ mod tests {
         assert!(data.relationships.iter().any(|r| {
             r.source == "GraphCore Labs" && r.rel_type == "LOCATED_IN" && r.target == "Zurich"
         }));
-        assert!(data.relationships.iter().any(|r| {
-            r.source == "GraphCore Labs" && r.rel_type == "DEVELOPS"
-        }));
+        assert!(data
+            .relationships
+            .iter()
+            .any(|r| { r.source == "GraphCore Labs" && r.rel_type == "DEVELOPS" }));
 
         // Line 2 spans must report line == 2.
         let dev_rel = data
@@ -3018,7 +3768,10 @@ mod tests {
             .find(|r| r.rel_type == "DEVELOPS")
             .expect("DEVELOPS relation extracted");
         assert_eq!(dev_rel.attribution.line, 2);
-        assert_eq!(&text[dev_rel.attribution.start..dev_rel.attribution.end], dev_rel.attribution.excerpt);
+        assert_eq!(
+            &text[dev_rel.attribution.start..dev_rel.attribution.end],
+            dev_rel.attribution.excerpt
+        );
     }
 
     #[test]
@@ -3034,14 +3787,17 @@ mod tests {
             r.source == "Jane Doe" && r.rel_type == "PART_OF" && r.target == "Meridian Labs"
         }));
         assert!(data.relationships.iter().any(|r| {
-            r.source == "Knowledge Mapper" && r.rel_type == "IS_A" && r.target == "local reasoning engine"
+            r.source == "Knowledge Mapper"
+                && r.rel_type == "IS_A"
+                && r.target == "local reasoning engine"
         }));
         assert!(data.relationships.iter().any(|r| {
             r.source == "Meridian Labs" && r.rel_type == "OWNS" && r.target == "prototype"
         }));
-        assert!(data.relationships.iter().any(|r| {
-            r.source == "Jane Doe" && r.rel_type == "MAINTAINS"
-        }));
+        assert!(data
+            .relationships
+            .iter()
+            .any(|r| { r.source == "Jane Doe" && r.rel_type == "MAINTAINS" }));
     }
 
     #[test]
@@ -3094,10 +3850,10 @@ mod tests {
         assert!(chunks2.len() >= 2);
     }
 
-
     #[test]
     fn test_dehyphenate_and_fragment_rejection() {
-        let text = "This track uses modula-\ntion on electric pianos. Also attenua- tion is applied.";
+        let text =
+            "This track uses modula-\ntion on electric pianos. Also attenua- tion is applied.";
         let cleaned = dehyphenate_text(text);
         assert!(cleaned.contains("modulation"));
         assert!(cleaned.contains("attenuation"));
@@ -3108,13 +3864,15 @@ mod tests {
         assert!(!is_invalid_entity_fragment("Ableton Live"));
     }
 
-
     #[test]
     fn test_truncate_noun_phrase() {
         assert_eq!(truncate_noun_phrase("warping engine has"), "warping engine");
         assert_eq!(truncate_noun_phrase("interface can be"), "interface");
         assert_eq!(truncate_noun_phrase("Library is now"), "Library");
-        assert_eq!(truncate_noun_phrase("arsenal of distortion"), "arsenal of distortion");
+        assert_eq!(
+            truncate_noun_phrase("arsenal of distortion"),
+            "arsenal of distortion"
+        );
         assert_eq!(truncate_noun_phrase("audio tracks to"), "audio tracks");
         assert_eq!(truncate_noun_phrase("more, even the"), "more");
     }
@@ -3123,7 +3881,9 @@ mod tests {
     fn test_filter_noisy_interrogatives_and_preposition_fragments() {
         assert!(is_invalid_entity_fragment("What's New in Live"));
         assert!(is_invalid_entity_fragment("What is going on?"));
-        assert!(is_invalid_entity_fragment("on choosers in their chain lists"));
+        assert!(is_invalid_entity_fragment(
+            "on choosers in their chain lists"
+        ));
         assert!(is_invalid_entity_fragment("Ctrl"));
         assert!(is_invalid_entity_fragment("Alt"));
         assert!(is_invalid_entity_fragment("To"));
@@ -3153,11 +3913,18 @@ mod tests {
                 "expected Anchored noise filter to reject '{noise}'"
             );
         }
-        for valid in ["Knowledge Mapper", "Meridian Labs", "Dr. Alice Chen", "black-box LLMs"] {
-            assert!(!is_invalid_entity_fragment(valid), "unexpectedly rejected '{valid}'");
+        for valid in [
+            "Knowledge Mapper",
+            "Meridian Labs",
+            "Dr. Alice Chen",
+            "black-box LLMs",
+        ] {
+            assert!(
+                !is_invalid_entity_fragment(valid),
+                "unexpectedly rejected '{valid}'"
+            );
         }
     }
-
 }
 
 fn shift_span(mut span: SourceSpan, base_offset: usize) -> SourceSpan {
@@ -3202,20 +3969,39 @@ mod offset_tests {
     #[test]
     fn spans_are_document_relative_across_chunks() {
         let para = "Alpha Corp acquired Beta Inc in 2020. Gamma café hired Delta Labs.";
-        let doc = std::iter::repeat_n(para, 60).collect::<Vec<_>>().join("\n\n");
+        let doc = std::iter::repeat_n(para, 60)
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let chunks = chunk_text_for_ingestion(&doc, 300);
         assert!(chunks.len() > 1, "document must split into several chunks");
 
         let mut checked = 0;
         for (range, base_line) in chunks {
             let offset = range.start;
-            let report = extract_graph_data_diagnosed_at(&doc[range.clone()], "d1", base_line, offset);
-            let spans = report.graph_data.entities.iter().map(|e| &e.attribution)
-                .chain(report.graph_data.relationships.iter().map(|r| &r.attribution));
+            let report =
+                extract_graph_data_diagnosed_at(&doc[range.clone()], "d1", base_line, offset);
+            let spans = report
+                .graph_data
+                .entities
+                .iter()
+                .map(|e| &e.attribution)
+                .chain(
+                    report
+                        .graph_data
+                        .relationships
+                        .iter()
+                        .map(|r| &r.attribution),
+                );
             for s in spans {
                 let slice = &doc.as_bytes()[s.start..s.end];
-                assert_eq!(slice, s.excerpt.as_bytes(),
-                    "span {}..{} does not match excerpt {:?}", s.start, s.end, s.excerpt);
+                assert_eq!(
+                    slice,
+                    s.excerpt.as_bytes(),
+                    "span {}..{} does not match excerpt {:?}",
+                    s.start,
+                    s.end,
+                    s.excerpt
+                );
                 checked += 1;
             }
         }
@@ -3228,11 +4014,19 @@ mod offset_tests {
         let big_para = std::iter::repeat_n(sent, 30).collect::<String>();
         let doc = format!("Intro paragraph.\n\n{}\n\nClosing paragraph.", big_para);
         let chunks = chunk_text_for_ingestion(&doc, 300);
-        assert!(chunks.len() >= 3, "oversized paragraph must split into multiple sentence chunks, got {}", chunks.len());
+        assert!(
+            chunks.len() >= 3,
+            "oversized paragraph must split into multiple sentence chunks, got {}",
+            chunks.len()
+        );
         for (range, base_line) in &chunks {
-            let report = extract_graph_data_diagnosed_at(&doc[range.clone()], "d2", *base_line, range.start);
+            let report =
+                extract_graph_data_diagnosed_at(&doc[range.clone()], "d2", *base_line, range.start);
             for e in &report.graph_data.entities {
-                assert_eq!(&doc.as_bytes()[e.attribution.start..e.attribution.end], e.attribution.excerpt.as_bytes());
+                assert_eq!(
+                    &doc.as_bytes()[e.attribution.start..e.attribution.end],
+                    e.attribution.excerpt.as_bytes()
+                );
             }
         }
     }
@@ -3247,12 +4041,23 @@ mod offset_tests {
         assert_eq!(infer_entity_type("Group Tracks", None), "Technology");
         assert_eq!(infer_entity_type("MIDI Port", None), "Technology");
         assert_eq!(infer_entity_type("Studio Mode", None), "Concept");
-        assert_eq!(infer_entity_type("Ableton Cloud", Some("Location")), "Technology");
+        assert_eq!(
+            infer_entity_type("Ableton Cloud", Some("Location")),
+            "Technology"
+        );
 
         let sample = "Widget 12 was published by Acme AG. Acme AG is headquartered in Berlin.";
         let rep = extract_graph_data_diagnosed_at(sample, "d-daw", 1, 0);
-        assert!(rep.graph_data.entities.iter().any(|e| e.name == "Acme AG" && e.entity_type == "Organization"));
-        assert!(rep.graph_data.entities.iter().any(|e| e.name == "Berlin" && e.entity_type == "Location"));
+        assert!(rep
+            .graph_data
+            .entities
+            .iter()
+            .any(|e| e.name == "Acme AG" && e.entity_type == "Organization"));
+        assert!(rep
+            .graph_data
+            .entities
+            .iter()
+            .any(|e| e.name == "Berlin" && e.entity_type == "Location"));
     }
 }
 
@@ -3264,8 +4069,16 @@ mod model_output_tests {
     fn a_programming_language_is_not_a_place() {
         let text = "Northwind Labs builds the Harbor engine in C++.";
         let report = extract_graph_data_diagnosed(text, "d", 1);
-        let links: Vec<_> = report.graph_data.relationships.iter().map(|r| format!("{} {} {}", r.source, r.rel_type, r.target)).collect();
-        assert!(links.contains(&"Harbor engine WRITTEN_IN C++".to_string()), "{links:?}");
+        let links: Vec<_> = report
+            .graph_data
+            .relationships
+            .iter()
+            .map(|r| format!("{} {} {}", r.source, r.rel_type, r.target))
+            .collect();
+        assert!(
+            links.contains(&"Harbor engine WRITTEN_IN C++".to_string()),
+            "{links:?}"
+        );
     }
 
     #[test]

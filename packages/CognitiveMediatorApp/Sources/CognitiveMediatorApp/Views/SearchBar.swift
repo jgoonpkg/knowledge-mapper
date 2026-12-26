@@ -91,7 +91,9 @@ struct SearchBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(state.useAIExtract ? "Local AI is on. Click to answer from the graph only." : "Local AI is off. Click to let it write answers.")
+        .help(
+            state.useAIExtract ? "Local AI is on. Click to answer from the graph only." : "Local AI is off. Click to let it write answers."
+        )
         .accessibilityLabel("Local AI")
         .accessibilityValue(state.useAIExtract ? "On" : "Off")
     }
@@ -113,7 +115,8 @@ struct StatusNotice: View {
         // Routine notices clear themselves; warnings and errors wait to be dismissed.
         .task(id: "\(state.isIngesting) \(state.ingestionMessage ?? "")") {
             guard !state.isIngesting, let current = state.ingestionMessage,
-                  let lifetime = statusLifetime(current), lifetime > 0 else { return }
+                let lifetime = statusLifetime(current), lifetime > 0
+            else { return }
             try? await Task.sleep(nanoseconds: UInt64(lifetime * 1_000_000_000))
             if !Task.isCancelled && state.ingestionMessage == current {
                 withMotion { state.ingestionMessage = nil }

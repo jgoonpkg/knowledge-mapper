@@ -25,8 +25,9 @@ struct DetailsPane: View {
         } else if !state.chatMessages.isEmpty || state.queryError != nil {
             AnswerView(state: state)
         } else {
-            ContentUnavailableView("Nothing Selected", systemImage: "circle.dotted",
-                                   description: Text("Click a dot, or search."))
+            ContentUnavailableView(
+                "Nothing Selected", systemImage: "circle.dotted",
+                description: Text("Click a dot, or search."))
         }
     }
 }

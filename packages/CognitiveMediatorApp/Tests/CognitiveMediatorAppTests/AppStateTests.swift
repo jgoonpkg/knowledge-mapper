@@ -148,7 +148,6 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(state.importWarning?.contains("Replaced") == true)
     }
 
-
     func testFactsNearTheEndOfALongDocumentReachTheGraph() async throws {
         let state = await makeState()
         let filler = String(repeating: "The committee met again on a quiet afternoon.\n", count: 4_000)

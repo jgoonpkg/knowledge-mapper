@@ -26,10 +26,11 @@ final class ReindexAndStatusTests: XCTestCase {
     private func wait(for condition: () -> Bool) async { for _ in 0..<300 where !condition() { await pause(0.02) } }
 
     private func makeState() async -> AppState {
-        let state = AppState(paths: WorkspacePaths(
-            autosaveURL: directory.appendingPathComponent("support/autosave.json"),
-            mcpGraphURL: directory.appendingPathComponent("store/graph.json")
-        ), startServices: false)
+        let state = AppState(
+            paths: WorkspacePaths(
+                autosaveURL: directory.appendingPathComponent("support/autosave.json"),
+                mcpGraphURL: directory.appendingPathComponent("store/graph.json")
+            ), startServices: false)
         states.append(state)
         state.aiEndpointURL = "http://127.0.0.1:9/v1/chat/completions"
         state.embedEndpointURL = "http://127.0.0.1:9/v1/embeddings"

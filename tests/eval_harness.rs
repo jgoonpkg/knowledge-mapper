@@ -29,7 +29,12 @@ impl Server {
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Server { child, stdin, stdout, dir }
+        Server {
+            child,
+            stdin,
+            stdout,
+            dir,
+        }
     }
 
     fn call(&mut self, tool: &str, args: Value) -> Value {
@@ -59,7 +64,9 @@ fn evals() -> PathBuf {
 fn source_line(at: &str) -> Option<String> {
     let (doc, line) = at.rsplit_once(':')?;
     let text = std::fs::read_to_string(evals().join("corpus").join(format!("{doc}.md"))).ok()?;
-    text.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(str::to_string)
+    text.lines()
+        .nth(line.parse::<usize>().ok()?.checked_sub(1)?)
+        .map(str::to_string)
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
@@ -73,10 +80,14 @@ fn same(a: &Value, b: &Value) -> bool {
 /// A cite is grounded when its quoted evidence is on that line of the fixture file, the line names
 /// one of `names`, and it stays inside the `doc_id` scope.
 fn grounded(out: &Value, at: &str, names: &[&Value], scope: Option<&str>) -> bool {
-    let (Some(line), Some(quote)) = (source_line(at), out["evidence"][at].as_str()) else { return false };
+    let (Some(line), Some(quote)) = (source_line(at), out["evidence"][at].as_str()) else {
+        return false;
+    };
     let lower = line.to_lowercase();
     line.contains(quote.trim_matches('…'))
-        && names.iter().any(|n| lower.contains(&n.as_str().unwrap().to_lowercase()))
+        && names
+            .iter()
+            .any(|n| lower.contains(&n.as_str().unwrap().to_lowercase()))
         && scope.is_none_or(|d| at.rsplit_once(':').is_some_and(|(doc, _)| doc == d))
 }
 
@@ -99,7 +110,10 @@ fn run(name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
     let mut server = Server::start(name);
     for doc in ["cannery", "logbook", "observatory", "orchard"] {
         let path = evals().join("corpus").join(format!("{doc}.md"));
-        server.call("ingest_document", json!({ "path_or_text": path, "doc_id": doc }));
+        server.call(
+            "ingest_document",
+            json!({ "path_or_text": path, "doc_id": doc }),
+        );
     }
     let (mut hits, mut lines) = (Ratio::default(), Ratio::default());
     let (mut ungrounded, mut latencies, mut results) = (0, Vec::new(), Map::new());
@@ -118,7 +132,10 @@ fn run(name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
         let mut missed = Vec::new();
         // A tool answer is its ranked matches plus their relationships, so either one can carry it.
         let answers = |name: &Value| {
-            matches.iter().any(|m| same(&m["label"], name)) || edges.iter().any(|e| same(&e["from"], name) || same(&e["to"], name))
+            matches.iter().any(|m| same(&m["label"], name))
+                || edges
+                    .iter()
+                    .any(|e| same(&e["from"], name) || same(&e["to"], name))
         };
         for want in list(case, "entities") {
             if !hits.add(answers(want)) {
@@ -138,23 +155,45 @@ fn run(name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
         for want in list(case, "cites") {
             let at = want["at"].as_str().unwrap();
             let label = want["label"].as_str().unwrap().to_lowercase();
-            assert!(source_line(at).is_some_and(|l| l.to_lowercase().contains(&label)), "bad golden cite in {id}: {want}");
-            let names_it = |i: &&Value| ["label", "from", "to"].iter().any(|k| i[*k].is_string() && same(&i[*k], &want["label"]));
-            let found = matches.iter().chain(edges).filter(names_it).any(|i| list(i, "cite").contains(&want["at"]));
+            assert!(
+                source_line(at).is_some_and(|l| l.to_lowercase().contains(&label)),
+                "bad golden cite in {id}: {want}"
+            );
+            let names_it = |i: &&Value| {
+                ["label", "from", "to"]
+                    .iter()
+                    .any(|k| i[*k].is_string() && same(&i[*k], &want["label"]))
+            };
+            let found = matches
+                .iter()
+                .chain(edges)
+                .filter(names_it)
+                .any(|i| list(i, "cite").contains(&want["at"]));
             if !lines.add(found) {
                 missed.push(format!("cite {label} at {at}"));
             }
         }
-        let expects_nothing = ["entities", "edges", "cites"].iter().all(|k| list(case, k).is_empty());
+        let expects_nothing = ["entities", "edges", "cites"]
+            .iter()
+            .all(|k| list(case, k).is_empty());
         if expects_nothing && !matches.is_empty() {
-            let labels: Vec<_> = matches.iter().map(|m| m["label"].as_str().unwrap()).collect();
+            let labels: Vec<_> = matches
+                .iter()
+                .map(|m| m["label"].as_str().unwrap())
+                .collect();
             missed.push(format!("expected no match, got {labels:?}"));
         }
 
-        let cited = matches.iter().map(|m| (m, vec![&m["label"]])).chain(edges.iter().map(|e| (e, vec![&e["from"], &e["to"]])));
+        let cited = matches
+            .iter()
+            .map(|m| (m, vec![&m["label"]]))
+            .chain(edges.iter().map(|e| (e, vec![&e["from"], &e["to"]])));
         for (item, names) in cited {
             let cites = list(item, "cite");
-            let bad = cites.iter().filter(|c| !grounded(&out, c.as_str().unwrap(), &names, scope)).count();
+            let bad = cites
+                .iter()
+                .filter(|c| !grounded(&out, c.as_str().unwrap(), &names, scope))
+                .count();
             // An answer with no citation at all is ungrounded too.
             let bad = bad + usize::from(cites.is_empty());
             if bad > 0 {
@@ -179,7 +218,10 @@ fn regressions(base: &Value, now: &Value) -> Vec<String> {
         }
     }
     if now["ungrounded_citations"].as_u64() > base["ungrounded_citations"].as_u64() {
-        found.push(format!("ungrounded_citations: {} -> {}", base["ungrounded_citations"], now["ungrounded_citations"]));
+        found.push(format!(
+            "ungrounded_citations: {} -> {}",
+            base["ungrounded_citations"], now["ungrounded_citations"]
+        ));
     }
     for (id, missed) in now["cases"].as_object().unwrap() {
         for miss in missed.as_array().unwrap() {
@@ -193,25 +235,42 @@ fn regressions(base: &Value, now: &Value) -> Vec<String> {
 
 #[test]
 fn retrieval_and_citations_do_not_regress() {
-    let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(evals().join("cases.json")).unwrap()).unwrap();
+    let cases: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(evals().join("cases.json")).unwrap())
+            .unwrap();
     let (scores, latencies) = run("first", &cases);
-    assert_eq!(run("second", &cases).0, scores, "two runs over the same corpus differ");
+    assert_eq!(
+        run("second", &cases).0,
+        scores,
+        "two runs over the same corpus differ"
+    );
 
-    let percentile = |p: f64| latencies[((latencies.len() as f64 * p).ceil() as usize).saturating_sub(1)];
+    let percentile =
+        |p: f64| latencies[((latencies.len() as f64 * p).ceil() as usize).saturating_sub(1)];
     let (p50, p95) = (percentile(0.50), percentile(0.95));
-    println!("{}\nlatency_ms p50={p50:.2} p95={p95:.2}", serde_json::to_string_pretty(&scores).unwrap());
+    println!(
+        "{}\nlatency_ms p50={p50:.2} p95={p95:.2}",
+        serde_json::to_string_pretty(&scores).unwrap()
+    );
 
     let path = evals().join("baseline.json");
     if std::env::var_os("EVAL_UPDATE").is_some() {
         // Latency is recorded for reference only: it depends on the machine, so it never fails a run.
         let mut saved = scores.clone();
-        saved["latency_ms"] = json!({ "p50": (p50 * 100.0).round() / 100.0, "p95": (p95 * 100.0).round() / 100.0 });
+        saved["latency_ms"] =
+            json!({ "p50": (p50 * 100.0).round() / 100.0, "p95": (p95 * 100.0).round() / 100.0 });
         std::fs::write(path, serde_json::to_string_pretty(&saved).unwrap() + "\n").unwrap();
         return;
     }
-    let base: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("no evals/baseline.json")).unwrap();
+    let base: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("no evals/baseline.json"))
+            .unwrap();
     let found = regressions(&base, &scores);
-    assert!(found.is_empty(), "regressions against evals/baseline.json:\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "regressions against evals/baseline.json:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]

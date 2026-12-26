@@ -19,7 +19,8 @@ public func isContentsLike(_ text: String) -> Bool {
             let digits = String(line[leader].reversed().prefix { $0.isNumber }.reversed())
             leaderPages.append(Int(digits) ?? 0)
         } else if line.count < 90, line.last.map({ !".,;:!?".contains($0) }) == true,
-                  let number = line.range(of: #"^\d{1,3}(\.\d{1,3})+(?=\.?\s+\p{Lu}\p{L})"#, options: .regularExpression) {
+            let number = line.range(of: #"^\d{1,3}(\.\d{1,3})+(?=\.?\s+\p{Lu}\p{L})"#, options: .regularExpression)
+        {
             headings.append(line[number].split(separator: ".").compactMap { Int($0) })
         } else if line.count <= 4, let number = Int(line) {
             columnPages.append(number)

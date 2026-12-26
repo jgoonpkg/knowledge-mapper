@@ -50,7 +50,8 @@ struct SavedTrace: Codable {
         QueryTraceBridge(
             answer: answer, tracePath: tracePath.map(\.bridge), matchedNodes: matchedNodes,
             matchedTriples: triples.map {
-                MatchedTripleBridge(source: $0.source, relation: $0.relation, target: $0.target, attributions: $0.attributions.map(\.bridge))
+                MatchedTripleBridge(
+                    source: $0.source, relation: $0.relation, target: $0.target, attributions: $0.attributions.map(\.bridge))
             })
     }
 }

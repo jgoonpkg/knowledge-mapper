@@ -138,8 +138,9 @@ public func spreadSeeds(count: Int, around center: CGPoint, spacing: CGFloat = 7
     return (0..<max(count, 0)).map { i in
         let radius = spacing * CGFloat((Double(i) + 0.5).squareRoot())
         let angle = Double(i) * goldenAngle
-        return CGPoint(x: center.x + CGFloat(cos(angle)) * radius * 1.4,
-                       y: center.y + CGFloat(sin(angle)) * radius * 0.75)
+        return CGPoint(
+            x: center.x + CGFloat(cos(angle)) * radius * 1.4,
+            y: center.y + CGFloat(sin(angle)) * radius * 0.75)
     }
 }
 
@@ -186,8 +187,10 @@ public struct GraphIndex {
 
 /// The ids to draw. With `hideUnconnected`: an overview of the best-connected nodes and their
 /// neighbours, plus whatever the user is after (`focus`) and up to two steps around it.
-public func shownNodeIDs(_ graph: GraphIndex, hideUnconnected: Bool, focus: [String] = [],
-                         overview: Int = 300, around: Int = 100) -> Set<String> {
+public func shownNodeIDs(
+    _ graph: GraphIndex, hideUnconnected: Bool, focus: [String] = [],
+    overview: Int = 300, around: Int = 100
+) -> Set<String> {
     guard hideUnconnected else { return Set(graph.ranked) }
     var shown: Set<String> = []
     for id in graph.ranked {

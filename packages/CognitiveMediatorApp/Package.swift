@@ -18,20 +18,20 @@ let package = Package(
             linkerSettings: [
                 .linkedLibrary("knowledge_mapper"),
                 // Absolute, so linking does not depend on the working directory (Xcode).
-                .unsafeFlags(["-L\(Context.packageDirectory)/../../target/release"])
+                .unsafeFlags(["-L\(Context.packageDirectory)/../../target/release"]),
             ]
         ),
         .executableTarget(
             name: "CognitiveMediatorApp",
             dependencies: [
                 "CognitiveMediatorLogic",
-                .product(name: "CognitiveMediatorCore", package: "CognitiveMediatorCore")
+                .product(name: "CognitiveMediatorCore", package: "CognitiveMediatorCore"),
             ]
         ),
         .testTarget(
             name: "CognitiveMediatorAppTests",
             dependencies: ["CognitiveMediatorApp", "CognitiveMediatorLogic"]
-        )
+        ),
     ],
     // Tools 6.2 is needed for .v26; the code stays in the Swift 5 language mode.
     swiftLanguageModes: [.v5]

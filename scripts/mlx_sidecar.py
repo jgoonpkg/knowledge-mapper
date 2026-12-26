@@ -161,6 +161,7 @@ def main():
 
     try:
         from mlx_lm import load
+
         model, tokenizer = load(resolved)
     except Exception as e:
         print(f"SIDECAR_ERROR:{e}", flush=True)

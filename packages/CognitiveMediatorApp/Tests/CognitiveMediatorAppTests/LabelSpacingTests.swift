@@ -9,8 +9,9 @@ final class LabelSpacingTests: XCTestCase {
 
     func testAManualSizedGraphHasNoOverlaps() {
         let boxes = (0..<1600).map { i in
-            LabelBox(id: "n\(i)", wanted: CGPoint(x: 400 + (i % 7) * 20, y: 300 + (i % 5) * 10),
-                     size: CGSize(width: 40 + (i % 9) * 14, height: 28))
+            LabelBox(
+                id: "n\(i)", wanted: CGPoint(x: 400 + (i % 7) * 20, y: 300 + (i % 5) * 10),
+                size: CGSize(width: 40 + (i % 9) * 14, height: 28))
         }
         let positions = spacedOut(boxes)
         let rects = boxes.map { rect($0, positions) }
@@ -31,8 +32,10 @@ final class LabelSpacingTests: XCTestCase {
     }
 
     func testDotsCoverWhateverIsInViewWithoutPilingUp() {
-        for (view, scale) in [(CGRect(x: -9000, y: 4000, width: 1000, height: 700), CGFloat(1)),
-                              (CGRect(x: -3000, y: -2000, width: 7000, height: 5000), CGFloat(0.15))] {
+        for (view, scale) in [
+            (CGRect(x: -9000, y: 4000, width: 1000, height: 700), CGFloat(1)),
+            (CGRect(x: -3000, y: -2000, width: 7000, height: 5000), CGFloat(0.15)),
+        ] {
             let dots = dotGrid(in: view, scale: scale)
             XCTAssertLessThanOrEqual(dots.map(\.x).min()!, view.minX)
             XCTAssertGreaterThanOrEqual(dots.map(\.x).max()!, view.maxX)

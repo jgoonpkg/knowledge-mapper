@@ -32,7 +32,8 @@ final class VersionMatchingTests: XCTestCase {
 
     /// Import drops lines ending in a number, so a "Version 9" cover line may be gone.
     func testVersionIsFoundWhenTheCoverLineWasLost() {
-        let stripped = doc("L9Manual", cover: "Copyright Ableton AG", body: "Live 9 adds this. In Live\n9 you can. New in Live 9. Unlike Live 8.")
+        let stripped = doc(
+            "L9Manual", cover: "Copyright Ableton AG", body: "Live 9 adds this. In Live\n9 you can. New in Live 9. Unlike Live 8.")
         let docs = [stripped, live12]
         XCTAssertEqual(matchVersionedDocuments(question: "tempo in Live 9", docs: docs), [stripped.id])
         XCTAssertEqual(matchVersionedDocuments(question: "tempo in Ableton 9", docs: docs), [stripped.id])

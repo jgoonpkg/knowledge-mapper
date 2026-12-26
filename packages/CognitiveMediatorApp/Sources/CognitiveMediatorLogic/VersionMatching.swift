@@ -135,11 +135,12 @@ private struct VersionIndex {
 
 private func matches(_ question: String, _ index: VersionIndex) -> Set<String> {
     let asked = questionPairs(question).filter { index.titleNames.contains($0.name) || index.familyNames.contains($0.name) }
-    return Set(index.pairs.filter { _, found in
-        asked.contains { want in
-            found.contains { $0.name == want.name && ($0.number == want.number || $0.number.hasPrefix(want.number + ".")) }
-        }
-    }.keys)
+    return Set(
+        index.pairs.filter { _, found in
+            asked.contains { want in
+                found.contains { $0.name == want.name && ($0.number == want.number || $0.number.hasPrefix(want.number + ".")) }
+            }
+        }.keys)
 }
 
 /// Documents whose name and version the question states. Empty if it names no loaded version.

@@ -39,14 +39,15 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
     func flush(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 30 else { return }
-        chunks.append(DocumentChunk(
-            id: "\(docId)#\(chunkIndex)",
-            docId: docId,
-            docTitle: docTitle,
-            page: bufferPage,
-            text: trimmed,
-            embedding: nil
-        ))
+        chunks.append(
+            DocumentChunk(
+                id: "\(docId)#\(chunkIndex)",
+                docId: docId,
+                docTitle: docTitle,
+                page: bufferPage,
+                text: trimmed,
+                embedding: nil
+            ))
         chunkIndex += 1
     }
 
@@ -153,8 +154,9 @@ public func groundedTriples(_ triples: [String], in text: String) -> [String] {
     let haystack = text.lowercased()
     return triples.filter { triple in
         guard let relationStart = triple.range(of: " -"),
-              let relationEnd = triple.range(of: "-> ", options: .backwards),
-              relationStart.upperBound <= relationEnd.lowerBound else { return false }
+            let relationEnd = triple.range(of: "-> ", options: .backwards),
+            relationStart.upperBound <= relationEnd.lowerBound
+        else { return false }
         return [triple[..<relationStart.lowerBound], triple[relationEnd.upperBound...]].contains { end in
             let name = end.trimmingCharacters(in: .whitespaces).lowercased()
             return name.count >= 3 && haystack.contains(name)

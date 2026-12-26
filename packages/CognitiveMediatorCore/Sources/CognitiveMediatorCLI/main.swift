@@ -8,8 +8,8 @@ struct CognitiveMediatorCLI {
         let engine = KnowledgeGraphEngine()
 
         let sampleDoc = """
-        Ableton Live was created by Gerhard Behles in 2001. Live features a warping engine for audio processing.
-        """
+            Ableton Live was created by Gerhard Behles in 2001. Live features a warping engine for audio processing.
+            """
 
         print("📥 Ingesting test document into Swift knowledge graph...")
         let stats = try engine.ingestDocument(

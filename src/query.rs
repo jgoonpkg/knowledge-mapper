@@ -133,7 +133,11 @@ pub fn search_graph(graph: &Graph, query: &str) -> SearchResults {
             }
         })
         .collect();
-    edges.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.relation.cmp(&b.relation)));
+    edges.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.relation.cmp(&b.relation))
+    });
 
     SearchResults { nodes, edges }
 }
@@ -157,7 +161,8 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     let asked = definition_topic(&q_lower).filter(|_| !intent.asks_connection);
 
     // 0. "What is X?" is best answered by the sentence that says what X is.
-    if let Some((subject, definitions)) = asked.as_deref().and_then(|t| find_definitions(graph, t)) {
+    if let Some((subject, definitions)) = asked.as_deref().and_then(|t| find_definitions(graph, t))
+    {
         return Ok(build_definition_trace(graph, &subject, definitions, q));
     }
 
@@ -185,7 +190,10 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
 
     // A place several hops from the first seed is out of reach of the neighbourhood below.
     let first: Vec<&str> = seed_ids.iter().take(1).map(String::as_str).collect();
-    if let Some(path) = paths_to_place(graph, q, &first, |_| true).pop().filter(|p| p.len() > 1) {
+    if let Some(path) = paths_to_place(graph, q, &first, |_| true)
+        .pop()
+        .filter(|p| p.len() > 1)
+    {
         if let Some(last) = path.last() {
             return Ok(build_path_trace(graph, first[0], &last.to, &path));
         }
@@ -206,7 +214,8 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
             for edge in graph.incident_edges(&node_id) {
                 let key = (edge.from.clone(), edge.relation.clone(), edge.to.clone());
                 if visited_edges.insert(key) {
-                    let mut score = score_candidate_edge(graph, edge, &seed_ids, &tokens, &intent, depth);
+                    let mut score =
+                        score_candidate_edge(graph, edge, &seed_ids, &tokens, &intent, depth);
                     if asked.is_some() {
                         // Facts about the thing come before examples and mentions of it.
                         if is_example(graph, edge) {
@@ -219,7 +228,11 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
                     }
                     candidate_edges.push((edge, score));
                 }
-                let other = if edge.from == node_id { &edge.to } else { &edge.from };
+                let other = if edge.from == node_id {
+                    &edge.to
+                } else {
+                    &edge.from
+                };
                 if depth + 1 < 2 && seen_nodes.insert(other.clone()) {
                     frontier.push_back((other.clone(), depth + 1));
                 }
@@ -304,7 +317,11 @@ fn definition_topic(q_lower: &str) -> Option<String> {
         .iter()
         .find_map(|p| q_lower.strip_prefix(p))?
         .trim_end_matches(['?', '.', '!', ' ']);
-    let rest = ["a ", "an ", "the "].iter().find_map(|a| rest.strip_prefix(a)).unwrap_or(rest).trim();
+    let rest = ["a ", "an ", "the "]
+        .iter()
+        .find_map(|a| rest.strip_prefix(a))
+        .unwrap_or(rest)
+        .trim();
     (!rest.is_empty() && rest.split_whitespace().count() <= 6).then(|| rest.to_string())
 }
 
@@ -313,7 +330,9 @@ fn is_example(graph: &Graph, edge: &Edge) -> bool {
     let target = node_label(graph, &edge.to).to_ascii_lowercase();
     let example = |text: &str| {
         let t = text.to_ascii_lowercase();
-        [" named ", " called ", "for example", "for instance", "e.g."].iter().any(|m| t.contains(m))
+        [" named ", " called ", "for example", "for instance", "e.g."]
+            .iter()
+            .any(|m| t.contains(m))
     };
     example(&target) || edge.attributions.iter().any(|s| example(&s.excerpt))
 }
@@ -333,7 +352,11 @@ fn prose_sentences(text: &str) -> Vec<std::ops::Range<usize>> {
             line_start = i + 1;
         }
         if end || next.is_none() {
-            let stop = if text.is_char_boundary(i + 1) { i + 1 } else { text.len() };
+            let stop = if text.is_char_boundary(i + 1) {
+                i + 1
+            } else {
+                text.len()
+            };
             let slice = &text[start..stop];
             let trimmed = slice.trim();
             if !trimmed.is_empty() {
@@ -362,16 +385,23 @@ fn defines(sentence: &str, name: &str, bare_name_only: bool) -> bool {
         if let Some(inside) = rest.strip_prefix(" (") {
             rest = inside.split_once(')').map_or(rest, |(_, after)| after);
         }
-        if ["refers to ", "means "].iter().any(|v| rest.strip_prefix(' ').is_some_and(|r| r.starts_with(v))) {
+        if ["refers to ", "means "]
+            .iter()
+            .any(|v| rest.strip_prefix(' ').is_some_and(|r| r.starts_with(v)))
+        {
             return true;
         }
         if let Some(what) = rest.strip_prefix(" is ") {
-            return ["a ", "an ", "the ", "one "].iter().any(|d| what.starts_with(d));
+            return ["a ", "an ", "the ", "one "]
+                .iter()
+                .any(|d| what.starts_with(d));
         }
         rest.strip_prefix(" are ").is_some_and(|what| {
             let word = what.split_whitespace().next().unwrap_or("");
-            !matches!(word, "not" | "also" | "now" | "always" | "then" | "only" | "still")
-                && !word.ends_with("ed")
+            !matches!(
+                word,
+                "not" | "also" | "now" | "always" | "then" | "only" | "still"
+            ) && !word.ends_with("ed")
                 && !word.ends_with("ing")
         })
     })
@@ -382,7 +412,8 @@ fn defines(sentence: &str, name: &str, bare_name_only: bool) -> bool {
 /// ("Acme Widget" -> "Widget is ...").
 fn find_definitions(graph: &Graph, topic: &str) -> Option<(String, Vec<SourceSpan>)> {
     let words: Vec<&str> = topic.split_whitespace().collect();
-    let used = |doc: &crate::graph::DocumentRecord| doc.content.to_ascii_lowercase().contains(topic);
+    let used =
+        |doc: &crate::graph::DocumentRecord| doc.content.to_ascii_lowercase().contains(topic);
     for skip in 0..words.len() {
         if skip > 0 && !graph.documents.values().any(used) {
             break;
@@ -422,7 +453,12 @@ fn find_definitions(graph: &Graph, topic: &str) -> Option<(String, Vec<SourceSpa
 }
 
 /// The definitions, followed by the facts the graph has with the subject as their source.
-fn build_definition_trace(graph: &Graph, subject: &str, definitions: Vec<SourceSpan>, question: &str) -> QueryTrace {
+fn build_definition_trace(
+    graph: &Graph,
+    subject: &str,
+    definitions: Vec<SourceSpan>,
+    question: &str,
+) -> QueryTrace {
     let forms = number_forms(subject);
     let ids: Vec<&str> = graph
         .nodes
@@ -435,7 +471,13 @@ fn build_definition_trace(graph: &Graph, subject: &str, definitions: Vec<SourceS
         .iter()
         .filter(|e| ids.contains(&e.from.as_str()) && !is_example(graph, e))
         // A fact read from a defining sentence would only repeat it.
-        .filter(|e| !e.attributions.iter().any(|s| definitions.iter().any(|d| d.doc_id == s.doc_id && s.start < d.end && d.start < s.end)))
+        .filter(|e| {
+            !e.attributions.iter().any(|s| {
+                definitions
+                    .iter()
+                    .any(|d| d.doc_id == s.doc_id && s.start < d.end && d.start < s.end)
+            })
+        })
         .take(3)
         .collect();
 
@@ -444,7 +486,9 @@ fn build_definition_trace(graph: &Graph, subject: &str, definitions: Vec<SourceS
         .iter()
         .map(|d| d.excerpt.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect();
-    trace.answer = format!("{} {}", said.join(" "), trace.answer).trim().to_string();
+    trace.answer = format!("{} {}", said.join(" "), trace.answer)
+        .trim()
+        .to_string();
     let mut path = definitions;
     for span in trace.trace_path {
         push_span_unique(&mut path, span);
@@ -521,9 +565,21 @@ fn detect_intent(q_lower: &str) -> QueryIntent {
 fn strip_query_framing(q_lower: &str) -> String {
     let mut s = q_lower.trim();
     const PREFIXES: &[&str] = &[
-        "what connects to ", "what is connected to ", "what relates to ",
-        "how does ", "how is ", "how are ", "what does ", "what is ", "what are ",
-        "tell me about ", "show me ", "find ", "explain ", "who is ", "where is ",
+        "what connects to ",
+        "what is connected to ",
+        "what relates to ",
+        "how does ",
+        "how is ",
+        "how are ",
+        "what does ",
+        "what is ",
+        "what are ",
+        "tell me about ",
+        "show me ",
+        "find ",
+        "explain ",
+        "who is ",
+        "where is ",
     ];
     for p in PREFIXES {
         if s.starts_with(p) {
@@ -531,7 +587,9 @@ fn strip_query_framing(q_lower: &str) -> String {
             break;
         }
     }
-    s.trim_matches(|c: char| c == '?' || c == '.' || c == '!' || c == ',').trim().to_string()
+    s.trim_matches(|c: char| c == '?' || c == '.' || c == '!' || c == ',')
+        .trim()
+        .to_string()
 }
 
 /// The question without its own verb, which would otherwise match a node of the same spelling:
@@ -551,22 +609,38 @@ pub fn without_question_verb(q_lower: &str) -> String {
     let verb = if modal && one_of(aux, "do can could should") && one_of(words[2], "i you we") {
         // "How do I display ...": the verb follows the pronoun.
         Some(3)
-    } else if one_of(words[words.len() - 2], "a an the this that its their of in on at to for with about by from") {
+    } else if one_of(
+        words[words.len() - 2],
+        "a an the this that its their of in on at to for with about by from",
+    ) {
         None
     } else if modal && one_of(first, "what where") {
         // "What does X include?": "what" is the object, so the verb ends the question,
         // unless a preposition shows that something follows it.
-        let trailing = words[2..].iter().any(|w| one_of(w, "of in on at to for with about by from"));
+        let trailing = words[2..]
+            .iter()
+            .any(|w| one_of(w, "of in on at to for with about by from"));
         (!trailing).then_some(words.len() - 1)
-    } else if first == "how" && one_of(aux, "is are was were")
-        && (last.ends_with("ed") || one_of(last, "set made done built sent shown kept held found chosen written drawn run"))
+    } else if first == "how"
+        && one_of(aux, "is are was were")
+        && (last.ends_with("ed")
+            || one_of(
+                last,
+                "set made done built sent shown kept held found chosen written drawn run",
+            ))
     {
         Some(words.len() - 1)
     } else {
         None
     };
     match verb {
-        Some(at) => words.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, w)| *w).collect::<Vec<_>>().join(" "),
+        Some(at) => words
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != at)
+            .map(|(_, w)| *w)
+            .collect::<Vec<_>>()
+            .join(" "),
         None => q_lower.to_string(),
     }
 }
@@ -580,7 +654,10 @@ fn number_forms(name: &str) -> Vec<String> {
             forms.push(format!("{stem}ies"));
         }
     }
-    if ["s", "x", "z", "ch", "sh"].iter().any(|e| name.ends_with(e)) {
+    if ["s", "x", "z", "ch", "sh"]
+        .iter()
+        .any(|e| name.ends_with(e))
+    {
         forms.push(format!("{name}es"));
     }
     forms
@@ -588,7 +665,9 @@ fn number_forms(name: &str) -> Vec<String> {
 
 /// Whether `text` names `name` as whole words, in the singular or the plural.
 fn mentions(text: &str, name: &str) -> bool {
-    number_forms(name).iter().any(|form| mentions_exactly(text, form))
+    number_forms(name)
+        .iter()
+        .any(|form| mentions_exactly(text, form))
 }
 
 /// Whole words, allowing a trailing "s".
@@ -598,7 +677,10 @@ fn mentions_exactly(text: &str, name: &str) -> bool {
     !name.is_empty()
         && text.match_indices(name).any(|(start, found)| {
             let rest = &text[start + found.len()..];
-            let rest = rest.strip_prefix('s').filter(|r| !joins(r.chars().next())).unwrap_or(rest);
+            let rest = rest
+                .strip_prefix('s')
+                .filter(|r| !joins(r.chars().next()))
+                .unwrap_or(rest);
             !(joins(text[..start].chars().next_back()) && joins(name.chars().next()))
                 && !(joins(rest.chars().next()) && joins(name.chars().next_back()))
         })
@@ -606,8 +688,29 @@ fn mentions_exactly(text: &str, name: &str) -> bool {
 
 fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
     const BANNED_QUERY_WORDS: &[&str] = &[
-        "what", "whats", "what's", "who", "where", "when", "why", "how", "which",
-        "to", "on", "in", "at", "by", "for", "with", "from", "of", "as", "is", "are", "connected", "connects",
+        "what",
+        "whats",
+        "what's",
+        "who",
+        "where",
+        "when",
+        "why",
+        "how",
+        "which",
+        "to",
+        "on",
+        "in",
+        "at",
+        "by",
+        "for",
+        "with",
+        "from",
+        "of",
+        "as",
+        "is",
+        "are",
+        "connected",
+        "connects",
     ];
 
     let clean_query = strip_query_framing(q_lower);
@@ -637,11 +740,10 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
             continue;
         }
 
-        if let Some(alias) = node
-            .aliases
-            .iter()
-            .find(|a| mentions(&clean_query, &a.to_ascii_lowercase()) || mentions(q_lower, &a.to_ascii_lowercase()))
-        {
+        if let Some(alias) = node.aliases.iter().find(|a| {
+            mentions(&clean_query, &a.to_ascii_lowercase())
+                || mentions(q_lower, &a.to_ascii_lowercase())
+        }) {
             matches.push((node, alias.len() + 30));
         }
     }
@@ -650,7 +752,10 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
     // only there as part of a longer one the question spells out.
     let without_article = |label: &str| {
         let name = label.to_ascii_lowercase();
-        ["the ", "a ", "an "].iter().find_map(|a| name.strip_prefix(a).map(str::to_string)).unwrap_or(name)
+        ["the ", "a ", "an "]
+            .iter()
+            .find_map(|a| name.strip_prefix(a).map(str::to_string))
+            .unwrap_or(name)
     };
     let spelled: Vec<String> = matches
         .iter()
@@ -659,7 +764,9 @@ fn find_mentioned_nodes<'a>(graph: &'a Graph, q_lower: &str) -> Vec<&'a Node> {
         .collect();
     matches.retain(|(n, _)| {
         let name = without_article(&n.label);
-        !spelled.iter().any(|longer| longer.len() > name.len() + 1 && mentions(longer, &name))
+        !spelled
+            .iter()
+            .any(|longer| longer.len() > name.len() + 1 && mentions(longer, &name))
     });
     matches.into_iter().map(|(n, _)| n).collect()
 }
@@ -674,7 +781,9 @@ pub fn shortest_path_edges<'a>(
     if start_id == goal_id {
         return Some(Vec::new());
     }
-    walk_until(graph, start_id, max_depth, allowed, |_, next| next == goal_id)
+    walk_until(graph, start_id, max_depth, allowed, |_, next| {
+        next == goal_id
+    })
 }
 
 /// For a question that asks for a place, the path from each seed to the nearest thing that
@@ -687,9 +796,14 @@ pub fn paths_to_place<'a>(
 ) -> Vec<Vec<&'a Edge>> {
     const PLACES: &[&str] = &["town", "city", "village", "country", "region", "place"];
     let lower = question.to_ascii_lowercase();
-    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
     let asks_place = words.contains(&"where")
-        || words.windows(2).any(|w| matches!(w[0], "which" | "what") && PLACES.contains(&w[1]));
+        || words
+            .windows(2)
+            .any(|w| matches!(w[0], "which" | "what") && PLACES.contains(&w[1]));
     if !asks_place {
         return Vec::new();
     }
@@ -724,8 +838,16 @@ fn walk_until<'a>(
         if d >= max_depth {
             continue;
         }
-        for edge in graph.incident_edges(&curr).into_iter().filter(|e| allowed(e)) {
-            let next = if edge.from == curr { &edge.to } else { &edge.from };
+        for edge in graph
+            .incident_edges(&curr)
+            .into_iter()
+            .filter(|e| allowed(e))
+        {
+            let next = if edge.from == curr {
+                &edge.to
+            } else {
+                &edge.from
+            };
             if visited.insert(next.clone()) {
                 parent.insert(next.clone(), (curr.clone(), edge));
                 depth_map.insert(next.clone(), d + 1);
@@ -795,7 +917,10 @@ fn build_path_trace(
     }
 
     let answer = if sentences_out.is_empty() {
-        format!("{} and {} refer to the same entity.", start_label, goal_label)
+        format!(
+            "{} and {} refer to the same entity.",
+            start_label, goal_label
+        )
     } else {
         format!(
             "To connect {} to {}: {}",
@@ -867,9 +992,15 @@ fn build_facts_trace(graph: &Graph, edges: &[&Edge], raw_query: &str) -> QueryTr
     }
 
     let answer = if is_keyword_query {
-        format!("Summary for \"{}\":
-{}", raw_query.trim(), statements.join("
-"))
+        format!(
+            "Summary for \"{}\":
+{}",
+            raw_query.trim(),
+            statements.join(
+                "
+"
+            )
+        )
     } else {
         statements.join(" ")
     };
@@ -924,7 +1055,10 @@ fn score_node(node: &Node, q_lower: &str, tokens: &[String]) -> usize {
     for tok in tokens {
         if label_tokens.iter().any(|lt| lt == tok) {
             score += 15;
-        } else if label_tokens.iter().any(|lt| lt.starts_with(tok) || lt.contains(tok)) {
+        } else if label_tokens
+            .iter()
+            .any(|lt| lt.starts_with(tok) || lt.contains(tok))
+        {
             score += 8;
         } else if node
             .kind
@@ -938,7 +1072,9 @@ fn score_node(node: &Node, q_lower: &str, tokens: &[String]) -> usize {
 }
 
 fn score_edge(graph: &Graph, edge: &Edge, q_lower: &str, tokens: &[String]) -> usize {
-    const BANNED: &[&str] = &["what", "who", "where", "when", "why", "how", "which", "to", "on", "in", "for", "with"];
+    const BANNED: &[&str] = &[
+        "what", "who", "where", "when", "why", "how", "which", "to", "on", "in", "for", "with",
+    ];
     let rel_lower = edge.relation.to_ascii_lowercase().replace('_', " ");
     let src_label = node_label(graph, &edge.from).to_ascii_lowercase();
     let tgt_label = node_label(graph, &edge.to).to_ascii_lowercase();
@@ -1000,7 +1136,14 @@ fn score_candidate_edge(
         }
         if matches!(
             edge.relation.as_str(),
-            "CONCEIVED" | "CREATED" | "FOUNDED" | "BUILT" | "DESIGNED" | "DEVELOPED" | "AUTHORED" | "WROTE"
+            "CONCEIVED"
+                | "CREATED"
+                | "FOUNDED"
+                | "BUILT"
+                | "DESIGNED"
+                | "DEVELOPED"
+                | "AUTHORED"
+                | "WROTE"
         ) {
             score += 12;
         }
@@ -1021,7 +1164,10 @@ fn score_candidate_edge(
     }
 
     if intent.asks_where {
-        if matches!(edge.relation.as_str(), "LOCATED_IN" | "BASED_IN" | "LIVES_IN") {
+        if matches!(
+            edge.relation.as_str(),
+            "LOCATED_IN" | "BASED_IN" | "LIVES_IN"
+        ) {
             score += 25;
         }
         if let Some(tgt) = graph.find_node(&edge.to) {
@@ -1048,9 +1194,41 @@ fn score_candidate_edge(
 
 fn query_tokens(q: &str) -> Vec<String> {
     const STOPWORDS: &[&str] = &[
-        "who", "what", "where", "when", "why", "how", "is", "are", "was", "were", "do", "does",
-        "did", "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "by", "for", "with",
-        "between", "tell", "me", "about", "find", "show", "explain", "relate", "connected",
+        "who",
+        "what",
+        "where",
+        "when",
+        "why",
+        "how",
+        "is",
+        "are",
+        "was",
+        "were",
+        "do",
+        "does",
+        "did",
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "of",
+        "to",
+        "in",
+        "on",
+        "at",
+        "by",
+        "for",
+        "with",
+        "between",
+        "tell",
+        "me",
+        "about",
+        "find",
+        "show",
+        "explain",
+        "relate",
+        "connected",
     ];
     let base: Vec<String> = q
         .to_ascii_lowercase()
@@ -1060,10 +1238,34 @@ fn query_tokens(q: &str) -> Vec<String> {
         .collect();
 
     const SYNONYM_GROUPS: &[&[&str]] = &[
-        &["conceived", "created", "built", "invented", "designed", "authored", "founded", "made"],
-        &["engine", "system", "tool", "application", "mapper", "prototype", "service"],
+        &[
+            "conceived",
+            "created",
+            "built",
+            "invented",
+            "designed",
+            "authored",
+            "founded",
+            "made",
+        ],
+        &[
+            "engine",
+            "system",
+            "tool",
+            "application",
+            "mapper",
+            "prototype",
+            "service",
+        ],
         &["limitation", "problem", "issue", "challenge", "weakness"],
-        &["company", "organization", "labs", "firm", "team", "enterprise"],
+        &[
+            "company",
+            "organization",
+            "labs",
+            "firm",
+            "team",
+            "enterprise",
+        ],
         &["located", "based", "lives", "city", "headquartered"],
     ];
 
@@ -1139,9 +1341,24 @@ mod tests {
         let doc2 = "Jane Doe founded Meridian Labs in Boston.";
         let doc3 = "Meridian Labs builds local reasoning engines.";
 
-        graph.upsert_document_data("doc-1", "Origins", doc1, extract_graph_data_with_doc(doc1, "doc-1", 1));
-        graph.upsert_document_data("doc-2", "Team", doc2, extract_graph_data_with_doc(doc2, "doc-2", 1));
-        graph.upsert_document_data("doc-3", "Products", doc3, extract_graph_data_with_doc(doc3, "doc-3", 1));
+        graph.upsert_document_data(
+            "doc-1",
+            "Origins",
+            doc1,
+            extract_graph_data_with_doc(doc1, "doc-1", 1),
+        );
+        graph.upsert_document_data(
+            "doc-2",
+            "Team",
+            doc2,
+            extract_graph_data_with_doc(doc2, "doc-2", 1),
+        );
+        graph.upsert_document_data(
+            "doc-3",
+            "Products",
+            doc3,
+            extract_graph_data_with_doc(doc3, "doc-3", 1),
+        );
 
         let trace = query_knowledge_graph(&graph, "How is Knowledge Mapper connected to Boston?")
             .expect("path should be found across docs");
@@ -1164,7 +1381,9 @@ mod tests {
         let mut graph = Graph::new();
         let doc = "The Heron Telescope uses the Glasswing Mirror.\nFerrule Workshop manufactured the Glasswing Mirror.\nFerrule Workshop is located in Tovenport.";
         graph.upsert_document_data("d", "d", doc, extract_graph_data_with_doc(doc, "d", 1));
-        let trace = query_knowledge_graph(&graph, "Which town made the mirror in the Heron Telescope?").unwrap();
+        let trace =
+            query_knowledge_graph(&graph, "Which town made the mirror in the Heron Telescope?")
+                .unwrap();
         assert!(trace.answer.contains("Tovenport"), "{}", trace.answer);
         assert!(trace.trace_path.iter().any(|s| s.line == 3));
     }
@@ -1208,10 +1427,12 @@ mod tests {
         });
 
         // Query asking about Mac OS must target Mac OS, ignoring 'What', and report zero relations truthfully
-        let res = query_knowledge_graph(&graph, "What connects to Mac OS?").expect("query should succeed");
+        let res = query_knowledge_graph(&graph, "What connects to Mac OS?")
+            .expect("query should succeed");
         assert!(res.answer.contains("Mac OS"));
-        assert!(res.answer.contains("no connecting relationships were documented"));
+        assert!(res
+            .answer
+            .contains("no connecting relationships were documented"));
         assert!(!res.answer.contains("What owns"));
     }
-
 }
