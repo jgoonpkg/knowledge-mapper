@@ -1,0 +1,199 @@
+import SwiftUI
+import CognitiveMediatorCore
+import CognitiveMediatorLogic
+
+/// Far enough out to see a graph of a few thousand nodes at once.
+let minCanvasScale: CGFloat = 0.06
+let maxCanvasScale: CGFloat = 3.5
+
+/// Draws the graph. Size and strength say how connected a node is; colour is kept for hubs and focus.
+/// `Animatable`, so zooming and panning to something glides there.
+struct GraphDrawing: View, Animatable {
+    let nodes: [NodeBridge]
+    let edges: [EdgeBridge]
+    let positions: [String: CGPoint]
+    let index: GraphIndex
+    var scale: CGFloat
+    var offset: CGSize
+    /// The uncovered area's corner and size, in the edge-to-edge canvas.
+    let origin: CGPoint
+    let viewSize: CGSize
+    let selectedID: String?
+    let hoveredID: String?
+    /// The nodes in focus; everything else recedes. Nil when nothing is in focus.
+    let lit: Set<String>?
+    /// Named at any zoom and on top of everything else, most important first.
+    let named: [String]
+    /// The answer's connections as "source\ntarget" labels, or nil when no answer is on show.
+    let path: Set<String>?
+
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(scale, AnimatablePair(offset.width, offset.height)) }
+        set {
+            scale = newValue.first
+            offset = CGSize(width: newValue.second.first, height: newValue.second.second)
+        }
+    }
+
+    /// Radius in the graph, and the smallest it gets on screen.
+    private func radius(level: Int) -> CGFloat {
+        let size: (graph: CGFloat, screen: CGFloat) = level == 3 ? (13, 6) : level == 2 ? (8, 3.5) : (4.5, 1.8)
+        return max(size.graph, size.screen / scale)
+    }
+
+    private func color(level: Int) -> Color {
+        if level == 3 { return .accentColor }
+        return level == 2 ? .accentColor.opacity(0.55) : .primary.opacity(0.32)
+    }
+
+    /// Names appear from the hubs down as you zoom in. A small graph shows them all.
+    private func showsName(level: Int) -> Bool {
+        if nodes.count <= 60 { return scale > 0.3 }
+        return scale > (level == 1 ? 0.8 : 0.45)
+    }
+
+    var body: some View {
+        let shownIDs = Set(nodes.map(\.id))
+        let labels = Dictionary(nodes.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        let onTop = Set(named)
+
+        Canvas { context, size in
+            let scale = max(self.scale, minCanvasScale)
+            let center = CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
+            context.translateBy(x: origin.x + center.x + offset.width, y: origin.y + center.y + offset.height)
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -center.x, y: -center.y)
+
+            let view = CGRect(
+                x: center.x - (origin.x + center.x + offset.width) / scale,
+                y: center.y - (origin.y + center.y + offset.height) / scale,
+                width: size.width / scale, height: size.height / scale
+            )
+            drawGrid(in: view, context)
+
+            var focused: [(path: Path, middle: CGPoint, relation: String)] = []
+            for edge in edges {
+                guard shownIDs.contains(edge.from), shownIDs.contains(edge.to),
+                      let from = positions[edge.from], let to = positions[edge.to] else { continue }
+                // A gentle arc; longer lines bow further, so they don't pile up on one another.
+                let bow = CGSize(width: -(to.y - from.y) * 0.12, height: (to.x - from.x) * 0.12)
+                let middle = CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2)
+                let line = Path { p in
+                    p.move(to: from)
+                    p.addQuadCurve(to: to, control: CGPoint(x: middle.x + bow.width, y: middle.y + bow.height))
+                }
+                if isFocused(edge, labels) {
+                    focused.append((line, CGPoint(x: middle.x + bow.width / 2, y: middle.y + bow.height / 2), edge.relation))
+                    continue
+                }
+                let isHovered = lit == nil && hoveredID != nil && (edge.from == hoveredID || edge.to == hoveredID)
+                let isLit = lit.map { $0.contains(edge.from) && $0.contains(edge.to) && selectedID == nil && path == nil } ?? true
+                let shade = isHovered ? Color.accentColor.opacity(0.6) : .primary.opacity(isLit ? 0.13 : 0.05)
+                context.stroke(line, with: .color(shade), lineWidth: max(1, 0.5 / scale))
+            }
+            for edge in focused {
+                context.stroke(edge.path, with: .color(.accentColor), style: StrokeStyle(lineWidth: max(2, 1.5 / scale), lineCap: .round))
+            }
+
+            // Only draw what is on screen; a large manual has thousands of nodes.
+            let visible = view.insetBy(dx: -200, dy: -40)
+            for node in nodes {
+                guard let at = positions[node.id], visible.contains(at) else { continue }
+                let level = index.level(node.id)
+                let isLit = lit?.contains(node.id) ?? true
+                draw(node.id, level: level, at: at, isLit: isLit, context)
+                if showsName(level: level) && isLit && !onTop.contains(node.id) {
+                    let name = Text(node.label).font(.system(size: 10, weight: level == 1 ? .regular : .medium))
+                        .foregroundStyle(level == 1 ? .secondary : .primary)
+                    context.draw(name, at: CGPoint(x: at.x, y: at.y + radius(level: level) + 9), anchor: .center)
+                }
+            }
+
+            var used: [CGRect] = []
+            if lit == nil && !showsName(level: 3) { nameHubs(visible, &used, context) }
+            nameFocus(labels, visible, &used, context)
+            if focused.count <= 12 && scale > 0.6 {
+                for edge in focused { nameLine(edge.relation, at: edge.middle, &used, context) }
+            }
+        }
+    }
+
+    private func isFocused(_ edge: EdgeBridge, _ labels: [String: String]) -> Bool {
+        if let selectedID { return edge.from == selectedID || edge.to == selectedID }
+        guard let path, let from = labels[edge.from], let to = labels[edge.to] else { return false }
+        return path.contains("\(from)\n\(to)")
+    }
+
+    private func drawGrid(in view: CGRect, _ context: GraphicsContext) {
+        // Dots keep the same size on screen at any zoom.
+        let dot = 0.75 / scale
+        var grid = Path()
+        for at in dotGrid(in: view, scale: scale) {
+            grid.addEllipse(in: CGRect(x: at.x - dot, y: at.y - dot, width: dot * 2, height: dot * 2))
+        }
+        context.fill(grid, with: .color(.primary.opacity(0.07)))
+    }
+
+    private func draw(_ id: String, level: Int, at: CGPoint, isLit: Bool, _ context: GraphicsContext) {
+        let isInFocus = lit != nil && isLit
+        let radius = isInFocus ? max(self.radius(level: level), 7) : self.radius(level: level)
+        let disc = Path(ellipseIn: CGRect(x: at.x - radius, y: at.y - radius, width: radius * 2, height: radius * 2))
+        // Opaque underneath, so lines do not show through.
+        context.fill(disc, with: .color(Color(nsColor: .windowBackgroundColor)))
+        let shade = isInFocus && (selectedID != nil || path != nil) ? Color.accentColor : color(level: level)
+        context.fill(disc, with: .color(shade.opacity(isLit ? 1 : 0.2)))
+        if id == selectedID || id == hoveredID {
+            let gap = 4 / scale
+            let ring = CGRect(x: at.x - radius - gap, y: at.y - radius - gap, width: (radius + gap) * 2, height: (radius + gap) * 2)
+            context.stroke(Path(ellipseIn: ring), with: .color(.accentColor), lineWidth: 2 / scale)
+        }
+    }
+
+    /// Names the nodes in focus, stepping aside where another name already is.
+    private func nameFocus(_ labels: [String: String], _ visible: CGRect, _ used: inout [CGRect], _ context: GraphicsContext) {
+        for id in named {
+            guard let at = positions[id], visible.contains(at), let label = labels[id] else { continue }
+            let isMain = id == selectedID
+            let points = isMain ? max(13, 13 / scale) : max(10, 11 / scale)
+            let text = context.resolve(Text(label).font(.system(size: points, weight: isMain ? .semibold : .medium)).foregroundStyle(.primary))
+            let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
+            let gap = radius(level: index.level(id)) + 6 / scale + size.height / 2
+            // Below the dot, or above it or further down if another name is there.
+            let spots = [gap, -gap, gap + size.height, -gap - size.height].map {
+                CGRect(x: at.x - size.width / 2, y: at.y + $0 - size.height / 2, width: size.width, height: size.height)
+            }
+            let box = spots.first { spot in !used.contains { $0.intersects(spot) } } ?? spots[0]
+            used.append(box)
+            context.fill(Path(roundedRect: box.insetBy(dx: -3 / scale, dy: 0), cornerRadius: 4 / scale),
+                         with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.85)))
+            context.draw(text, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
+        }
+    }
+
+    /// Zoomed out, the other names are hidden; still name the hubs, at a readable size.
+    private func nameHubs(_ visible: CGRect, _ used: inout [CGRect], _ context: GraphicsContext) {
+        let hubs = nodes.filter { index.level($0.id) == 3 }
+            .sorted { index.rank[$0.id, default: .max] < index.rank[$1.id, default: .max] }
+            .prefix(20)
+        for node in hubs {
+            guard let at = positions[node.id], visible.contains(at) else { continue }
+            let text = context.resolve(Text(node.label).font(.system(size: 11 / scale, weight: .medium)).foregroundStyle(.primary))
+            let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
+            let box = CGRect(x: at.x - size.width / 2, y: at.y + radius(level: 3) + 4 / scale, width: size.width, height: size.height)
+            if used.contains(where: { $0.intersects(box) }) { continue }
+            used.append(box)
+            context.draw(text, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
+        }
+    }
+
+    private func nameLine(_ relation: String, at: CGPoint, _ used: inout [CGRect], _ context: GraphicsContext) {
+        let text = context.resolve(Text(relation).font(.system(size: max(9, 10 / scale))).foregroundStyle(.secondary))
+        let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
+        let box = CGRect(x: at.x - size.width / 2, y: at.y - size.height / 2, width: size.width, height: size.height)
+        if used.contains(where: { $0.intersects(box) }) { return }
+        used.append(box)
+        context.fill(Path(roundedRect: box.insetBy(dx: -4 / scale, dy: -1 / scale), cornerRadius: 4 / scale),
+                     with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+        context.draw(text, at: at, anchor: .center)
+    }
+}

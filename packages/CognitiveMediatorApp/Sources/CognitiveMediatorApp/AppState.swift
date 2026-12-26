@@ -2,6 +2,7 @@ import AppKit
 import PDFKit
 import Foundation
 import Combine
+import SwiftUI
 import UniformTypeIdentifiers
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
@@ -58,6 +59,16 @@ public struct RetrievalTrace: Codable {
     public let llmMs: Int
 }
 
+/// Something the menu bar asks of the graph, which lives in the view.
+enum CanvasCommand {
+    case zoomToFit, tidyUp
+}
+
+/// A deletion waiting for the user's yes.
+enum PendingClear {
+    case graph, history
+}
+
 public final class AppState: ObservableObject {
     /// The running query and what it has found, kept even while another thread is on screen.
     private var inFlight: (chatId: UUID?, sources: QuerySources)? = nil
@@ -71,7 +82,7 @@ public final class AppState: ObservableObject {
     @Published public var loadedDocuments: [StoredDocument] = []
     @Published public var selectedNode: NodeBridge? = nil
     @Published public var selectedEdge: EdgeBridge? = nil
-    @Published public var showInspector: Bool = true
+    @Published public var showInspector: Bool = false
 
     @Published public var currentQuery: String = ""
     @Published public var latestTrace: QueryTraceBridge? = nil
@@ -109,8 +120,12 @@ public final class AppState: ObservableObject {
     @Published public var canvasScale: CGFloat = 1.0
     @Published public var canvasOffset: CGSize = .zero
     @Published public var nodePositions: [String: CGPoint] = [:]
-    @Published public var selectedTab: AppTab = .graph
-    @Published public var showSettings: Bool = false
+    @Published var isChoosingFiles = false
+    @Published var isAddingText = false
+    @Published var pendingClear: PendingClear?
+    /// Counts up each time the ask bar should take the keyboard.
+    @Published var askFocusRequests = 0
+    let canvasCommands = PassthroughSubject<CanvasCommand, Never>()
     @Published public var appearanceMode: String = UserDefaults.standard.string(forKey: "cm_appearance") ?? "auto" {
         didSet { UserDefaults.standard.set(appearanceMode, forKey: "cm_appearance") }
     }
@@ -144,19 +159,22 @@ public final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(embedModelID, forKey: "cm_embed_model") }
     }
     @Published public var nodeFilter: String = ""
-    @Published public var selectedDocId: String? = nil
+    @Published public var selectedDocId: String? = nil {
+        didSet { updateScopedNodes() }
+    }
+    /// The nodes the chosen document mentions. Nil when every document is in scope.
+    private(set) var scopedNodeIDs: Set<String>?
 
     public var lastPanOffset: CGSize = .zero
     public var lastScale: CGFloat = 1.0
     public var dragStartPositions: [String: CGPoint] = [:]
     public var canvasSize: CGSize = CGSize(width: 800, height: 600)
-    public var isHoveringCanvas: Bool = false
     public var isDraggingNode: Bool = false
     public var scrollMonitor: Any? = nil
     public var panMonitor: Any? = nil
     public var panDragOrigin: CGPoint? = nil
-    /// The node the canvas is framing, until the user pans or zooms.
-    var framedNodeID: String? = nil
+    /// The nodes the canvas keeps in view, until the user pans or zooms.
+    var framedNodeIDs: [String] = []
     private let imports = SerialTaskQueue()
     /// Serial, so an older chunk cache never lands on top of a newer one.
     private let cacheQueue = DispatchQueue(label: "cm.chunk-cache", qos: .utility)
@@ -190,8 +208,15 @@ public final class AppState: ObservableObject {
             self.nodes = try engine.getNodes()
             self.edges = try engine.getEdges()
             self.graphIndex = GraphIndex(ids: nodes.map(\.id), edges: edges.map { (from: $0.from, to: $0.to) })
+            updateScopedNodes()
         } catch {
             print("Failed to refresh graph: \(error)")
+        }
+    }
+
+    private func updateScopedNodes() {
+        scopedNodeIDs = selectedDocId.map { id in
+            Set(nodes.filter { $0.attributions.contains { $0.docId == id } }.map(\.id))
         }
     }
 
@@ -230,6 +255,8 @@ public final class AppState: ObservableObject {
             }
             await self.ingestText(docId: docId, title: finalTitle, content: content, extracted: summary, noteSuffix: suffix)
         }
+        ingestedTitle = ""
+        ingestedContent = ""
     }
 
     @MainActor
@@ -381,7 +408,6 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func ingestFile(url: URL) {
-        self.selectedTab = .graph
         let runAI = self.useAIExtract
         enqueueImport("Reading \(url.lastPathComponent)...") {
             await self.importFile(url, runAI: runAI)
@@ -444,11 +470,6 @@ public final class AppState: ObservableObject {
                 }
             }
 
-            self.ingestedTitle = title
-            // Keep SwiftUI preview bounded so 700-page PDFs never freeze the text editor
-            self.ingestedContent = rawText.count > 20_000
-                ? String(rawText.prefix(20_000)) + "\n\n[Preview truncated — full document indexed for search]"
-                : rawText
             await self.ingestText(docId: docId, title: title, content: rawText, extracted: summary, sourcePath: url.path, noteSuffix: suffix, reindexing: reindexing)
         } catch {
             self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
@@ -524,10 +545,16 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Shows one document's part of the graph, or all of it, and puts away any open answer.
     @MainActor
-    public func selectDocument(docId: String) {
-        self.selectedNode = nil
-        self.selectedDocId = (self.selectedDocId == docId) ? nil : docId
+    func showDocument(_ docId: String?) {
+        clearChat()
+        latestTrace = nil
+        selectedNode = nil
+        showInspector = false
+        selectedDocId = docId
+        // Few enough to read at once; a long document's best-connected nodes come first.
+        frame(scopedNodeIDs.map { ids in Array(graphIndex.ranked.lazy.filter(ids.contains).prefix(40)) } ?? [])
     }
 
     private nonisolated static func builtEngine(_ documents: [StoredDocument]) -> (KnowledgeGraphEngine, failure: String?) {
@@ -608,11 +635,10 @@ public final class AppState: ObservableObject {
         self.selectedNode = nil
         self.selectedEdge = nil
         self.latestTrace = nil
-        self.queryError = nil
-        self.aiSynthesizedAnswer = nil
-        self.aiAnswerNote = nil
-        self.latestSemanticExcerpts = []
-        self.chatMessages = []
+        self.selectedDocId = nil
+        self.showInspector = false
+        self.clearChat()
+        self.framedNodeIDs = []
         self.canvasScale = 1.0
         self.canvasOffset = .zero
         self.lastScale = 1.0
@@ -880,7 +906,8 @@ public final class AppState: ObservableObject {
     @MainActor
     public func selectChat(id: UUID) {
         guard let session = self.chatSessions.first(where: { $0.id == id }) else { return }
-        self.selectedTab = .query
+        self.selectedNode = nil
+        self.showInspector = true
         // Already on screen: reloading would only drop what is showing.
         guard session.id != self.activeChatId else { return }
         self.activeChatId = session.id
@@ -893,6 +920,7 @@ public final class AppState: ObservableObject {
         } else {
             show(queryTurns(session.messages).last?.answer?.sources ?? QuerySources())
         }
+        frame(latestTrace?.matchedNodes ?? [])
     }
 
     @MainActor
@@ -900,7 +928,7 @@ public final class AppState: ObservableObject {
         self.chatSessions.removeAll { $0.id == id }
         saveChats()
         if self.activeChatId == id {
-            clearChat()
+            closeAnswer()
         }
     }
 
@@ -910,7 +938,15 @@ public final class AppState: ObservableObject {
         // Queued behind earlier saves, so none of them brings the file back.
         let url = chatsCacheURL
         cacheQueue.async { try? FileManager.default.removeItem(at: url) }
+        closeAnswer()
+    }
+
+    /// Puts the open answer away, leaving a selected node on screen.
+    @MainActor
+    private func closeAnswer() {
         clearChat()
+        latestTrace = nil
+        if selectedNode == nil { showInspector = false }
     }
 
     @MainActor
@@ -983,7 +1019,6 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func executeQuery() {
-        if self.selectedTab == .ingest { self.selectedTab = .query }
         let q = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isQuerying else { return }
 
@@ -995,6 +1030,8 @@ public final class AppState: ObservableObject {
         self.syncActiveChat(titleHint: q)
         self.currentQuery = ""
         self.isQuerying = true
+        self.selectedNode = nil
+        self.showInspector = true
         self.queryError = nil
         self.aiSynthesizedAnswer = nil
         self.aiAnswerNote = nil
@@ -1007,10 +1044,7 @@ public final class AppState: ObservableObject {
         do {
             let trace = try engine.query(question: q)
             self.latestTrace = trace
-            if let firstNodeId = trace.matchedNodes.first {
-                self.selectedNode = self.nodes.first(where: { $0.id == firstNodeId })
-            }
-            self.zoomToFitMatchedNodes()
+            self.frame(trace.matchedNodes)
             triples = documented(trace.matchedTriples).map { "\($0.source) -\($0.relation)-> \($0.target)" }
             spans = evidenceSpans(trace.tracePath)
             if !useAIExtract {
@@ -1576,7 +1610,7 @@ public final class AppState: ObservableObject {
 
         if contextParts.isEmpty {
             await recordTrace(llmMs: 0)
-            return ("Not enough context in your loaded documents to answer that. Try dropping a relevant document or pasting text in Document Studio.", "No matching graph or document context")
+            return ("Not enough context in your loaded documents to answer that. Try adding a document that covers it.", "No matching graph or document context")
         }
 
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
@@ -1674,8 +1708,10 @@ public final class AppState: ObservableObject {
     public func startNewQuery() {
         clearChat()
         latestTrace = nil
+        selectedNode = nil
+        showInspector = false
         currentQuery = ""
-        selectedTab = .query
+        askFocusRequests += 1
     }
 
     struct Connection: Identifiable {
@@ -1707,50 +1743,36 @@ public final class AppState: ObservableObject {
     @MainActor
     func jump(to node: NodeBridge) {
         selectedNode = node
-        framedNodeID = node.id
-        frameSelection()
+        showInspector = true
+        frame([node.id] + (graphIndex.neighbours[node.id] ?? []))
     }
 
-    /// Run again whenever the layout or the canvas size changes, as when the inspector opens.
+    /// Back to the open answer, or to the bare graph when there is none.
     @MainActor
-    func frameSelection() {
-        guard let id = framedNodeID, id == selectedNode?.id, let point = nodePositions[id] else { return }
-        let points = [point] + (graphIndex.neighbours[id] ?? []).compactMap { nodePositions[$0] }
+    func deselectNode() {
+        selectedNode = nil
+        if chatMessages.isEmpty { showInspector = false }
+        frame(latestTrace?.matchedNodes ?? [])
+    }
+
+    /// Keeps these nodes in view until the user moves the canvas. With none, the view stays put.
+    @MainActor
+    func frame(_ ids: [String]) {
+        framedNodeIDs = ids
+        reframe()
+    }
+
+    /// Run again whenever the layout or the canvas size changes, as when the details pane opens.
+    @MainActor
+    func reframe() {
+        let points = framedNodeIDs.compactMap { nodePositions[$0] }
         guard let view = framing(points, in: canvasSize, current: canvasScale) else { return }
-        canvasScale = view.scale
+        withMotion {
+            canvasScale = view.scale
+            canvasOffset = view.offset
+        }
         lastScale = view.scale
-        canvasOffset = view.offset
         lastPanOffset = view.offset
-    }
-
-    @MainActor
-    public func zoomToFitMatchedNodes() {
-        guard let matched = latestTrace?.matchedNodes, !matched.isEmpty else { return }
-        let points = matched.compactMap { nodePositions[$0] }
-        guard !points.isEmpty, canvasSize.width > 100, canvasSize.height > 100 else { return }
-
-        let minX = points.map(\.x).min() ?? 0
-        let maxX = points.map(\.x).max() ?? 0
-        let minY = points.map(\.y).min() ?? 0
-        let maxY = points.map(\.y).max() ?? 0
-
-        let boxW = max(maxX - minX, 180)
-        let boxH = max(maxY - minY, 140)
-        let targetScale = max(0.6, min(1.8, min((canvasSize.width * 0.65) / boxW, (canvasSize.height * 0.65) / boxH)))
-
-        let midX = (minX + maxX) / 2
-        let midY = (minY + maxY) / 2
-        let viewMidX = canvasSize.width / 2
-        let viewMidY = canvasSize.height / 2
-
-        let offset = CGSize(
-            width: (viewMidX - midX) * targetScale,
-            height: (viewMidY - midY) * targetScale
-        )
-        self.canvasScale = targetScale
-        self.canvasOffset = offset
-        self.lastScale = targetScale
-        self.lastPanOffset = offset
     }
 
     private func autoDetectLocalAIIfNeeded() {
@@ -1816,5 +1838,15 @@ public final class AppState: ObservableObject {
         let reply = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 2))
         return serverHealth(status: (reply?.1 as? HTTPURLResponse)?.statusCode, body: reply?.0,
                             needsEmbedder: needsEmbedder, chosenModel: needsEmbedder ? embedModelID : "")
+    }
+}
+
+/// Animates a change, unless the user has asked macOS for less motion.
+@MainActor
+func withMotion(_ change: () -> Void) {
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        change()
+    } else {
+        withAnimation(.smooth(duration: 0.45), change)
     }
 }

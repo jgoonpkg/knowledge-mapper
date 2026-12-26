@@ -182,4 +182,53 @@ final class AppStateTests: XCTestCase {
         XCTAssertFalse(store.contains("Omega"))
         XCTAssertTrue(store.contains("Globex"))
     }
+
+    private func makeLibrary() async throws -> AppState {
+        let state = await makeState()
+        state.ingestFile(url: try file("one.txt", "Zeta Labs acquired Omega Works."))
+        state.ingestFile(url: try file("two.txt", "Alice Smith founded Globex."))
+        await wait { state.loadedDocuments.count == 2 && !state.isIngesting }
+        return state
+    }
+
+    func testChoosingADocumentLightsUpOnlyItsNodes() async throws {
+        let state = try await makeLibrary()
+        XCTAssertNil(state.scopedNodeIDs)
+        state.showDocument("file-one.txt")
+        let lit = state.nodes.filter { state.scopedNodeIDs?.contains($0.id) == true }.map(\.label)
+        XCTAssertTrue(lit.contains("Omega Works"))
+        XCTAssertFalse(lit.contains("Globex"))
+        state.showDocument(nil)
+        XCTAssertNil(state.scopedNodeIDs)
+    }
+
+    func testAskingOpensTheAnswerAndANodeLeadsBackToIt() async throws {
+        let state = try await makeLibrary()
+        XCTAssertFalse(state.showInspector)
+        state.currentQuery = "Omega Works"
+        state.executeQuery()
+        XCTAssertTrue(state.showInspector)
+        XCTAssertNil(state.selectedNode)
+        XCTAssertFalse(state.latestTrace?.matchedNodes.isEmpty ?? true)
+
+        state.jump(to: try XCTUnwrap(state.nodes.first))
+        XCTAssertNotNil(state.selectedNode)
+        state.deselectNode()
+        XCTAssertNil(state.selectedNode)
+        XCTAssertTrue(state.showInspector, "the answer should still be open")
+
+        state.startNewQuery()
+        XCTAssertFalse(state.showInspector)
+        XCTAssertNil(state.latestTrace)
+    }
+
+    func testClearingTheLibraryKeepsSavedQuestions() async throws {
+        let state = try await makeLibrary()
+        state.currentQuery = "Omega Works"
+        state.executeQuery()
+        state.clearGraph()
+        state.currentQuery = "Globex"
+        state.executeQuery()
+        XCTAssertTrue(state.chatSessions.contains { $0.messages.first?.text == "Omega Works" })
+    }
 }

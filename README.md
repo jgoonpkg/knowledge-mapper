@@ -39,20 +39,20 @@ open target/release/CognitiveMediator.app
 
 ### Using the App
 
-- **Document Studio:** Drag and drop PDFs or text files (or paste text) to extract entities and relations into the graph.
-- **Graph Explorer:** Pan and zoom the canvas, drag nodes, filter entities live, inspect source line attributions, and switch Auto/Light/Dark in Settings. Unconnected nodes are hidden by default (the filter still finds them).
-- **Cognitive Trace:** Run queries across your loaded documents to inspect matched graph triples, deterministic evidence spans, and optional grounded synthesis (with **Copy Markdown**).
-- **Clear:** Choose whether to clear only the app's documents, or everything including documents added through MCP.
-- **Save & Open:** Workspaces autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened via `Cmd+S` / `Cmd+O`.
+- **Add documents:** Drop PDFs or text files anywhere on the window, or use **+** to choose files or paste text.
+- **Explore the graph:** Scroll to pan, pinch (or turn a mouse wheel) to zoom, and drag dots to move them. Click a dot to see its connections and the passages that mention it. Pick a document in the sidebar to light up its part of the graph. Unconnected items are hidden by default (**Find in Graph** still finds them).
+- **Ask:** Type in the bar at the bottom. The answer opens beside the graph with its sources, and the connections it rests on light up. The menu at the left of the bar limits a question to one document; **sparkles** turns local AI on or off.
+- **Clear:** **File → Clear Library…** clears only the app's documents, or everything including documents added through MCP.
+- **Save & Open:** Libraries autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened with `Cmd+S` / `Cmd+O`.
 
 ## Optional Local AI Setup
 
 1. Start any OpenAI-compatible server (for example, MLX, Ollama, LM Studio, or `llama.cpp`).
-2. Open **Settings** (gear icon) in the toolbar and set the OpenAI-compatible endpoints (common local servers are detected on first run):
+2. Open **Settings → Local AI** (`Cmd+,`) and set the OpenAI-compatible endpoints (common local servers are detected on first run):
    - **Chat Endpoint:** Main LLM for grounded synthesis (`POST /v1/chat/completions`).
    - **Embedding Endpoint:** Semantic chunk indexing and retrieval (`POST /v1/embeddings`).
    - **Router Endpoint *(optional)*:** Lightweight model for soft document-prior routing when titles aren't matched directly (under **Advanced**; leave blank if unused).
-3. Click **Test Connection** (and **Test Router** if configured), then switch **Query Mode** to **Deterministic + Local AI** (or toggle **AI** in the top bar).
+3. Click **Test**, then turn on **Answer with local AI** (or click **sparkles** in the ask bar).
 
 ## Built-in MCP Server
 
@@ -60,7 +60,7 @@ The `knowledge-mapper` binary includes a standalone MCP stdio server with zero e
 
 The server and the app share `~/.knowledge_mapper/graph.json`. The app merges its own documents into that file and keeps the ones added through MCP, although they do not appear in the app. For a document both have loaded, the app's copy wins.
 
-Open **Settings** and click **Copy MCP Config** to copy a ready-to-paste configuration pointing to your detected binary (falling back to `"knowledge-mapper"` if not found in standard paths). Paste it into any MCP client:
+Open **Settings → Connections** and click **Copy** to copy a ready-to-paste configuration pointing to your detected binary (falling back to `"knowledge-mapper"` if not found in standard paths). Paste it into any MCP client:
 
 ```json
 {

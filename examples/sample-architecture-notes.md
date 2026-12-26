@@ -1,6 +1,6 @@
 # Atlas Field Research — Sample Notes
 
-Drop this file into **Document Studio** (or drag it onto the window) to test entity extraction, interactive graph exploration, and deterministic evidence traces with zero local AI setup.
+Drag this file onto the window to test entity extraction, interactive graph exploration, and deterministic evidence traces with zero local AI setup.
 
 ## Team & Roles
 
