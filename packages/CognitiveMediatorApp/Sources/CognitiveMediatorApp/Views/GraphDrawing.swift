@@ -85,7 +85,7 @@ struct GraphDrawing: View, Animatable {
                 }
                 let isHovered = lit == nil && hoveredID != nil && (edge.from == hoveredID || edge.to == hoveredID)
                 let isLit = lit.map { $0.contains(edge.from) && $0.contains(edge.to) && selectedID == nil && path == nil } ?? true
-                let shade = isHovered ? Color.accentColor.opacity(0.6) : .primary.opacity(isLit ? 0.13 : 0.05)
+                let shade = isHovered ? Color.accentColor.opacity(0.6) : .primary.opacity(isLit ? 0.2 : 0.06)
                 context.stroke(line, with: .color(shade), lineWidth: max(1, 0.5 / scale))
             }
             for edge in focused {
@@ -171,9 +171,15 @@ struct GraphDrawing: View, Animatable {
             let name = shortName(node.label)
             // Close enough to tell whether it fits, and far cheaper than measuring every name.
             let size = CGSize(width: CGFloat(name.count) * points * 0.56, height: points * 1.3)
-            let box = CGRect(x: at.x - size.width / 2, y: at.y + radius(level: level) + 3 / scale, width: size.width, height: size.height)
-            if used.contains(where: { $0.intersects(box) }) { continue }
+            // Below the dot, or above it if another name is there.
+            let gap = radius(level: level) + 3 / scale
+            let spots = [at.y + gap, at.y - gap - size.height].map {
+                CGRect(x: at.x - size.width / 2, y: $0, width: size.width, height: size.height)
+            }
+            guard let box = spots.first(where: { spot in !used.contains { $0.intersects(spot) } }) else { continue }
             used.append(box)
+            // Lines pass behind the name, not through it.
+            context.fill(Path(roundedRect: box, cornerRadius: 4 / scale), with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.75)))
             let text = Text(name).font(.system(size: points, weight: level == 1 ? .regular : .medium))
                 .foregroundStyle(level == 1 ? .secondary : .primary)
             context.draw(text, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)

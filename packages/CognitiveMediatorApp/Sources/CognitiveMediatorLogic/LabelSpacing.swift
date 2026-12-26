@@ -34,8 +34,8 @@ public func clustered(_ seeds: [CGPoint], links: [(Int, Int)], pinned: Set<Int> 
         let reach = ideal * CGFloat(rounds - round) / CGFloat(rounds)
         for i in points.indices where !pinned.contains(i) {
             // A pull to the middle keeps separate groups near one another. Weaker sideways, as windows are wide.
-            let dx = push[i].width + (center.x - points[i].x) * 0.9
-            let dy = push[i].height + (center.y - points[i].y) * 1.9
+            let dx = push[i].width + (center.x - points[i].x) * 1.1
+            let dy = push[i].height + (center.y - points[i].y) * 1.6
             let length = max(hypot(dx, dy), 0.01)
             points[i].x += dx / length * min(length, reach)
             points[i].y += dy / length * min(length, reach)
