@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import CognitiveMediatorLogic
 
 final class LabelSpacingTests: XCTestCase {
@@ -105,7 +106,8 @@ final class LabelSpacingTests: XCTestCase {
 
     /// A star: one hub per entry, with that many leaves of its own.
     private func stars(_ sizes: [Int]) -> GraphIndex {
-        var ids: [String] = [], pairs: [(String, String)] = []
+        var ids: [String] = []
+        var pairs: [(String, String)] = []
         for (n, size) in sizes.enumerated() {
             ids.append("hub\(n)")
             for leaf in 0..<size {

@@ -1,6 +1,7 @@
-import XCTest
-@testable import CognitiveMediatorApp
 import CognitiveMediatorCore
+import XCTest
+
+@testable import CognitiveMediatorApp
 @testable import CognitiveMediatorLogic
 
 final class PresentationTests: XCTestCase {

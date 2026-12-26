@@ -1,5 +1,5 @@
-import Foundation
 import CognitiveMediatorCore
+import Foundation
 
 @main
 struct CognitiveMediatorCLI {

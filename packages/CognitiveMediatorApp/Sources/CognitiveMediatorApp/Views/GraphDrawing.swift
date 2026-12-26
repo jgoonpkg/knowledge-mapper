@@ -1,6 +1,6 @@
-import SwiftUI
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import SwiftUI
 
 /// Far enough out to see a graph of a few thousand nodes at once.
 let minCanvasScale: CGFloat = 0.06

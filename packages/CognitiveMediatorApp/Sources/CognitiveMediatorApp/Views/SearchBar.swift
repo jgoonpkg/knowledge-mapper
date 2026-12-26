@@ -1,14 +1,14 @@
-import SwiftUI
 import CognitiveMediatorLogic
+import SwiftUI
 
 extension Glass {
     /// Frosted enough that names in the graph do not show through the text on it.
     static var readable: Glass { .regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.35)) }
 }
 
-private extension View {
+extension View {
     /// Keeps the edge visible where frosted glass sits on a plain background.
-    func glassEdge(_ shape: some InsettableShape) -> some View {
+    fileprivate func glassEdge(_ shape: some InsettableShape) -> some View {
         overlay { shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5).allowsHitTesting(false) }
     }
 }

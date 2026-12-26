@@ -1,7 +1,7 @@
 import CognitiveMediatorCore
 
 /// What an answer rested on, saved with it so a reopened query shows it again.
-struct QuerySources: Codable {
+struct QuerySources: Codable, Sendable {
     var excerpts: [SemanticExcerpt] = []
     var retrieval: RetrievalTrace? = nil
     var graph: SavedTrace? = nil

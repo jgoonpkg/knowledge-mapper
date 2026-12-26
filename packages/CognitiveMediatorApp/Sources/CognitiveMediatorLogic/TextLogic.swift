@@ -88,7 +88,9 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
 
 public func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {
     guard a.count == b.count, !a.isEmpty else { return -1 }
-    var dot: Float = 0, na: Float = 0, nb: Float = 0
+    var dot: Float = 0
+    var na: Float = 0
+    var nb: Float = 0
     for i in 0..<a.count {
         dot += a[i] * b[i]
         na += a[i] * a[i]
@@ -100,7 +102,9 @@ public func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {
 
 public func cosineSim(_ a: [Double], _ b: [Double]) -> Double {
     guard a.count == b.count, !a.isEmpty else { return -1 }
-    var dot = 0.0, na = 0.0, nb = 0.0
+    var dot = 0.0
+    var na = 0.0
+    var nb = 0.0
     for i in 0..<a.count {
         dot += a[i] * b[i]
         na += a[i] * a[i]

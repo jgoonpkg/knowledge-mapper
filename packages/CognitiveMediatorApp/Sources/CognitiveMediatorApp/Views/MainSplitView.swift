@@ -1,7 +1,7 @@
-import SwiftUI
-import UniformTypeIdentifiers
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import SwiftUI
+import UniformTypeIdentifiers
 
 /// The graph fills the window. One bar searches it, and answers open beside it.
 struct MainSplitView: View {

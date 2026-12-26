@@ -1,5 +1,5 @@
-import SwiftUI
 import CognitiveMediatorLogic
+import SwiftUI
 
 /// Documents choose what the graph shows; recent searches bring back their answers.
 struct LibrarySidebar: View {
@@ -20,8 +20,8 @@ struct LibrarySidebar: View {
             set: { item in
                 switch item {
                 case .everything: state.showDocument(nil)
-                case let .document(id): state.showDocument(id)
-                case let .search(id): state.selectChat(id: id)
+                case .document(let id): state.showDocument(id)
+                case .search(let id): state.selectChat(id: id)
                 case nil: break
                 }
             }

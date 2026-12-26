@@ -1,6 +1,6 @@
-import SwiftUI
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import SwiftUI
 
 /// One question and the answer now standing for it.
 struct QueryTurn: Identifiable {
@@ -205,17 +205,17 @@ struct MarkdownText: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(markdownBlocks(source).enumerated()), id: \.offset) { _, block in
                 switch block {
-                case let .heading(level, text):
+                case .heading(let level, let text):
                     Text(inline(text)).font(level <= 2 ? .title3.weight(.semibold) : .headline)
-                case let .paragraph(text):
+                case .paragraph(let text):
                     Text(inline(text))
-                case let .item(marker, depth, text):
+                case .item(let marker, let depth, let text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(marker).foregroundStyle(.secondary)
                         Text(inline(text))
                     }
                     .padding(.leading, CGFloat(depth) * 16)
-                case let .code(text):
+                case .code(let text):
                     Text(text)
                         .font(.callout.monospaced())
                         .padding(8)

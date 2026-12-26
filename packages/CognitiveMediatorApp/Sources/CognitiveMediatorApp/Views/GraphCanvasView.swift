@@ -1,7 +1,7 @@
 import AppKit
-import SwiftUI
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import SwiftUI
 
 struct GraphCanvasView: View {
     @ObservedObject var state: AppState
@@ -184,7 +184,7 @@ struct GraphCanvasView: View {
                     )
                     .onContinuousHover { phase in
                         var found: String?
-                        if case let .active(at) = phase, !state.isDraggingNode {
+                        if case .active(let at) = phase, !state.isDraggingNode {
                             let point = toCanvas(CGPoint(x: at.x - origin.x, y: at.y - origin.y), in: geo.size)
                             found = nearestNode(in: shown, to: point, maxDist: 14 / max(state.canvasScale, minCanvasScale))?.id
                         }
@@ -250,8 +250,14 @@ struct GraphCanvasView: View {
             }
             .background(Probe(view: regions.visible))
             .onDisappear {
-                if let monitor = state.scrollMonitor { NSEvent.removeMonitor(monitor); state.scrollMonitor = nil }
-                if let pan = state.panMonitor { NSEvent.removeMonitor(pan); state.panMonitor = nil }
+                if let monitor = state.scrollMonitor {
+                    NSEvent.removeMonitor(monitor)
+                    state.scrollMonitor = nil
+                }
+                if let pan = state.panMonitor {
+                    NSEvent.removeMonitor(pan)
+                    state.panMonitor = nil
+                }
             }
             .onAppear {
                 if state.scrollMonitor == nil {

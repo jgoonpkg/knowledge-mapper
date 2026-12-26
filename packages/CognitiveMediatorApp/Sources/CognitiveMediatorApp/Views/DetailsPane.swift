@@ -1,5 +1,5 @@
-import SwiftUI
 import CognitiveMediatorCore
+import SwiftUI
 
 /// Beside the graph: the selected node, or else the open answer.
 struct DetailsPane: View {

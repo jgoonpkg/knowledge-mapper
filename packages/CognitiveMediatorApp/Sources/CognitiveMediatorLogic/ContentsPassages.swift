@@ -1,6 +1,6 @@
+import CognitiveMediatorCore
 // Passages shaped like a table of contents or an index. Judged by layout only, never by wording.
 import Foundation
-import CognitiveMediatorCore
 
 /// True when most lines are entries of a contents list: page numbers after dot leaders or in a
 /// column, or numbered headings. Each kind only counts if its numbers run the way a contents

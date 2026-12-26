@@ -14,7 +14,8 @@ public func clustered(_ seeds: [CGPoint], links: [(Int, Int)], pinned: Set<Int> 
         for i in points.indices {
             // Placed nodes do not move, so what they do to each other does not matter.
             for j in (i + 1)..<points.count where !(isPinned[i] && isPinned[j]) {
-                var dx = points[i].x - points[j].x, dy = points[i].y - points[j].y
+                var dx = points[i].x - points[j].x
+                var dy = points[i].y - points[j].y
                 // Two in one spot part along a direction of their own.
                 if dx == 0 && dy == 0 { (dx, dy) = (CGFloat(i % 7) - 3.5, CGFloat(j % 5) - 2.5) }
                 let force = ideal * ideal / (dx * dx + dy * dy)
@@ -25,7 +26,8 @@ public func clustered(_ seeds: [CGPoint], links: [(Int, Int)], pinned: Set<Int> 
             }
         }
         for (a, b) in links {
-            let dx = points[a].x - points[b].x, dy = points[a].y - points[b].y
+            let dx = points[a].x - points[b].x
+            let dy = points[a].y - points[b].y
             let force = hypot(dx, dy) / ideal
             push[a].width -= dx * force
             push[a].height -= dy * force
@@ -106,7 +108,8 @@ public func spacedOut(_ boxes: [LabelBox], fixed: [String: CGPoint] = [:]) -> [S
         while placed == nil {
             var best = CGFloat.infinity
             func consider(_ dx: Int, _ dy: Int) {
-                let offX = CGFloat(dx) * step.width, offY = CGFloat(dy) * step.height
+                let offX = CGFloat(dx) * step.width
+                let offY = CGFloat(dy) * step.height
                 let distance = offX * offX + offY * offY
                 guard distance < best else { return }
                 let point = CGPoint(x: box.wanted.x + offX, y: box.wanted.y + offY)
@@ -163,7 +166,8 @@ public struct GraphIndex {
             links[edge.to, default: []].insert(edge.from)
         }
         ranked = ids.enumerated().sorted {
-            let a = links[$0.element]?.count ?? 0, b = links[$1.element]?.count ?? 0
+            let a = links[$0.element]?.count ?? 0
+            let b = links[$1.element]?.count ?? 0
             return a == b ? $0.offset < $1.offset : a > b
         }.map(\.element)
         rank = Dictionary(ranked.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })

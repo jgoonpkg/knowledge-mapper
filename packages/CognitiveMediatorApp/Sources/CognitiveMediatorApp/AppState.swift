@@ -1,20 +1,20 @@
 import AppKit
-import PDFKit
-import Foundation
-import Combine
-import SwiftUI
-import UniformTypeIdentifiers
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import Combine
+import Foundation
+import PDFKit
+import SwiftUI
+import UniformTypeIdentifiers
 
-public struct SemanticExcerpt: Codable, Identifiable {
+public struct SemanticExcerpt: Codable, Identifiable, Sendable {
     public let id: String
     public let docTitle: String
     public let page: Int?
     public let text: String
 }
 
-public struct ChatMessage: Codable, Identifiable {
+public struct ChatMessage: Codable, Identifiable, Sendable {
     public let id: UUID
     public let isUser: Bool
     public let text: String
@@ -24,7 +24,7 @@ public struct ChatMessage: Codable, Identifiable {
     var sources: QuerySources? = nil
 }
 
-public struct ChatSession: Codable, Identifiable {
+public struct ChatSession: Codable, Identifiable, Sendable {
     public let id: UUID
     public var title: String
     public let createdAt: Date
@@ -32,7 +32,7 @@ public struct ChatSession: Codable, Identifiable {
     public var messages: [ChatMessage]
 }
 
-public struct RetrievalDocScore: Codable, Identifiable {
+public struct RetrievalDocScore: Codable, Identifiable, Sendable {
     public var id: String { docId }
     public let docId: String
     public let docTitle: String
@@ -40,7 +40,7 @@ public struct RetrievalDocScore: Codable, Identifiable {
     public let keptCount: Int
 }
 
-public struct RetrievalTrace: Codable {
+public struct RetrievalTrace: Codable, Sendable {
     public let timestamp: String
     public let question: String
     public let embedStatus: String
@@ -1156,7 +1156,10 @@ public final class AppState: ObservableObject {
                     .map { "\($0.source) -\($0.relation)-> \($0.target)" }
                 sCopy = evidenceSpans(self.latestTrace?.tracePath.filter { versionIds.contains($0.docId) } ?? [])
             }
-            let scopedDocs = docs, scopedTriples = tCopy, scopedSpans = sCopy, versionScoped = !versionIds.isEmpty
+            let scopedDocs = docs
+            let scopedTriples = tCopy
+            let scopedSpans = sCopy
+            let versionScoped = !versionIds.isEmpty
             let chatId = self.activeChatId
             self.inFlight = (chatId, QuerySources(trace: self.latestTrace))
 
@@ -1508,7 +1511,8 @@ public final class AppState: ObservableObject {
             let demoted = demotedPassages(chunks)
             func rank(_ item: (Double, Int)) -> Double { item.0 - (demoted.contains(item.1) ? 0.05 : 0) }
             let ranked = sortedScored.sorted {
-                let a = $0.0 >= absoluteFloor, b = $1.0 >= absoluteFloor
+                let a = $0.0 >= absoluteFloor
+                let b = $1.0 >= absoluteFloor
                 return a == b ? rank($0) > rank($1) : a
             }
             if bypassGate {
@@ -1916,11 +1920,12 @@ public final class AppState: ObservableObject {
     /// Run again whenever the layout or the canvas size changes, as when the details pane opens.
     @MainActor
     func reframe() {
-        let placed = nodePositions, size = canvasSize
+        let placed = nodePositions
+        let size = canvasSize
         let points: [CGPoint]
         switch framing {
         case .everything: points = Array(nodePositions.values)
-        case let .nodes(ids): points = ids.compactMap { nodePositions[$0] }
+        case .nodes(let ids): points = ids.compactMap { nodePositions[$0] }
         case .free: return
         }
         guard let view = CognitiveMediatorLogic.framing(points, in: canvasSize, current: canvasScale) else { return }

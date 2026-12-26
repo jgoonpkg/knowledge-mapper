@@ -51,7 +51,7 @@ public func markdownBlocks(_ source: String) -> [MarkdownBlock] {
             let marker = raw.first?.isNumber == true ? raw : "•"
             let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
             blocks.append(.item(marker: marker, depth: min(indent / 2, 3), text: balanced(String(trimmed[match.upperBound...]))))
-        } else if paragraph.isEmpty, line.first?.isWhitespace == true, case let .item(marker, depth, text)? = blocks.last {
+        } else if paragraph.isEmpty, line.first?.isWhitespace == true, case .item(let marker, let depth, let text)? = blocks.last {
             // An indented line carries on the list item above it.
             blocks[blocks.count - 1] = .item(marker: marker, depth: depth, text: balanced(text + " " + trimmed))
         } else {

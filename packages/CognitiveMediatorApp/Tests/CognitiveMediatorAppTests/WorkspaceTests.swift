@@ -1,5 +1,6 @@
-import XCTest
 import CognitiveMediatorCore
+import XCTest
+
 @testable import CognitiveMediatorLogic
 
 final class WorkspaceTests: XCTestCase {
