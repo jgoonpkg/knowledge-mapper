@@ -103,7 +103,13 @@ struct GraphDrawing: View, Animatable {
                 draw(node.id, level: level, at: at, isLit: isLit, context)
             }
 
-            var used: [CGRect] = []
+            // Names keep off the dots in focus, as well as off each other.
+            var used = named.compactMap { id in
+                positions[id].map { at in
+                    let radius = max(self.radius(level: index.level(id)), 7)
+                    return CGRect(x: at.x - radius, y: at.y - radius, width: radius * 2, height: radius * 2)
+                }
+            }
             nameFocus(labels, visible, &used, context)
             nameRest(ranked, visible, &used, context)
             if focused.count <= 12 && scale > 0.5 {
@@ -151,7 +157,7 @@ struct GraphDrawing: View, Animatable {
             let points = isMain ? max(13, 13 / scale) : max(10, 11 / scale)
             let text = context.resolve(Text(isMain ? label : shortName(label)).font(.system(size: points, weight: isMain ? .semibold : .medium)).foregroundStyle(.primary))
             let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
-            let gap = radius(level: index.level(id)) + 6 / scale + size.height / 2
+            let gap = max(radius(level: index.level(id)), 7) + 4 / scale + size.height / 2
             // Below the dot, or above it or further down if another name is there.
             let spots = [gap, -gap, gap + size.height, -gap - size.height].map {
                 CGRect(x: at.x - size.width / 2, y: at.y + $0 - size.height / 2, width: size.width, height: size.height)
