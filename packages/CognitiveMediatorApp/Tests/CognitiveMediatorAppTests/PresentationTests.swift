@@ -122,6 +122,11 @@ final class PresentationTests: XCTestCase {
         XCTAssertTrue(state.latestSemanticExcerpts.isEmpty)
     }
 
+    func testWordsMatchWhetherOrNotTheyEndInS() {
+        XCTAssertEqual(sharedWords("The Harbor Server stores readings.", with: "What does the Harbor Server store?"), 3)
+        XCTAssertEqual(readableRelation("LOCATED_IN"), "located in")
+    }
+
     func testPassagesThatFitTheQuestionComeFirst() {
         let texts = ["The Data Pipeline validates packets.", "It rained.", "Elena Ortiz built the Data Pipeline."]
         XCTAssertEqual(bestFirst(texts, for: "Who built the Data Pipeline?", text: { $0 }), [texts[2], texts[0], texts[1]])

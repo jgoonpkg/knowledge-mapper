@@ -145,17 +145,29 @@ public func sourceContext(in content: String, start: Int, end: Int, line: Int, e
     return SourceContext(sentence: sentence.isEmpty ? excerpt : sentence, page: page)
 }
 
+/// How many of the question's telling words the text also has. "store" counts as "stores".
+public func sharedWords(_ text: String, with question: String) -> Int {
+    func words(_ text: String) -> Set<String> {
+        let all = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        return Set(all.filter { $0.count > 2 }.map { $0.count > 3 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 })
+    }
+    let common = words("the and who what when where which why how does did was were are for with about")
+    return words(question).subtracting(common).intersection(words(text)).count
+}
+
 /// The passages that share most words with the question first; ties keep their order.
 public func bestFirst<Item>(_ items: [Item], for question: String, text: (Item) -> String) -> [Item] {
-    func words(_ text: String) -> Set<String> {
-        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
+    let scored = items.enumerated().map { order, item in
+        (order: order, item: item, shared: sharedWords(text(item), with: question))
     }
-    let common: Set<String> = ["the", "and", "who", "what", "when", "where", "which", "why", "how", "does", "did", "was", "were", "are", "for", "with", "about"]
-    let asked = words(question).subtracting(common)
-    return items.enumerated()
-        .map { (order: $0.offset, item: $0.element, shared: words(text($0.element)).intersection(asked).count) }
+    return scored
         .sorted { $0.shared == $1.shared ? $0.order < $1.order : $0.shared > $1.shared }
         .map(\.item)
+}
+
+/// "LOCATED_IN" as it would be said: "located in".
+public func readableRelation(_ relation: String) -> String {
+    relation.replacingOccurrences(of: "_", with: " ").lowercased()
 }
 
 // MARK: - Status

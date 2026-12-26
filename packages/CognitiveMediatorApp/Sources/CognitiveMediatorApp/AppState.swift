@@ -993,12 +993,13 @@ public final class AppState: ObservableObject {
         triples.filter { $0.attributions.isEmpty || !$0.attributions.allSatisfy(isModelText) }
     }
 
-    /// The graph's own answer or, when it only recognised a name, the sentence that says most about the question.
+    /// The graph's own answer or, where one says more about the question, a sentence from the documents.
     @MainActor
     private func directAnswer(_ trace: QueryTraceBridge, to question: String) -> String {
-        guard trace.matchedTriples.isEmpty else { return trace.answer }
-        let written = trace.tracePath.filter { !isModelText($0) }
-        return bestFirst(passages(written, in: loadedDocuments), for: question, text: \.text).first?.text ?? trace.answer
+        let written = passages(trace.tracePath.filter { !isModelText($0) }, in: loadedDocuments)
+        guard let best = bestFirst(written, for: question, text: \.text).first?.text else { return trace.answer }
+        let saysMore = sharedWords(best, with: question) > sharedWords(trace.answer, with: question)
+        return trace.matchedTriples.isEmpty || saysMore ? best : trace.answer
     }
 
     /// Records a finding of the running query, showing it if its thread is on screen.
@@ -1740,7 +1741,8 @@ public final class AppState: ObservableObject {
         var relations: [String: [String]] = [:]
         for edge in edges where edge.from == id || edge.to == id {
             let other = edge.from == id ? edge.to : edge.from
-            var name = edge.from == id ? "\(edge.relation) →" : "← \(edge.relation)"
+            let relation = readableRelation(edge.relation)
+            var name = edge.from == id ? "\(relation) →" : "← \(relation)"
             // A link only the model's own sentences support.
             if !edge.attributions.isEmpty && edge.attributions.allSatisfy(isModelText) { name += " (AI)" }
             if !relations[other, default: []].contains(name) { relations[other, default: []].append(name) }
@@ -1749,6 +1751,13 @@ public final class AppState: ObservableObject {
         return neighbours.compactMap { other in
             byID[other].map { Connection(node: $0, relations: relations[other]?.joined(separator: ", ") ?? "") }
         }
+    }
+
+    /// Every sentence about the node: those that name it and those its connections come from.
+    @MainActor
+    func mentions(of node: NodeBridge) -> [Passage] {
+        let linked = edges.filter { $0.from == node.id || $0.to == node.id }.flatMap(\.attributions)
+        return passages(node.attributions + linked, in: loadedDocuments)
     }
 
     /// Selects a node and keeps it and its neighbours in view until the user moves the canvas.

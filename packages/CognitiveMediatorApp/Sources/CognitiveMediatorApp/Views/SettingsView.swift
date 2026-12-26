@@ -93,7 +93,7 @@ struct SettingsView: View {
                     Text("Kept up to date on its own.")
                 }
             } footer: {
-                status
+                if !state.aiConnectionStatus.isEmpty { status }
             }
         }
     }

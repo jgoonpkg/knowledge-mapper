@@ -171,11 +171,10 @@ struct GraphDrawing: View, Animatable {
             let name = shortName(node.label)
             // Close enough to tell whether it fits, and far cheaper than measuring every name.
             let size = CGSize(width: CGFloat(name.count) * points * 0.56, height: points * 1.3)
-            // Below the dot, or above or beside it if another name is there.
+            // Below the dot, or above it if another name is there.
             let gap = radius(level: level) + 3 / scale
             let spots = [
-                CGPoint(x: at.x - size.width / 2, y: at.y + gap), CGPoint(x: at.x - size.width / 2, y: at.y - gap - size.height),
-                CGPoint(x: at.x + gap, y: at.y - size.height / 2), CGPoint(x: at.x - gap - size.width, y: at.y - size.height / 2)
+                CGPoint(x: at.x - size.width / 2, y: at.y + gap), CGPoint(x: at.x - size.width / 2, y: at.y - gap - size.height)
             ].map { CGRect(origin: $0, size: size) }
             guard let box = spots.first(where: { spot in !used.contains { $0.intersects(spot) } }) else { continue }
             used.append(box)
@@ -188,7 +187,7 @@ struct GraphDrawing: View, Animatable {
     }
 
     private func nameLine(_ relation: String, at: CGPoint, _ used: inout [CGRect], _ context: GraphicsContext) {
-        let text = context.resolve(Text(relation).font(.system(size: max(9, 10 / scale))).foregroundStyle(.secondary))
+        let text = context.resolve(Text(readableRelation(relation)).font(.system(size: max(9, 10 / scale))).foregroundStyle(.secondary))
         let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
         let box = CGRect(x: at.x - size.width / 2, y: at.y - size.height / 2, width: size.width, height: size.height)
         if used.contains(where: { $0.intersects(box) }) { return }

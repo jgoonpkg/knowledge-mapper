@@ -59,7 +59,7 @@ struct NodeDetails: View {
                 }
             }
 
-            PassageList(title: "Mentioned In", passages: passages(node.attributions, in: state.loadedDocuments))
+            PassageList(title: "Mentioned In", passages: state.mentions(of: node))
         }
     }
 }

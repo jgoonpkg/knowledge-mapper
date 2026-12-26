@@ -3,7 +3,14 @@ import CognitiveMediatorLogic
 
 extension Glass {
     /// Frosted enough that names in the graph do not show through the text on it.
-    static var readable: Glass { .regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.7)) }
+    static var readable: Glass { .regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.35)) }
+}
+
+private extension View {
+    /// Keeps the edge visible where frosted glass sits on a plain background.
+    func glassEdge(_ shape: some InsettableShape) -> some View {
+        overlay { shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5).allowsHitTesting(false) }
+    }
 }
 
 /// The one control always on screen. Typing lights up what matches; Return answers beside the graph.
@@ -46,6 +53,7 @@ struct SearchBar: View {
         .padding(.trailing, 14)
         .frame(height: 48)
         .glassEffect(.readable.interactive(), in: Capsule())
+        .glassEdge(Capsule())
         .frame(maxWidth: 620)
         .onChange(of: state.searchFocusRequests) { isFocused = true }
     }
@@ -148,6 +156,7 @@ struct StatusNotice: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .glassEffect(.readable, in: RoundedRectangle(cornerRadius: 19))
+        .glassEdge(RoundedRectangle(cornerRadius: 19))
         .frame(maxWidth: 620)
     }
 }

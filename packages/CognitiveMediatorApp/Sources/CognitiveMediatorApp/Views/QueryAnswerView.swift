@@ -125,7 +125,7 @@ struct AnswerView: View {
     private func connections(_ triples: [MatchedTripleBridge]) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(triples.enumerated()), id: \.offset) { _, triple in
-                NodeRow(title: triple.source, detail: "\(triple.relation) → \(triple.target)") {
+                NodeRow(title: triple.source, detail: "\(readableRelation(triple.relation)) → \(triple.target)") {
                     if let node = state.nodes.first(where: { $0.label == triple.source }) { state.jump(to: node) }
                 }
             }
