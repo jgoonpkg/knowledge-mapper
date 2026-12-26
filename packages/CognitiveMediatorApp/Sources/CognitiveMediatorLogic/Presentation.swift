@@ -155,6 +155,15 @@ public func sharedWords(_ text: String, with question: String) -> Int {
     return words(question).subtracting(common).intersection(words(text)).count
 }
 
+/// The ids whose whole name appears in the text, ignoring case and punctuation.
+public func namesMentioned(in text: String, among names: [(id: String, name: String)]) -> [String] {
+    func plain(_ text: String) -> String {
+        " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+    }
+    let said = plain(text)
+    return names.filter { $0.name.count > 2 && said.contains(plain($0.name)) }.map(\.id)
+}
+
 /// The passages that share most words with the question first; ties keep their order.
 public func bestFirst<Item>(_ items: [Item], for question: String, text: (Item) -> String) -> [Item] {
     let scored = items.enumerated().map { order, item in

@@ -93,7 +93,11 @@ public final class AppState: ObservableObject {
     @Published public var showInspector: Bool = false
 
     @Published public var currentQuery: String = ""
-    @Published public var latestTrace: QueryTraceBridge? = nil
+    @Published public var latestTrace: QueryTraceBridge? = nil {
+        didSet { updateAnswerNodes() }
+    }
+    /// What the open answer is about: the names the search recognised and those the answer mentions.
+    private(set) var answerNodeIDs: [String] = []
     @Published public var isQuerying: Bool = false
     @Published public var queryError: String? = nil
     @Published public var aiSynthesizedAnswer: String? = nil
@@ -105,7 +109,9 @@ public final class AppState: ObservableObject {
     }
     @Published public var canTryAnywayQuestion: String? = nil
     @Published public var latestSemanticExcerpts: [SemanticExcerpt] = []
-    @Published public var chatMessages: [ChatMessage] = []
+    @Published public var chatMessages: [ChatMessage] = [] {
+        didSet { updateAnswerNodes() }
+    }
     @Published public var chatSessions: [ChatSession] = []
     @Published public var activeChatId: UUID? = nil
     @Published public var showTraceDetails: Bool = false
@@ -215,9 +221,21 @@ public final class AppState: ObservableObject {
             self.edges = try engine.getEdges()
             self.graphIndex = GraphIndex(ids: nodes.map(\.id), edges: edges.map { (from: $0.from, to: $0.to) })
             updateScopedNodes()
+            updateAnswerNodes()
         } catch {
             print("Failed to refresh graph: \(error)")
         }
+    }
+
+    private func updateAnswerNodes() {
+        let matched = latestTrace?.matchedNodes ?? []
+        guard let answer = chatMessages.last, !answer.isUser else {
+            answerNodeIDs = matched
+            return
+        }
+        let known = Set(matched)
+        let named = graphIndex.ranked.isEmpty ? [] : namesMentioned(in: answer.text, among: nodes.map { (id: $0.id, name: $0.label) })
+        answerNodeIDs = matched + named.filter { !known.contains($0) }.prefix(20)
     }
 
     private func updateScopedNodes() {
@@ -1033,6 +1051,7 @@ public final class AppState: ObservableObject {
         if activeChatId == chatId {
             chatMessages.append(message)
             syncActiveChat()
+            if selectedNode == nil && framing != .free { frameAnswer() }
         } else if let idx = chatSessions.firstIndex(where: { $0.id == chatId }) {
             chatSessions[idx].messages.append(message)
             chatSessions[idx].updatedAt = Date()
@@ -1074,6 +1093,7 @@ public final class AppState: ObservableObject {
                 let note = trace.tracePath.contains(where: isModelText) ? "Deterministic Graph · includes AI summary" : "Deterministic Graph"
                 self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: directAnswer(trace, to: q), note: note, scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
                 self.syncActiveChat()
+                self.frameAnswer()
             }
         } catch {
             self.latestTrace = nil
@@ -1784,8 +1804,8 @@ public final class AppState: ObservableObject {
     /// Shows what the open answer rests on. With nothing to show, the view stays put.
     @MainActor
     private func frameAnswer() {
-        guard let matched = latestTrace?.matchedNodes, !matched.isEmpty else { return }
-        frame(.nodes(matched))
+        guard !answerNodeIDs.isEmpty else { return }
+        frame(.nodes(answerNodeIDs))
     }
 
     @MainActor
@@ -1797,6 +1817,7 @@ public final class AppState: ObservableObject {
     /// Run again whenever the layout or the canvas size changes, as when the details pane opens.
     @MainActor
     func reframe() {
+        let placed = nodePositions, size = canvasSize
         let points: [CGPoint]
         switch framing {
         case .everything: points = Array(nodePositions.values)
@@ -1810,6 +1831,9 @@ public final class AppState: ObservableObject {
         }
         lastScale = view.scale
         lastPanOffset = view.offset
+        // Publishing the view can make the canvas place more dots, or resize, before the lines above
+        // finish; they then overwrite the newer view with this older one.
+        if nodePositions != placed || canvasSize != size { reframe() }
     }
 
     private func autoDetectLocalAIIfNeeded() {

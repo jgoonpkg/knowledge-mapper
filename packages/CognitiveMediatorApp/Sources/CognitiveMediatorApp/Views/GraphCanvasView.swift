@@ -59,7 +59,7 @@ struct GraphCanvasView: View {
         // What the user is after, most specific first, so it survives the limit.
         var focus: [String] = []
         if let id = state.selectedNode?.id { focus.append(id) }
-        focus += state.latestTrace?.matchedNodes ?? []
+        focus += state.answerNodeIDs
         focus += matches(filterText).map(\.id)
         if let scoped = state.scopedNodeIDs { focus += state.graphIndex.ranked.filter(scoped.contains) }
         var ids = shownNodeIDs(state.graphIndex, hideUnconnected: true, focus: focus)
@@ -92,7 +92,7 @@ struct GraphCanvasView: View {
             let around = [id] + (state.graphIndex.neighbours[id] ?? [])
             return (Set(around), around)
         }
-        if let matched = state.latestTrace?.matchedNodes, !matched.isEmpty { return (Set(matched), matched) }
+        if !state.answerNodeIDs.isEmpty { return (Set(state.answerNodeIDs), state.answerNodeIDs) }
         return (state.scopedNodeIDs, [])
     }
 

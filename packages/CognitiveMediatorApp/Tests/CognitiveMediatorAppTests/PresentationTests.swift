@@ -127,6 +127,11 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(readableRelation("LOCATED_IN"), "located in")
     }
 
+    func testOnlyWholeNamesCountAsMentioned() {
+        let names = [(id: "e", name: "Elena Ortiz"), (id: "p", name: "Pipe"), (id: "d", name: "Data Pipeline")]
+        XCTAssertEqual(namesMentioned(in: "Elena Ortiz built the data pipeline.", among: names), ["e", "d"])
+    }
+
     func testPassagesThatFitTheQuestionComeFirst() {
         let texts = ["The Data Pipeline validates packets.", "It rained.", "Elena Ortiz built the Data Pipeline."]
         XCTAssertEqual(bestFirst(texts, for: "Who built the Data Pipeline?", text: { $0 }), [texts[2], texts[0], texts[1]])

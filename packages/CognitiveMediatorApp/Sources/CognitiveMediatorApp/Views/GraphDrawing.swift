@@ -55,6 +55,8 @@ struct GraphDrawing: View, Animatable {
             .sorted { index.rank[$0.id, default: .max] < index.rank[$1.id, default: .max] }
 
         Canvas { context, size in
+            // The same colour that sits behind the names, so their boxes do not show.
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(nsColor: .windowBackgroundColor)))
             let scale = max(self.scale, minCanvasScale)
             let center = CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
             context.translateBy(x: origin.x + center.x + offset.width, y: origin.y + center.y + offset.height)

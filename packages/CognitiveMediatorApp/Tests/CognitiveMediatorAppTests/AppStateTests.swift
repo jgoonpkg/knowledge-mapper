@@ -222,6 +222,28 @@ final class AppStateTests: XCTestCase {
         XCTAssertNil(state.latestTrace)
     }
 
+    func testDotsPlacedWhileTheViewMovesStayInView() async throws {
+        let state = try await makeLibrary()
+        state.canvasSize = CGSize(width: 1000, height: 700)
+        let ids = state.nodes.map(\.id)
+        state.nodePositions = [ids[0]: CGPoint(x: 500, y: 350)]
+        // As the canvas does: the first change to the view places the rest and frames them.
+        var placed = false
+        let watcher = state.$canvasOffset.dropFirst().sink { _ in
+            guard !placed else { return }
+            placed = true
+            state.nodePositions[ids[1]] = CGPoint(x: 4000, y: 2000)
+            state.reframe()
+        }
+        defer { watcher.cancel() }
+        state.frame(.nodes([ids[0], ids[1]]))
+        for id in ids.prefix(2) {
+            let at = state.nodePositions[id]!
+            let x = 500 + state.canvasOffset.width + (at.x - 500) * state.canvasScale
+            XCTAssertTrue((0...1000).contains(x), "\(x)")
+        }
+    }
+
     func testEachSearchStandsAlone() async throws {
         let state = try await makeLibrary()
         for query in ["Globex", "Omega Works", "globex"] {
