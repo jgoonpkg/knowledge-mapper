@@ -188,9 +188,9 @@ public func framing(_ points: [CGPoint], in size: CGSize, current: CGFloat) -> (
     for point in points.dropFirst() { box = box.union(CGRect(origin: point, size: .zero)) }
     var scale = min(max(current, 0.8), 1.2)
     if box.width > 0 || box.height > 0 {
-        let fit = min((size.width - 200) / max(box.width, 1), (size.height - 160) / max(box.height, 1))
+        let fit = min((size.width - 200) / max(box.width, 1), (size.height - 220) / max(box.height, 1))
         scale = max(0.06, min(1.2, fit))
     }
     // A little above the middle, clear of the bottom bar.
-    return (scale, CGSize(width: (size.width / 2 - box.midX) * scale, height: (size.height / 2 - box.midY) * scale - 20))
+    return (scale, CGSize(width: (size.width / 2 - box.midX) * scale, height: (size.height / 2 - box.midY) * scale - 40))
 }

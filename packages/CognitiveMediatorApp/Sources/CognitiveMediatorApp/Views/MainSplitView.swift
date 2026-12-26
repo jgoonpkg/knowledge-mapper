@@ -7,6 +7,7 @@ import CognitiveMediatorLogic
 struct MainSplitView: View {
     @ObservedObject var state: AppState
     @State private var isDropTarget = false
+    @FocusState private var isFinding: Bool
 
     private var scopeTitle: String? {
         state.loadedDocuments.first { $0.id == state.selectedDocId }?.title
@@ -20,12 +21,14 @@ struct MainSplitView: View {
             GraphCanvasView(state: state)
                 .navigationTitle(scopeTitle ?? "Cognitive Mediator")
                 .toolbar { toolbar }
+                // The graph runs up behind the toolbar's own glass.
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .onChange(of: state.findRequests) { isFinding = true }
         }
         .inspector(isPresented: $state.showInspector) {
             DetailsPane(state: state)
                 .inspectorColumnWidth(min: 300, ideal: 380, max: 560)
         }
-        .searchable(text: $state.nodeFilter, placement: .toolbar, prompt: "Find in Graph")
         .overlay { if isDropTarget { dropHint } }
         .onDrop(of: [.fileURL], isTargeted: $isDropTarget, perform: add)
         .fileImporter(isPresented: $state.isChoosingFiles, allowedContentTypes: [.pdf, .text], allowsMultipleSelection: true) { result in
@@ -39,11 +42,15 @@ struct MainSplitView: View {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
             }
         }
-        .preferredColorScheme(colorScheme(for: state.appearanceMode))
+        .preferredColorScheme(preferredScheme(for: state.appearanceMode))
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if !state.nodes.isEmpty {
+            ToolbarItem(placement: .primaryAction) { findField }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 Button("Add Files…") { state.isChoosingFiles = true }
@@ -60,6 +67,28 @@ struct MainSplitView: View {
             }
             .help(state.showInspector ? "Hide details" : "Show details")
         }
+    }
+
+    /// Narrower than the system's search field, which would take a third of the window.
+    private var findField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Find in Graph", text: $state.nodeFilter)
+                .textFieldStyle(.plain)
+                .focused($isFinding)
+                .onExitCommand {
+                    state.nodeFilter = ""
+                    isFinding = false
+                }
+            if !state.nodeFilter.isEmpty {
+                Button(action: { state.nodeFilter = "" }) { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 170)
     }
 
     private var dropHint: some View {
@@ -89,7 +118,7 @@ struct MainSplitView: View {
     }
 }
 
-func colorScheme(for mode: String) -> ColorScheme? {
+func preferredScheme(for mode: String) -> ColorScheme? {
     switch mode {
     case "light": return .light
     case "dark": return .dark

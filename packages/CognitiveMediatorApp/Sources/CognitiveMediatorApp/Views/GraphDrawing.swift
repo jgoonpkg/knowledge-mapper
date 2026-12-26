@@ -26,6 +26,7 @@ struct GraphDrawing: View, Animatable {
     let named: [String]
     /// The answer's connections as "source\ntarget" labels, or nil when no answer is on show.
     let path: Set<String>?
+    @Environment(\.colorScheme) private var colorScheme
 
     var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
         get { AnimatablePair(scale, AnimatablePair(offset.width, offset.height)) }
@@ -43,19 +44,15 @@ struct GraphDrawing: View, Animatable {
 
     private func color(level: Int) -> Color {
         if level == 3 { return .accentColor }
-        return level == 2 ? .accentColor.opacity(0.55) : .primary.opacity(0.32)
-    }
-
-    /// Names appear from the hubs down as you zoom in. A small graph shows them all.
-    private func showsName(level: Int) -> Bool {
-        if nodes.count <= 60 { return scale > 0.3 }
-        return scale > (level == 1 ? 0.8 : 0.45)
+        return level == 2 ? .accentColor.opacity(colorScheme == .dark ? 0.75 : 0.55) : .primary.opacity(0.32)
     }
 
     var body: some View {
         let shownIDs = Set(nodes.map(\.id))
         let labels = Dictionary(nodes.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
         let onTop = Set(named)
+        let ranked = nodes.filter { !onTop.contains($0.id) && lit?.contains($0.id) != false }
+            .sorted { index.rank[$0.id, default: .max] < index.rank[$1.id, default: .max] }
 
         Canvas { context, size in
             let scale = max(self.scale, minCanvasScale)
@@ -76,7 +73,7 @@ struct GraphDrawing: View, Animatable {
                 guard shownIDs.contains(edge.from), shownIDs.contains(edge.to),
                       let from = positions[edge.from], let to = positions[edge.to] else { continue }
                 // A gentle arc; longer lines bow further, so they don't pile up on one another.
-                let bow = CGSize(width: -(to.y - from.y) * 0.12, height: (to.x - from.x) * 0.12)
+                let bow = CGSize(width: -(to.y - from.y) * 0.07, height: (to.x - from.x) * 0.07)
                 let middle = CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2)
                 let line = Path { p in
                     p.move(to: from)
@@ -102,17 +99,12 @@ struct GraphDrawing: View, Animatable {
                 let level = index.level(node.id)
                 let isLit = lit?.contains(node.id) ?? true
                 draw(node.id, level: level, at: at, isLit: isLit, context)
-                if showsName(level: level) && isLit && !onTop.contains(node.id) {
-                    let name = Text(node.label).font(.system(size: 10, weight: level == 1 ? .regular : .medium))
-                        .foregroundStyle(level == 1 ? .secondary : .primary)
-                    context.draw(name, at: CGPoint(x: at.x, y: at.y + radius(level: level) + 9), anchor: .center)
-                }
             }
 
             var used: [CGRect] = []
-            if lit == nil && !showsName(level: 3) { nameHubs(visible, &used, context) }
             nameFocus(labels, visible, &used, context)
-            if focused.count <= 12 && scale > 0.6 {
+            nameRest(ranked, visible, &used, context)
+            if focused.count <= 12 && scale > 0.5 {
                 for edge in focused { nameLine(edge.relation, at: edge.middle, &used, context) }
             }
         }
@@ -155,7 +147,7 @@ struct GraphDrawing: View, Animatable {
             guard let at = positions[id], visible.contains(at), let label = labels[id] else { continue }
             let isMain = id == selectedID
             let points = isMain ? max(13, 13 / scale) : max(10, 11 / scale)
-            let text = context.resolve(Text(label).font(.system(size: points, weight: isMain ? .semibold : .medium)).foregroundStyle(.primary))
+            let text = context.resolve(Text(isMain ? label : shortName(label)).font(.system(size: points, weight: isMain ? .semibold : .medium)).foregroundStyle(.primary))
             let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
             let gap = radius(level: index.level(id)) + 6 / scale + size.height / 2
             // Below the dot, or above it or further down if another name is there.
@@ -170,18 +162,20 @@ struct GraphDrawing: View, Animatable {
         }
     }
 
-    /// Zoomed out, the other names are hidden; still name the hubs, at a readable size.
-    private func nameHubs(_ visible: CGRect, _ used: inout [CGRect], _ context: GraphicsContext) {
-        let hubs = nodes.filter { index.level($0.id) == 3 }
-            .sorted { index.rank[$0.id, default: .max] < index.rank[$1.id, default: .max] }
-            .prefix(20)
-        for node in hubs {
+    /// Names as many others as fit, best-connected first, at a size that reads at any zoom. Zooming in makes room for more.
+    private func nameRest(_ ranked: [NodeBridge], _ visible: CGRect, _ used: inout [CGRect], _ context: GraphicsContext) {
+        let points = max(10, 10.5 / scale)
+        for node in ranked {
             guard let at = positions[node.id], visible.contains(at) else { continue }
-            let text = context.resolve(Text(node.label).font(.system(size: 11 / scale, weight: .medium)).foregroundStyle(.primary))
-            let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
-            let box = CGRect(x: at.x - size.width / 2, y: at.y + radius(level: 3) + 4 / scale, width: size.width, height: size.height)
+            let level = index.level(node.id)
+            let name = shortName(node.label)
+            // Close enough to tell whether it fits, and far cheaper than measuring every name.
+            let size = CGSize(width: CGFloat(name.count) * points * 0.56, height: points * 1.3)
+            let box = CGRect(x: at.x - size.width / 2, y: at.y + radius(level: level) + 3 / scale, width: size.width, height: size.height)
             if used.contains(where: { $0.intersects(box) }) { continue }
             used.append(box)
+            let text = Text(name).font(.system(size: points, weight: level == 1 ? .regular : .medium))
+                .foregroundStyle(level == 1 ? .secondary : .primary)
             context.draw(text, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
         }
     }

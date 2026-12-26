@@ -62,6 +62,11 @@ struct AppCommands: Commands {
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(state.chatMessages.isEmpty)
         }
+        CommandGroup(replacing: .textEditing) {
+            Button("Find in Graph") { state.findRequests += 1 }
+                .keyboardShortcut("f")
+                .disabled(state.nodes.isEmpty)
+        }
         SidebarCommands()
         InspectorCommands()
         CommandGroup(before: .sidebar) {

@@ -1,4 +1,53 @@
 import CoreGraphics
+import Foundation
+
+/// Pulls linked nodes together and pushes the rest apart, so what belongs together sits together.
+/// The spots in `pinned` stay exactly where they are. Too many nodes to do quickly keep their seeds.
+public func clustered(_ seeds: [CGPoint], links: [(Int, Int)], pinned: Set<Int> = [], around center: CGPoint) -> [CGPoint] {
+    guard seeds.count > 1, seeds.count <= 500 else { return seeds }
+    let ideal: CGFloat = 70
+    let rounds = 220
+    var points = seeds
+    for round in 0..<rounds {
+        var push = [CGSize](repeating: .zero, count: points.count)
+        for i in points.indices {
+            for j in (i + 1)..<points.count {
+                var dx = points[i].x - points[j].x, dy = points[i].y - points[j].y
+                // Two in one spot part along a direction of their own.
+                if dx == 0 && dy == 0 { (dx, dy) = (CGFloat(i % 7) - 3.5, CGFloat(j % 5) - 2.5) }
+                let force = ideal * ideal / (dx * dx + dy * dy)
+                push[i].width += dx * force
+                push[i].height += dy * force
+                push[j].width -= dx * force
+                push[j].height -= dy * force
+            }
+        }
+        for (a, b) in links {
+            let dx = points[a].x - points[b].x, dy = points[a].y - points[b].y
+            let force = hypot(dx, dy) / ideal
+            push[a].width -= dx * force
+            push[a].height -= dy * force
+            push[b].width += dx * force
+            push[b].height += dy * force
+        }
+        // Moves shrink as it settles.
+        let reach = ideal * CGFloat(rounds - round) / CGFloat(rounds)
+        for i in points.indices where !pinned.contains(i) {
+            // A pull to the middle keeps separate groups near one another. Weaker sideways, as windows are wide.
+            let dx = push[i].width + (center.x - points[i].x) * 0.9
+            let dy = push[i].height + (center.y - points[i].y) * 1.9
+            let length = max(hypot(dx, dy), 0.01)
+            points[i].x += dx / length * min(length, reach)
+            points[i].y += dy / length * min(length, reach)
+        }
+    }
+    return points
+}
+
+/// A name cut to a length that reads at a glance; the details pane has all of it.
+public func shortName(_ name: String, limit: Int = 26) -> String {
+    name.count <= limit ? name : name.prefix(limit - 1).trimmingCharacters(in: .whitespaces) + "…"
+}
 
 /// A node to place: where it would like to be and the room its dot and label need.
 public struct LabelBox {

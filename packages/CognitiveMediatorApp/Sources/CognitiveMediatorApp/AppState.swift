@@ -64,6 +64,14 @@ enum CanvasCommand {
     case zoomToFit, tidyUp
 }
 
+/// What the canvas keeps in view while the window and the graph change.
+enum CanvasFraming: Equatable {
+    case everything
+    case nodes([String])
+    /// The user has panned or zoomed, so the view is theirs.
+    case free
+}
+
 /// A deletion waiting for the user's yes.
 enum PendingClear {
     case graph, history
@@ -125,6 +133,8 @@ public final class AppState: ObservableObject {
     @Published var pendingClear: PendingClear?
     /// Counts up each time the ask bar should take the keyboard.
     @Published var askFocusRequests = 0
+    /// Counts up each time the find field should take the keyboard.
+    @Published var findRequests = 0
     let canvasCommands = PassthroughSubject<CanvasCommand, Never>()
     @Published public var appearanceMode: String = UserDefaults.standard.string(forKey: "cm_appearance") ?? "auto" {
         didSet { UserDefaults.standard.set(appearanceMode, forKey: "cm_appearance") }
@@ -173,8 +183,7 @@ public final class AppState: ObservableObject {
     public var scrollMonitor: Any? = nil
     public var panMonitor: Any? = nil
     public var panDragOrigin: CGPoint? = nil
-    /// The nodes the canvas keeps in view, until the user pans or zooms.
-    var framedNodeIDs: [String] = []
+    var framing = CanvasFraming.everything
     private let imports = SerialTaskQueue()
     /// Serial, so an older chunk cache never lands on top of a newer one.
     private let cacheQueue = DispatchQueue(label: "cm.chunk-cache", qos: .utility)
@@ -554,7 +563,7 @@ public final class AppState: ObservableObject {
         showInspector = false
         selectedDocId = docId
         // Few enough to read at once; a long document's best-connected nodes come first.
-        frame(scopedNodeIDs.map { ids in Array(graphIndex.ranked.lazy.filter(ids.contains).prefix(40)) } ?? [])
+        frame(scopedNodeIDs.map { ids in .nodes(Array(graphIndex.ranked.lazy.filter(ids.contains).prefix(40))) } ?? .everything)
     }
 
     private nonisolated static func builtEngine(_ documents: [StoredDocument]) -> (KnowledgeGraphEngine, failure: String?) {
@@ -638,7 +647,7 @@ public final class AppState: ObservableObject {
         self.selectedDocId = nil
         self.showInspector = false
         self.clearChat()
-        self.framedNodeIDs = []
+        self.framing = .everything
         self.canvasScale = 1.0
         self.canvasOffset = .zero
         self.lastScale = 1.0
@@ -920,7 +929,7 @@ public final class AppState: ObservableObject {
         } else {
             show(queryTurns(session.messages).last?.answer?.sources ?? QuerySources())
         }
-        frame(latestTrace?.matchedNodes ?? [])
+        frameAnswer()
     }
 
     @MainActor
@@ -1044,7 +1053,7 @@ public final class AppState: ObservableObject {
         do {
             let trace = try engine.query(question: q)
             self.latestTrace = trace
-            self.frame(trace.matchedNodes)
+            self.frameAnswer()
             triples = documented(trace.matchedTriples).map { "\($0.source) -\($0.relation)-> \($0.target)" }
             spans = evidenceSpans(trace.tracePath)
             if !useAIExtract {
@@ -1249,7 +1258,9 @@ public final class AppState: ObservableObject {
                 await MainActor.run {
                     if Task.isCancelled { return }
                     self.isIndexing = false
-                    self.ingestionMessage = [self.ingestionMessage, "Semantic search is off: no embedding model at \(embedEndpoint)."]
+                    // Without local AI nothing uses the index, so there is nothing to warn about.
+                    guard self.useAIExtract else { return }
+                    self.ingestionMessage = [self.ingestionMessage, "Semantic search is off. Check the embedding server in Settings."]
                         .compactMap { $0 }.joined(separator: " · ")
                 }
                 return
@@ -1744,7 +1755,7 @@ public final class AppState: ObservableObject {
     func jump(to node: NodeBridge) {
         selectedNode = node
         showInspector = true
-        frame([node.id] + (graphIndex.neighbours[node.id] ?? []))
+        frame(.nodes([node.id] + (graphIndex.neighbours[node.id] ?? [])))
     }
 
     /// Back to the open answer, or to the bare graph when there is none.
@@ -1752,21 +1763,32 @@ public final class AppState: ObservableObject {
     func deselectNode() {
         selectedNode = nil
         if chatMessages.isEmpty { showInspector = false }
-        frame(latestTrace?.matchedNodes ?? [])
+        frameAnswer()
     }
 
-    /// Keeps these nodes in view until the user moves the canvas. With none, the view stays put.
+    /// Shows what the open answer rests on. With nothing to show, the view stays put.
     @MainActor
-    func frame(_ ids: [String]) {
-        framedNodeIDs = ids
+    private func frameAnswer() {
+        guard let matched = latestTrace?.matchedNodes, !matched.isEmpty else { return }
+        frame(.nodes(matched))
+    }
+
+    @MainActor
+    func frame(_ target: CanvasFraming) {
+        framing = target
         reframe()
     }
 
     /// Run again whenever the layout or the canvas size changes, as when the details pane opens.
     @MainActor
     func reframe() {
-        let points = framedNodeIDs.compactMap { nodePositions[$0] }
-        guard let view = framing(points, in: canvasSize, current: canvasScale) else { return }
+        let points: [CGPoint]
+        switch framing {
+        case .everything: points = Array(nodePositions.values)
+        case let .nodes(ids): points = ids.compactMap { nodePositions[$0] }
+        case .free: return
+        }
+        guard let view = CognitiveMediatorLogic.framing(points, in: canvasSize, current: canvasScale) else { return }
         withMotion {
             canvasScale = view.scale
             canvasOffset = view.offset

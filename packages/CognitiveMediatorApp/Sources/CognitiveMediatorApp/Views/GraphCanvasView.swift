@@ -274,7 +274,7 @@ struct GraphCanvasView: View {
                             let dy = event.locationInWindow.y - origin.y
                             if abs(dx) > 3 || abs(dy) > 3 {
                                 DispatchQueue.main.async {
-                                    state.framedNodeIDs = []
+                                    state.framing = .free
                                     state.canvasOffset = CGSize(width: state.lastPanOffset.width + dx, height: state.lastPanOffset.height - dy)
                                 }
                             }
@@ -299,7 +299,7 @@ struct GraphCanvasView: View {
             .onChange(of: shownIDs) { arrangeNodes(in: state.canvasSize) }
             .onReceive(state.canvasCommands) { command in
                 switch command {
-                case .zoomToFit: state.frame(shown.map(\.id))
+                case .zoomToFit: state.frame(.everything)
                 case .tidyUp: tidyUp(geo.size)
                 }
             }
@@ -350,7 +350,7 @@ struct GraphCanvasView: View {
     }
 
     private func pan(by delta: CGSize) {
-        state.framedNodeIDs = []
+        state.framing = .free
         state.canvasOffset.width += delta.width
         state.canvasOffset.height += delta.height
         state.lastPanOffset = state.canvasOffset
@@ -358,7 +358,7 @@ struct GraphCanvasView: View {
 
     /// Zooms so that the point under the pointer stays where it is. `point` is measured from the middle.
     private func zoom(to scale: CGFloat, about point: CGSize) {
-        state.framedNodeIDs = []
+        state.framing = .free
         let next = max(minCanvasScale, min(maxCanvasScale, scale))
         let change = next / max(state.canvasScale, minCanvasScale)
         state.canvasOffset = CGSize(width: point.width - (point.width - state.canvasOffset.width) * change,
@@ -371,7 +371,7 @@ struct GraphCanvasView: View {
     private func tidyUp(_ size: CGSize) {
         state.canvasSize = size
         arrangeNodes(in: size, keepPlaced: false)
-        state.frame(shownNodes().map(\.id))
+        state.frame(.everything)
         state.autoSave()
     }
 
@@ -380,27 +380,38 @@ struct GraphCanvasView: View {
         let count = nodes.count
         guard count > 0, size.width > 200, size.height > 200 else { return }
         if keepPlaced && nodes.allSatisfy({ state.nodePositions[$0.id] != nil }) { return }
-        // Best-connected first, so they sit in the middle of the spiral and get first pick of room.
+        // Best-connected first, so they start in the middle and get first pick of room.
         let graph = state.graphIndex
         let ordered = nodes.sorted { graph.rank[$0.id, default: .max] < graph.rank[$1.id, default: .max] }
         let seeds = spreadSeeds(count: count, around: CGPoint(x: size.width / 2, y: size.height / 2))
-        // No pulling linked nodes together: that would break up the spiral.
         var pos = Dictionary(zip(ordered.map(\.id), seeds), uniquingKeysWith: { first, _ in first })
-        // A node that has just come into view starts beside a placed neighbour, not out on the spiral.
+        // A node that has just come into view starts beside a placed neighbour.
         if keepPlaced {
             for node in ordered where state.nodePositions[node.id] == nil {
                 if let near = graph.neighbours[node.id]?.lazy.compactMap({ state.nodePositions[$0] }).first {
                     pos[node.id] = near
                 }
             }
+            for node in ordered { if let placed = state.nodePositions[node.id] { pos[node.id] = placed } }
         }
+        let place = Dictionary(ordered.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let links = ordered.flatMap { node in
+            (graph.neighbours[node.id] ?? []).compactMap { other -> (Int, Int)? in
+                guard let a = place[node.id], let b = place[other], a < b else { return nil }
+                return (a, b)
+            }
+        }
+        let pinned = keepPlaced ? Set(ordered.indices.filter { state.nodePositions[ordered[$0].id] != nil }) : []
+        let settled = clustered(ordered.map { pos[$0.id] ?? .zero }, links: links, pinned: pinned,
+                                around: CGPoint(x: size.width / 2, y: size.height / 2))
+        for (node, point) in zip(ordered, settled) { pos[node.id] = point }
         // Give every dot and its label room of their own.
         let font = NSFont.systemFont(ofSize: 10, weight: .medium)
         // A box is centred a little below its dot, where the label is drawn.
         let drop: CGFloat = 8
         let boxes = ordered.compactMap { node -> LabelBox? in
             guard let p = pos[node.id] else { return nil }
-            let width = (node.label as NSString).size(withAttributes: [.font: font]).width
+            let width = (shortName(node.label) as NSString).size(withAttributes: [.font: font]).width
             return LabelBox(id: node.id, wanted: CGPoint(x: p.x, y: p.y + drop), size: CGSize(width: max(width, 14) + 12, height: 30))
         }
         let ids = Set(nodes.map(\.id))

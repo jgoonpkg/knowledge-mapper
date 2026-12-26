@@ -42,6 +42,24 @@ final class LabelSpacingTests: XCTestCase {
         }
     }
 
+    func testLinkedNodesSettleCloserThanUnlinkedOnes() {
+        // Two groups whose members start scattered among each other.
+        let links = [(0, 2), (0, 4), (0, 6), (1, 3), (1, 5), (1, 7)]
+        let points = clustered(spreadSeeds(count: 8, around: .zero), links: links, around: .zero)
+        func distance(_ a: Int, _ b: Int) -> CGFloat { hypot(points[a].x - points[b].x, points[a].y - points[b].y) }
+        let linked = links.map { distance($0.0, $0.1) }.max()!
+        let across = [2, 4, 6].flatMap { a in [3, 5, 7].map { distance(a, $0) } }
+        XCTAssertLessThan(linked, across.reduce(0, +) / CGFloat(across.count))
+        XCTAssertGreaterThan(distance(2, 4), 40)
+    }
+
+    func testSettlingLeavesPlacedNodesAlone() {
+        let seeds = [CGPoint(x: 900, y: 10), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 0)]
+        let points = clustered(seeds, links: [(0, 1)], pinned: [0], around: .zero)
+        XCTAssertEqual(points[0], seeds[0])
+        XCTAssertNotEqual(points[1], points[2])
+    }
+
     func testAFreeSpotIsKept() {
         let box = LabelBox(id: "a", wanted: CGPoint(x: 5, y: 7), size: CGSize(width: 50, height: 28))
         XCTAssertEqual(spacedOut([box])["a"], CGPoint(x: 5, y: 7))

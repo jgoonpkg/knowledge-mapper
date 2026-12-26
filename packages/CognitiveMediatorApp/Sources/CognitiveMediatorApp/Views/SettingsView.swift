@@ -12,7 +12,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
-        .preferredColorScheme(colorScheme(for: state.appearanceMode))
+        .preferredColorScheme(preferredScheme(for: state.appearanceMode))
     }
 
     private var general: some View {
