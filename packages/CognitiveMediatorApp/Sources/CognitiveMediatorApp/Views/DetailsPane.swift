@@ -1,5 +1,5 @@
-import SwiftUI
 import CognitiveMediatorCore
+import SwiftUI
 
 /// Beside the graph: the selected node, or else the open answer.
 struct DetailsPane: View {
@@ -25,8 +25,9 @@ struct DetailsPane: View {
         } else if !state.chatMessages.isEmpty || state.queryError != nil {
             AnswerView(state: state)
         } else {
-            ContentUnavailableView("Nothing Selected", systemImage: "circle.dotted",
-                                   description: Text("Click a dot, or search."))
+            ContentUnavailableView(
+                "Nothing Selected", systemImage: "circle.dotted",
+                description: Text("Click a dot, or search."))
         }
     }
 }

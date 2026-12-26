@@ -1,6 +1,6 @@
-import SwiftUI
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import SwiftUI
 
 /// One question and the answer now standing for it.
 struct QueryTurn: Identifiable {
@@ -52,7 +52,8 @@ struct AnswerView: View {
     }
 
     private func isWaiting(for turn: QueryTurn) -> Bool {
-        state.isQuerying && (turn.answer == nil || state.canTryAnywayQuestion == nil) && turn.answer?.note?.hasPrefix("Deterministic Graph") != true
+        state.isQuerying && (turn.answer == nil || state.canTryAnywayQuestion == nil)
+            && turn.answer?.note?.hasPrefix("Deterministic Graph") != true
     }
 
     private func answer(_ turn: QueryTurn) -> some View {
@@ -69,7 +70,10 @@ struct AnswerView: View {
             if let answer = turn.answer {
                 MarkdownText(source: answer.text)
                 HStack(spacing: 8) {
-                    if let note = answer.note { Text(note.replacingOccurrences(of: "Deterministic Graph", with: "From your documents")).font(.caption).foregroundStyle(.tertiary) }
+                    if let note = answer.note {
+                        Text(note.replacingOccurrences(of: "Deterministic Graph", with: "From your documents")).font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
                     Spacer()
                     Button(action: { state.copyTraceAsMarkdown() }) { Image(systemName: "doc.on.doc") }
                         .buttonStyle(.plain)
@@ -94,13 +98,17 @@ struct AnswerView: View {
     @ViewBuilder
     private var sources: some View {
         let question = state.chatMessages.last(where: \.isUser)?.text ?? ""
-        let evidence = bestFirst(state.latestTrace.map { passages($0.tracePath, in: state.loadedDocuments) } ?? [], for: question, text: \.text)
+        let evidence = bestFirst(
+            state.latestTrace.map { passages($0.tracePath, in: state.loadedDocuments) } ?? [], for: question, text: \.text)
         if state.latestSemanticExcerpts.isEmpty {
             PassageList(title: "Sources", passages: evidence).id(evidence)
         } else {
-            PassageList(title: "Sources", passages: state.latestSemanticExcerpts.map { excerpt in
-                Passage(source: excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle, text: excerpt.text)
-            })
+            PassageList(
+                title: "Sources",
+                passages: state.latestSemanticExcerpts.map { excerpt in
+                    Passage(source: excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle, text: excerpt.text)
+                }
+            )
             .id(state.latestSemanticExcerpts.map(\.id))
         }
         if let trace = state.latestTrace, !trace.matchedTriples.isEmpty || !state.latestSemanticExcerpts.isEmpty && !evidence.isEmpty {
@@ -135,7 +143,9 @@ struct AnswerView: View {
 
     private func searchDetails(_ trace: RetrievalTrace) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Excerpts: \(trace.excerptsKept) kept · best \(trace.topScore.map { String(format: "%.3f", $0) } ?? "n/a") · gate \(String(format: "%.2f", trace.gateThreshold)) \(trace.gatePassed ? "passed" : "not passed")")
+            Text(
+                "Excerpts: \(trace.excerptsKept) kept · best \(trace.topScore.map { String(format: "%.3f", $0) } ?? "n/a") · gate \(String(format: "%.2f", trace.gateThreshold)) \(trace.gatePassed ? "passed" : "not passed")"
+            )
             Text("Embed: \(trace.embedStatus) (\(trace.embedMs) ms) · Chunks: \(trace.chunksEmbedded)/\(trace.chunksTotal)")
             Text("Router: \(trace.routerStatus)\(trace.routerScope.map { " → \($0)" } ?? "") (\(trace.routerMs) ms)")
             Text("Time: search \(trace.retrievalMs) ms · AI \(trace.llmMs) ms")
@@ -195,17 +205,17 @@ struct MarkdownText: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(markdownBlocks(source).enumerated()), id: \.offset) { _, block in
                 switch block {
-                case let .heading(level, text):
+                case .heading(let level, let text):
                     Text(inline(text)).font(level <= 2 ? .title3.weight(.semibold) : .headline)
-                case let .paragraph(text):
+                case .paragraph(let text):
                     Text(inline(text))
-                case let .item(marker, depth, text):
+                case .item(let marker, let depth, let text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(marker).foregroundStyle(.secondary)
                         Text(inline(text))
                     }
                     .padding(.leading, CGFloat(depth) * 16)
-                case let .code(text):
+                case .code(let text):
                     Text(text)
                         .font(.callout.monospaced())
                         .padding(8)

@@ -1,10 +1,12 @@
-use std::sync::{Arc, Mutex};
-use crate::graph::{Edge as CoreEdge, Graph as CoreGraph, Node as CoreNode, SourceSpan as CoreSourceSpan};
+use crate::graph::{
+    Edge as CoreEdge, Graph as CoreGraph, Node as CoreNode, SourceSpan as CoreSourceSpan,
+};
 use crate::parser::{
     chunk_text_for_ingestion, extract_graph_data_diagnosed_at, extract_with_config, shift_report,
     ExtractorBackend as CoreExtractorBackend, ExtractorConfig as CoreExtractorConfig,
 };
 use crate::query::{query_knowledge_graph, search_graph, QueryError as CoreQueryError};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SourceSpanBridge {
@@ -178,7 +180,10 @@ pub enum FfiError {
     #[error("Missing entity: {entity}. Suggestion: {suggestion}")]
     MissingEntity { entity: String, suggestion: String },
     #[error("Ambiguous relationship in query '{query}': {candidates:?}")]
-    AmbiguousRelationship { query: String, candidates: Vec<String> },
+    AmbiguousRelationship {
+        query: String,
+        candidates: Vec<String>,
+    },
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -244,9 +249,17 @@ impl KnowledgeGraphEngine {
         for (chunk, base_line) in chunks {
             let report = if let Some(ref cfg) = config {
                 let core_cfg: CoreExtractorConfig = cfg.clone().into();
-                shift_report(extract_with_config(&content[chunk.clone()], &doc_id, base_line, &core_cfg), chunk.start)
+                shift_report(
+                    extract_with_config(&content[chunk.clone()], &doc_id, base_line, &core_cfg),
+                    chunk.start,
+                )
             } else {
-                extract_graph_data_diagnosed_at(&content[chunk.clone()], &doc_id, base_line, chunk.start)
+                extract_graph_data_diagnosed_at(
+                    &content[chunk.clone()],
+                    &doc_id,
+                    base_line,
+                    chunk.start,
+                )
             };
 
             total_entities += report.graph_data.entities.len() as u64;
@@ -256,10 +269,15 @@ impl KnowledgeGraphEngine {
             all_warnings.extend(report.warnings);
 
             combined_data.entities.extend(report.graph_data.entities);
-            combined_data.relationships.extend(report.graph_data.relationships);
+            combined_data
+                .relationships
+                .extend(report.graph_data.relationships);
         }
 
-        let mut graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let mut graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         graph.upsert_document_data(&doc_id, &title, &content, combined_data);
 
         Ok(ExtractionStatsBridge {
@@ -273,12 +291,19 @@ impl KnowledgeGraphEngine {
 
     /// Queries the knowledge graph and returns an answer accompanied by the full verification trace.
     pub fn query(&self, question: String) -> Result<QueryTraceBridge, FfiError> {
-        let graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         let trace = query_knowledge_graph(&graph, &question)?;
 
         Ok(QueryTraceBridge {
             answer: trace.answer,
-            trace_path: trace.trace_path.iter().map(SourceSpanBridge::from).collect(),
+            trace_path: trace
+                .trace_path
+                .iter()
+                .map(SourceSpanBridge::from)
+                .collect(),
             matched_nodes: trace.matched_nodes,
             matched_triples: trace
                 .matched_triples
@@ -295,7 +320,10 @@ impl KnowledgeGraphEngine {
 
     /// Performs fuzzy/ranked keyword search on nodes and edges.
     pub fn search(&self, search_text: String) -> Result<SearchResultsBridge, FfiError> {
-        let graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         let res = search_graph(&graph, &search_text);
 
         Ok(SearchResultsBridge {
@@ -324,40 +352,58 @@ impl KnowledgeGraphEngine {
 
     /// Returns all canonical nodes in the graph for SwiftUI Canvas rendering.
     pub fn get_nodes(&self) -> Result<Vec<NodeBridge>, FfiError> {
-        let graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         Ok(graph.nodes.iter().map(NodeBridge::from).collect())
     }
 
     /// Returns all canonical directed edges in the graph for SwiftUI Canvas rendering.
     pub fn get_edges(&self) -> Result<Vec<EdgeBridge>, FfiError> {
-        let graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         Ok(graph.edges.iter().map(EdgeBridge::from).collect())
     }
 
     /// Removes a document and prunes its associated nodes and edges.
     pub fn remove_document(&self, doc_id: String) -> Result<(), FfiError> {
-        let mut graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let mut graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         graph.remove_document(&doc_id);
         Ok(())
     }
 
     /// Clears the entire graph.
     pub fn clear(&self) -> Result<(), FfiError> {
-        let mut graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let mut graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         *graph = CoreGraph::new();
         Ok(())
     }
 
     /// Exports the graph as JSON.
     pub fn export_json(&self) -> Result<String, FfiError> {
-        let graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         serde_json::to_string_pretty(&*graph)
             .map_err(|e| FfiError::Internal(format!("Failed to serialize graph: {e}")))
     }
 
     /// Returns summary counts: (documents, nodes, edges).
     pub fn summary_counts(&self) -> Result<Vec<u64>, FfiError> {
-        let graph = self.inner.lock().map_err(|e| FfiError::Internal(e.to_string()))?;
+        let graph = self
+            .inner
+            .lock()
+            .map_err(|e| FfiError::Internal(e.to_string()))?;
         Ok(vec![
             graph.documents.len() as u64,
             graph.nodes.len() as u64,
@@ -388,8 +434,13 @@ pub fn merge_graph_into_store(
 ) -> Result<(), FfiError> {
     let app = CoreGraph::from_json(&app_graph_json)
         .map_err(|e| FfiError::Internal(format!("Failed to parse graph JSON: {e}")))?;
-    CoreGraph::merge_into_store(std::path::Path::new(&store_path), app, &removed_doc_ids, wipe_unmanaged)
-        .map_err(FfiError::Internal)
+    CoreGraph::merge_into_store(
+        std::path::Path::new(&store_path),
+        app,
+        &removed_doc_ids,
+        wipe_unmanaged,
+    )
+    .map_err(FfiError::Internal)
 }
 
 /// Standalone helper to auto-detect MLX model paths on macOS.
@@ -414,7 +465,12 @@ mod tests {
         fn path(&self) -> PathBuf {
             self.0.join("graph.json")
         }
-        fn sync(&self, app: &Arc<KnowledgeGraphEngine>, removed: &[&str], wipe: bool) -> Result<(), FfiError> {
+        fn sync(
+            &self,
+            app: &Arc<KnowledgeGraphEngine>,
+            removed: &[&str],
+            wipe: bool,
+        ) -> Result<(), FfiError> {
             merge_graph_into_store(
                 app.export_json().unwrap(),
                 self.path().to_string_lossy().into_owned(),
@@ -439,7 +495,9 @@ mod tests {
     fn engine(docs: &[(&str, &str)]) -> Arc<KnowledgeGraphEngine> {
         let engine = KnowledgeGraphEngine::new();
         for (id, text) in docs {
-            engine.ingest_document(id.to_string(), id.to_string(), text.to_string(), None).unwrap();
+            engine
+                .ingest_document(id.to_string(), id.to_string(), text.to_string(), None)
+                .unwrap();
         }
         engine
     }
@@ -450,9 +508,14 @@ mod tests {
 
     /// Every attribution belonging to `doc_id`, sorted.
     fn spans(graph: &CoreGraph, doc_id: &str) -> Vec<String> {
-        let nodes = graph.nodes.iter().flat_map(|n| n.attributions.iter().map(move |s| (n.id.clone(), s)));
+        let nodes = graph
+            .nodes
+            .iter()
+            .flat_map(|n| n.attributions.iter().map(move |s| (n.id.clone(), s)));
         let edges = graph.edges.iter().flat_map(|e| {
-            e.attributions.iter().map(move |s| (format!("{} {} {}", e.from, e.relation, e.to), s))
+            e.attributions
+                .iter()
+                .map(move |s| (format!("{} {} {}", e.from, e.relation, e.to), s))
         });
         let mut out: Vec<String> = nodes
             .chain(edges)
@@ -489,9 +552,21 @@ mod tests {
     #[test]
     fn app_update_replaces_only_that_documents_spans() {
         let (store, mcp) = seeded("update");
-        store.sync(&engine(&[("app", APP), ("other", "Carol Smith founded Delta Works.\n")]), &[], false).unwrap();
+        store
+            .sync(
+                &engine(&[
+                    ("app", APP),
+                    ("other", "Carol Smith founded Delta Works.\n"),
+                ]),
+                &[],
+                false,
+            )
+            .unwrap();
         let other = spans(&store.load(), "other");
-        let updated = engine(&[("app", "Bob Stone founded Gamma Industries.\n"), ("other", "Carol Smith founded Delta Works.\n")]);
+        let updated = engine(&[
+            ("app", "Bob Stone founded Gamma Industries.\n"),
+            ("other", "Carol Smith founded Delta Works.\n"),
+        ]);
         store.sync(&updated, &[], false).unwrap();
         let graph = store.load();
         assert_eq!(spans(&graph, "mcp"), mcp);
@@ -505,8 +580,20 @@ mod tests {
     #[test]
     fn removing_a_document_drops_only_that_document() {
         let (store, mcp) = seeded("remove");
-        store.sync(&engine(&[("app", APP), ("keep", "Carol Smith founded Delta Works.\n")]), &[], false).unwrap();
-        store.sync(&engine(&[("keep", "Carol Smith founded Delta Works.\n")]), &["app"], false).unwrap();
+        store
+            .sync(
+                &engine(&[("app", APP), ("keep", "Carol Smith founded Delta Works.\n")]),
+                &[],
+                false,
+            )
+            .unwrap();
+        store
+            .sync(
+                &engine(&[("keep", "Carol Smith founded Delta Works.\n")]),
+                &["app"],
+                false,
+            )
+            .unwrap();
         let graph = store.load();
         assert_eq!(doc_ids(&graph), ["keep", "mcp"]);
         assert_eq!(spans(&graph, "mcp"), mcp);
@@ -542,7 +629,9 @@ mod tests {
         std::fs::create_dir_all(&store.0).unwrap();
         std::fs::write(store.path(), "{not json").unwrap();
         for wipe in [false, true] {
-            let err = store.sync(&engine(&[("app", APP)]), &["mcp"], wipe).unwrap_err();
+            let err = store
+                .sync(&engine(&[("app", APP)]), &["mcp"], wipe)
+                .unwrap_err();
             assert!(err.to_string().contains("left untouched"), "{err}");
             assert_eq!(std::fs::read_to_string(store.path()).unwrap(), "{not json");
         }

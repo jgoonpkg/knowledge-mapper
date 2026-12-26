@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import CognitiveMediatorLogic
 
 final class CitationsTests: XCTestCase {

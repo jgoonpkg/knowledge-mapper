@@ -135,7 +135,11 @@ pub struct Edge {
 
 impl Edge {
     /// Constructs a new directed edge using normalized endpoint IDs and an uppercase relation type.
-    pub fn new(from: impl Into<String>, relation: impl Into<String>, to: impl Into<String>) -> Self {
+    pub fn new(
+        from: impl Into<String>,
+        relation: impl Into<String>,
+        to: impl Into<String>,
+    ) -> Self {
         Self {
             from: normalize_id(&from.into()),
             to: normalize_id(&to.into()),
@@ -154,7 +158,10 @@ impl Edge {
 
 /// The singulars an English plural could come from, most likely first. Only the last word changes.
 pub(crate) fn singular_of(name: &str) -> Vec<String> {
-    if name.len() < 4 || !name.ends_with('s') || ["ss", "us", "is", "news"].iter().any(|e| name.ends_with(e)) {
+    if name.len() < 4
+        || !name.ends_with('s')
+        || ["ss", "us", "is", "news"].iter().any(|e| name.ends_with(e))
+    {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -162,7 +169,10 @@ pub(crate) fn singular_of(name: &str) -> Vec<String> {
         out.push(format!("{stem}y"));
     }
     if let Some(stem) = name.strip_suffix("es") {
-        if ["s", "x", "z", "ch", "sh"].iter().any(|e| stem.ends_with(e)) {
+        if ["s", "x", "z", "ch", "sh"]
+            .iter()
+            .any(|e| stem.ends_with(e))
+        {
             out.push(stem.to_string());
         }
     }
@@ -177,7 +187,10 @@ fn mostly_capitalised(text: &str, word: &str) -> bool {
     for (at, _) in lower.match_indices(&word.to_ascii_lowercase()) {
         let before = text[..at].trim_end_matches(' ').chars().next_back();
         let whole = !text[at + word.len()..].starts_with(char::is_alphanumeric);
-        if whole && before.is_some_and(|c| c.is_lowercase() || c == ',') && text[..at].ends_with(' ') {
+        if whole
+            && before.is_some_and(|c| c.is_lowercase() || c == ',')
+            && text[..at].ends_with(' ')
+        {
             if text[at..].starts_with(char::is_uppercase) {
                 capital += 1;
             } else {
@@ -331,7 +344,12 @@ impl Graph {
             return;
         };
         let here = |n: &Node| n.attributions.iter().any(|s| s.doc_id == doc_id);
-        let singles: HashSet<&str> = self.nodes.iter().filter(|n| here(n)).map(|n| n.id.as_str()).collect();
+        let singles: HashSet<&str> = self
+            .nodes
+            .iter()
+            .filter(|n| here(n))
+            .map(|n| n.id.as_str())
+            .collect();
         let mut pairs: Vec<(String, String)> = Vec::new();
         let only_here = |n: &&Node| n.attributions.iter().all(|s| s.doc_id == doc_id);
         for node in self.nodes.iter().filter(|n| here(n)).filter(only_here) {
@@ -343,7 +361,11 @@ impl Graph {
                 continue;
             };
             // A plural written as a name ("Windows") is not the plural of the common word.
-            let one = self.nodes.iter().find(|n| n.id == singular).map(|n| n.label.clone());
+            let one = self
+                .nodes
+                .iter()
+                .find(|n| n.id == singular)
+                .map(|n| n.label.clone());
             if mostly_capitalised(&content, &node.label)
                 && !one.is_some_and(|label| mostly_capitalised(&content, &label))
             {
@@ -396,7 +418,11 @@ impl Graph {
     ) -> Result<(), String> {
         let _lock = lock_store(path)?;
         let stored = load_graph(path)?;
-        let mut merged = if wipe_unmanaged { Graph::new() } else { stored.clone() };
+        let mut merged = if wipe_unmanaged {
+            Graph::new()
+        } else {
+            stored.clone()
+        };
         for doc_id in removed.iter().chain(app.documents.keys()) {
             merged.remove_document(doc_id);
         }
@@ -535,7 +561,9 @@ impl Graph {
         for edge in &self.edges {
             out.push_str(&format!(
                 "    {} -->|{}| {}\n",
-                name(&edge.from), edge.relation, name(&edge.to)
+                name(&edge.from),
+                edge.relation,
+                name(&edge.to)
             ));
         }
         out
@@ -558,11 +586,18 @@ impl Graph {
                 .find_node(&edge.to)
                 .map(|n| n.label.as_str())
                 .unwrap_or(&edge.to);
-            out.push_str(&format!("- **{}** —[{}]--> **{}**\n", src, edge.relation, tgt));
+            out.push_str(&format!(
+                "- **{}** —[{}]--> **{}**\n",
+                src, edge.relation, tgt
+            ));
             for sp in &edge.attributions {
                 out.push_str(&format!(
                     "  - Citation (`{}` L{}): \"{}\"\n",
-                    if sp.doc_id.is_empty() { "chunk" } else { &sp.doc_id },
+                    if sp.doc_id.is_empty() {
+                        "chunk"
+                    } else {
+                        &sp.doc_id
+                    },
                     sp.line,
                     sp.excerpt
                 ));
@@ -765,10 +800,20 @@ fn three_way(base: &Graph, ours: &Graph, theirs: Graph) -> Graph {
             out.documents.insert(id.clone(), doc.clone());
         }
     }
-    for id in base.documents.keys().filter(|id| !ours.documents.contains_key(*id)) {
+    for id in base
+        .documents
+        .keys()
+        .filter(|id| !ours.documents.contains_key(*id))
+    {
         out.documents.remove(id);
     }
-    apply_changes(&mut out.nodes, &base.nodes, &ours.nodes, |n| n.id.clone(), |n| &mut n.attributions);
+    apply_changes(
+        &mut out.nodes,
+        &base.nodes,
+        &ours.nodes,
+        |n| n.id.clone(),
+        |n| &mut n.attributions,
+    );
     apply_changes(
         &mut out.edges,
         &base.edges,
@@ -791,14 +836,16 @@ fn apply_changes<T: Clone + PartialEq, K: std::hash::Hash + Eq>(
     let mine: std::collections::HashMap<K, &T> = ours.iter().map(|x| (key(x), x)).collect();
     let spans_of = |item: &T| spans(&mut item.clone()).clone();
 
-    out.retain_mut(|item| match (before.get(&key(item)), mine.get(&key(item))) {
-        (Some(old), None) => {
-            let old = spans_of(old);
-            spans(item).retain(|s| !old.contains(s));
-            !spans(item).is_empty()
-        }
-        _ => true,
-    });
+    out.retain_mut(
+        |item| match (before.get(&key(item)), mine.get(&key(item))) {
+            (Some(old), None) => {
+                let old = spans_of(old);
+                spans(item).retain(|s| !old.contains(s));
+                !spans(item).is_empty()
+            }
+            _ => true,
+        },
+    );
 
     for item in ours {
         let old = before.get(&key(item));
@@ -827,7 +874,10 @@ fn apply_changes<T: Clone + PartialEq, K: std::hash::Hash + Eq>(
 /// Missing file means an empty graph; an unreadable or corrupt one is an error,
 /// so it is never replaced by an empty graph on the next save.
 pub fn load_graph(path: &Path) -> Result<Graph, String> {
-    if !path.try_exists().map_err(|e| format!("cannot access {}: {}", path.display(), e))? {
+    if !path
+        .try_exists()
+        .map_err(|e| format!("cannot access {}: {}", path.display(), e))?
+    {
         return Ok(Graph::new());
     }
     Graph::load_from_file(path).map_err(|e| {
@@ -842,7 +892,11 @@ pub fn lock_store(path: &Path) -> Result<fs::File, String> {
         if let Some(dir) = lock_path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let file = fs::File::options().create(true).truncate(false).write(true).open(&lock_path)?;
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)?;
         file.lock()?;
         Ok(file)
     };
@@ -855,7 +909,13 @@ pub fn normalize_id(label: &str) -> String {
         .trim()
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '+' || c == '#' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '+' || c == '#' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect::<String>()
         .split('_')
         // Kept only after a word ("c++", "c#"); a leading "#" or "+" is punctuation.
@@ -902,9 +962,19 @@ pub struct ResolvedSpan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpanError {
     MissingDocument(String),
-    OutOfRange { start: usize, end: usize, len: usize },
-    InvalidUtf8Boundary { start: usize, end: usize },
-    ExcerptMismatch { expected: String, actual: String },
+    OutOfRange {
+        start: usize,
+        end: usize,
+        len: usize,
+    },
+    InvalidUtf8Boundary {
+        start: usize,
+        end: usize,
+    },
+    ExcerptMismatch {
+        expected: String,
+        actual: String,
+    },
 }
 
 pub fn normalize_text(input: &str) -> String {
@@ -913,20 +983,35 @@ pub fn normalize_text(input: &str) -> String {
 
 /// Safely resolves a [`SourceSpan`] against `graph.documents`, returning surrounding context lines
 /// without panicking on stale offsets or invalid UTF-8 boundaries.
-pub fn resolve_span(graph: &Graph, span: &SourceSpan, context_lines: usize) -> Result<ResolvedSpan, SpanError> {
+pub fn resolve_span(
+    graph: &Graph,
+    span: &SourceSpan,
+    context_lines: usize,
+) -> Result<ResolvedSpan, SpanError> {
     let doc = graph
         .documents
         .get(&span.doc_id)
         .ok_or_else(|| SpanError::MissingDocument(span.doc_id.clone()))?;
     let content = &doc.content;
     if span.start > span.end || span.end > content.len() {
-        return Err(SpanError::OutOfRange { start: span.start, end: span.end, len: content.len() });
+        return Err(SpanError::OutOfRange {
+            start: span.start,
+            end: span.end,
+            len: content.len(),
+        });
     }
     if !content.is_char_boundary(span.start) || !content.is_char_boundary(span.end) {
-        return Err(SpanError::InvalidUtf8Boundary { start: span.start, end: span.end });
+        return Err(SpanError::InvalidUtf8Boundary {
+            start: span.start,
+            end: span.end,
+        });
     }
     let Some(matched) = content.get(span.start..span.end) else {
-        return Err(SpanError::OutOfRange { start: span.start, end: span.end, len: content.len() });
+        return Err(SpanError::OutOfRange {
+            start: span.start,
+            end: span.end,
+            len: content.len(),
+        });
     };
     if matched != span.excerpt {
         return Err(SpanError::ExcerptMismatch {
@@ -942,7 +1027,9 @@ pub fn resolve_span(graph: &Graph, span: &SourceSpan, context_lines: usize) -> R
         let prefix_lines: Vec<&str> = content[..line_start].lines().collect();
         let keep = prefix_lines.len().saturating_sub(context_lines);
         let mut s = prefix_lines[keep..].join("\n");
-        if !s.is_empty() { s.push('\n'); }
+        if !s.is_empty() {
+            s.push('\n');
+        }
         s.push_str(&content[line_start..span.start]);
         s
     };
@@ -952,7 +1039,9 @@ pub fn resolve_span(graph: &Graph, span: &SourceSpan, context_lines: usize) -> R
         let rest = &content[span.end..];
         let mut taken = Vec::new();
         for (idx, l) in rest.split('\n').enumerate() {
-            if idx > context_lines { break; }
+            if idx > context_lines {
+                break;
+            }
             taken.push(l);
         }
         taken.join("\n")
@@ -1018,7 +1107,12 @@ mod tests {
             }],
         };
 
-        graph.upsert_document_data("doc-1", "Intro", "The Knowledge Mapper was conceived by Jane Doe.", data1);
+        graph.upsert_document_data(
+            "doc-1",
+            "Intro",
+            "The Knowledge Mapper was conceived by Jane Doe.",
+            data1,
+        );
 
         let data2 = GraphData {
             entities: vec![Entity {
@@ -1055,7 +1149,14 @@ mod tests {
         let raw = "Line 1: café 🎹\r\nLine 2: 東京 e\u{0301} test\r\nLine 3: end";
         let norm = normalize_text(raw);
         let mut g = Graph::new();
-        g.documents.insert("d1".into(), DocumentRecord { id: "d1".into(), title: "Test".into(), content: norm.clone() });
+        g.documents.insert(
+            "d1".into(),
+            DocumentRecord {
+                id: "d1".into(),
+                title: "Test".into(),
+                content: norm.clone(),
+            },
+        );
         let needle = "東京";
         let start = norm.find(needle).unwrap();
         let end = start + needle.len();
@@ -1067,11 +1168,17 @@ mod tests {
 
         // Bad UTF-8 boundary must return Err, never panic
         let bad_utf8 = SourceSpan::new(2, start + 1, end, needle).with_doc_id("d1");
-        assert!(matches!(resolve_span(&g, &bad_utf8, 0), Err(SpanError::InvalidUtf8Boundary { .. })));
+        assert!(matches!(
+            resolve_span(&g, &bad_utf8, 0),
+            Err(SpanError::InvalidUtf8Boundary { .. })
+        ));
 
         // Out-of-range must return Err, never panic
         let oob = SourceSpan::new(1, 0, norm.len() + 10, needle).with_doc_id("d1");
-        assert!(matches!(resolve_span(&g, &oob, 0), Err(SpanError::OutOfRange { .. })));
+        assert!(matches!(
+            resolve_span(&g, &oob, 0),
+            Err(SpanError::OutOfRange { .. })
+        ));
     }
 }
 
@@ -1081,7 +1188,10 @@ mod naming_tests {
 
     #[test]
     fn symbols_that_are_part_of_a_name_are_kept() {
-        assert_eq!(["C", "C++", "C#", "#1 Fan"].map(normalize_id), ["c", "c++", "c#", "1_fan"]);
+        assert_eq!(
+            ["C", "C++", "C#", "#1 Fan"].map(normalize_id),
+            ["c", "c++", "c#", "1_fan"]
+        );
     }
 
     #[test]
@@ -1089,13 +1199,22 @@ mod naming_tests {
         let data = |names: &[&str]| GraphData {
             entities: names
                 .iter()
-                .map(|n| Entity { name: (*n).to_string(), entity_type: "Concept".into(), attribution: SourceSpan::new(1, 0, 0, *n) })
+                .map(|n| Entity {
+                    name: (*n).to_string(),
+                    entity_type: "Concept".into(),
+                    attribution: SourceSpan::new(1, 0, 0, *n),
+                })
                 .collect(),
             relationships: Vec::new(),
         };
         let mut graph = Graph::new();
         graph.upsert_document_data("os", "os", "x", data(&["Windows"]));
-        graph.upsert_document_data("house", "house", "a window, two windows", data(&["window", "Windows"]));
+        graph.upsert_document_data(
+            "house",
+            "house",
+            "a window, two windows",
+            data(&["window", "Windows"]),
+        );
         assert!(graph.nodes.iter().any(|n| n.id == "windows"));
     }
 }

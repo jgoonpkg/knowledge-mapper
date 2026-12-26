@@ -51,7 +51,7 @@ public func markdownBlocks(_ source: String) -> [MarkdownBlock] {
             let marker = raw.first?.isNumber == true ? raw : "•"
             let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
             blocks.append(.item(marker: marker, depth: min(indent / 2, 3), text: balanced(String(trimmed[match.upperBound...]))))
-        } else if paragraph.isEmpty, line.first?.isWhitespace == true, case let .item(marker, depth, text)? = blocks.last {
+        } else if paragraph.isEmpty, line.first?.isWhitespace == true, case .item(let marker, let depth, let text)? = blocks.last {
             // An indented line carries on the list item above it.
             blocks[blocks.count - 1] = .item(marker: marker, depth: depth, text: balanced(text + " " + trimmed))
         } else {
@@ -67,7 +67,8 @@ public func markdownBlocks(_ source: String) -> [MarkdownBlock] {
 private func balanced(_ text: String) -> String {
     // Inside backticks, asterisks are meant literally.
     guard !text.contains("`"), (text.components(separatedBy: "**").count - 1) % 2 == 1,
-          let last = text.range(of: "**", options: .backwards) else { return text }
+        let last = text.range(of: "**", options: .backwards)
+    else { return text }
     return text.replacingCharacters(in: last, with: "")
 }
 
@@ -169,7 +170,8 @@ public func bestFirst<Item>(_ items: [Item], for question: String, text: (Item) 
     let scored = items.enumerated().map { order, item in
         (order: order, item: item, shared: sharedWords(text(item), with: question))
     }
-    return scored
+    return
+        scored
         .sorted { $0.shared == $1.shared ? $0.order < $1.order : $0.shared > $1.shared }
         .map(\.item)
 }

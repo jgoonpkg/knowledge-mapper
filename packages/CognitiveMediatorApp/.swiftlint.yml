@@ -1,4 +1,5 @@
 disabled_rules:
+  - closure_parameter_position
   - cyclomatic_complexity
   - file_length
   - force_try

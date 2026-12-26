@@ -10,7 +10,7 @@ let package = Package(
         .library(
             name: "CognitiveMediatorCore",
             targets: ["CognitiveMediatorCore"]
-        ),
+        )
     ],
     targets: [
         .target(
@@ -24,7 +24,7 @@ let package = Package(
             path: "Sources/CognitiveMediatorCore",
             linkerSettings: [
                 .linkedLibrary("knowledge_mapper"),
-                .unsafeFlags(["-L../../target/release"])
+                .unsafeFlags(["-L../../target/release"]),
             ]
         ),
         .executableTarget(

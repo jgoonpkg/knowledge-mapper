@@ -44,8 +44,9 @@ public func shouldAutoDetectEndpoints(savedChat: String?, savedEmbed: String?) -
 
 /// Keeps cached embeddings only for chunks whose document and text are unchanged.
 public func reusingEmbeddings(_ fresh: [DocumentChunk], from cached: [DocumentChunk]) -> [DocumentChunk] {
-    let known = Dictionary(cached.compactMap { chunk in chunk.embedding.map { ([chunk.docId, chunk.text], $0) } },
-                           uniquingKeysWith: { first, _ in first })
+    let known = Dictionary(
+        cached.compactMap { chunk in chunk.embedding.map { ([chunk.docId, chunk.text], $0) } },
+        uniquingKeysWith: { first, _ in first })
     return fresh.map { chunk in
         var chunk = chunk
         chunk.embedding = known[[chunk.docId, chunk.text]]

@@ -9,6 +9,7 @@ import json
 import argparse
 from pathlib import Path
 
+
 def resolve_model_path(path_str: str) -> str:
     p = Path(path_str).expanduser().resolve()
     if p.is_file():
@@ -16,9 +17,11 @@ def resolve_model_path(path_str: str) -> str:
         return str(p.parent)
     return str(p)
 
+
 def run_test(model_path: str):
     try:
         from mlx_lm import load
+
         resolved = resolve_model_path(model_path)
         print(f"STATUS: Loading MLX model from {resolved}...", file=sys.stderr)
         model, tokenizer = load(resolved)
@@ -27,9 +30,10 @@ def run_test(model_path: str):
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(1)
 
+
 def run_extraction(model_path: str):
     resolved = resolve_model_path(model_path)
-    
+
     # Read text chunk from stdin
     input_text = sys.stdin.read().strip()
     if not input_text:
@@ -38,6 +42,7 @@ def run_extraction(model_path: str):
 
     try:
         from mlx_lm import load, generate
+
         model, tokenizer = load(resolved)
 
         prompt = (
@@ -76,6 +81,7 @@ def run_extraction(model_path: str):
         print(f"ERROR: MLX extraction failed: {e}", file=sys.stderr)
         sys.exit(2)
 
+
 def main():
     parser = argparse.ArgumentParser(description="CognitiveMediator MLX Metal Runner")
     parser.add_argument("--model", required=True, help="Path to model directory or safetensors")
@@ -86,6 +92,7 @@ def main():
         run_test(args.model)
     else:
         run_extraction(args.model)
+
 
 if __name__ == "__main__":
     main()

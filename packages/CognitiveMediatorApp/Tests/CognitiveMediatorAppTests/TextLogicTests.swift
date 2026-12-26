@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import CognitiveMediatorLogic
 
 final class TextLogicTests: XCTestCase {
@@ -14,7 +15,8 @@ final class TextLogicTests: XCTestCase {
     }
 
     func testBuildChunksKeepsPageOfFlushedText() {
-        let content = "[Page 3]\nThe warping engine stretches audio in real time.\n\n[Page 4]\nClips can be launched from the session view grid."
+        let content =
+            "[Page 3]\nThe warping engine stretches audio in real time.\n\n[Page 4]\nClips can be launched from the session view grid."
         let chunks = buildChunks(docId: "d", docTitle: "Doc", content: content, targetSize: 60, overlap: 10)
 
         XCTAssertEqual(chunks.first?.text, "The warping engine stretches audio in real time.")
@@ -102,7 +104,8 @@ final class TextLogicTests: XCTestCase {
     }
 
     func testStripTOCLinesKeepsProseEndingInANumber() {
-        let page = "Ableton Reference Manual Version 9\nDrag the field to set the tempo to 120\nThe mixer has two sections.\nLoading…\nEach track has a fader.\nSends feed the return tracks.\nReturns have their own effects.\nThe master sums every track."
+        let page =
+            "Ableton Reference Manual Version 9\nDrag the field to set the tempo to 120\nThe mixer has two sections.\nLoading…\nEach track has a fader.\nSends feed the return tracks.\nReturns have their own effects.\nThe master sums every track."
         XCTAssertEqual(stripTOCLines(page), page)
     }
 

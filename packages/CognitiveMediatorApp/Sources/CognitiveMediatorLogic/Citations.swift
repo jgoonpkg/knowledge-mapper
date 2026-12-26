@@ -51,7 +51,11 @@ public func checkedCitations(_ answer: String, given: String, titles: [String]) 
         }
         let bare = line.trimmingCharacters(in: .whitespaces)
         // A line that was only a list marker and a citation.
-        if (line != original || bare != original) && ["", "-", "*", "•"].contains(bare) && !original.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+        if (line != original || bare != original) && ["", "-", "*", "•"].contains(bare)
+            && !original.trimmingCharacters(in: .whitespaces).isEmpty
+        {
+            continue
+        }
         if bare.range(of: #"^([-*•]|\d+\.)\s*\[[^\[\]]+\]$"#, options: .regularExpression) != nil {
             let citation = normal(bare.drop { $0 != "[" })
             if !listed.insert(citation).inserted {
@@ -63,7 +67,9 @@ public func checkedCitations(_ answer: String, given: String, titles: [String]) 
     }
     // A "Sources:" heading with nothing left under it.
     while let last = lines.last?.trimmingCharacters(in: .whitespaces),
-          last.isEmpty || last.range(of: #"^[#*\s]*(sources|citations|references)[*\s:]*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        last.isEmpty
+            || last.range(of: #"^[#*\s]*(sources|citations|references)[*\s:]*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    {
         lines.removeLast()
     }
     return (lines.joined(separator: "\n"), removed)

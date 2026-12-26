@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import CognitiveMediatorApp
 @testable import CognitiveMediatorLogic
 
@@ -90,10 +91,11 @@ final class AnswerTests: XCTestCase {
     fileprivate func wait(for condition: () -> Bool) async { for _ in 0..<300 where !condition() { await pause(0.02) } }
 
     fileprivate func makeState(_ documents: [String: String]) async throws -> AppState {
-        let state = AppState(paths: WorkspacePaths(
-            autosaveURL: directory.appendingPathComponent("support/autosave.json"),
-            mcpGraphURL: directory.appendingPathComponent("store/graph.json")
-        ), startServices: false)
+        let state = AppState(
+            paths: WorkspacePaths(
+                autosaveURL: directory.appendingPathComponent("support/autosave.json"),
+                mcpGraphURL: directory.appendingPathComponent("store/graph.json")
+            ), startServices: false)
         states.append(state)
         state.aiEndpointURL = "http://stub.test/v1/chat/completions"
         state.embedEndpointURL = "http://stub.test/v1/embeddings"

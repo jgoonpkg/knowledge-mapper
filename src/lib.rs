@@ -12,14 +12,15 @@ pub use graph::{
     Relationship, SourceSpan,
 };
 pub use parser::{
-    extract_graph_data, extract_graph_data_diagnosed, extract_graph_data_with_doc,
-    chunk_text_for_ingestion, dehyphenate_text, truncate_noun_phrase, extract_with_config, is_invalid_entity_fragment, find_mlx_runner_script, infer_entity_type, resolve_span, shift_report, extract_graph_data_diagnosed_at,
-    resolve_span_in_range, test_mlx_model, test_ollama_endpoint, ExtractionReport,
-    ExtractorBackend, ExtractorConfig, shutdown_sidecar,
+    chunk_text_for_ingestion, dehyphenate_text, extract_graph_data, extract_graph_data_diagnosed,
+    extract_graph_data_diagnosed_at, extract_graph_data_with_doc, extract_with_config,
+    find_mlx_runner_script, infer_entity_type, is_invalid_entity_fragment, resolve_span,
+    resolve_span_in_range, shift_report, shutdown_sidecar, test_mlx_model, test_ollama_endpoint,
+    truncate_noun_phrase, ExtractionReport, ExtractorBackend, ExtractorConfig,
 };
 pub use query::{
-    query_graph, query_knowledge_graph, search_graph, EdgeSearchHit, MatchedTriple,
-    NodeSearchHit, QueryError, QueryTrace, SearchResults,
+    query_graph, query_knowledge_graph, search_graph, EdgeSearchHit, MatchedTriple, NodeSearchHit,
+    QueryError, QueryTrace, SearchResults,
 };
 
 /// Executes the full Cognitive Mediator loop:

@@ -92,12 +92,18 @@ fn filtered_indices(graph: &Graph, query: &str) -> Vec<usize> {
 
 fn build_graphrag_context(graph: &Graph, trace: &QueryTrace) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Deterministic Graph Summary:\n{}\n\n", trace.answer));
+    out.push_str(&format!(
+        "Deterministic Graph Summary:\n{}\n\n",
+        trace.answer
+    ));
 
     if !trace.matched_triples.is_empty() {
         out.push_str("Matched Graph Triples:\n");
         for t in trace.matched_triples.iter().take(12) {
-            out.push_str(&format!("- {} --[{}]--> {}\n", t.source, t.relation, t.target));
+            out.push_str(&format!(
+                "- {} --[{}]--> {}\n",
+                t.source, t.relation, t.target
+            ));
         }
         out.push('\n');
     }
@@ -169,7 +175,12 @@ fn resolve_local_ai_model(endpoint: &str) -> Result<String, String> {
         })
 }
 
-fn call_local_ai_chat(endpoint: &str, model: &str, question: &str, context: &str) -> Result<String, String> {
+fn call_local_ai_chat(
+    endpoint: &str,
+    model: &str,
+    question: &str,
+    context: &str,
+) -> Result<String, String> {
     if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
         return Err("Invalid AI endpoint URL (must start with http:// or https://)".to_string());
     }
@@ -236,15 +247,12 @@ fn call_local_ai_chat(endpoint: &str, model: &str, question: &str, context: &str
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    content
-        .or(reasoning)
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| {
-            let finish = parsed["choices"][0]["finish_reason"]
-                .as_str()
-                .unwrap_or("unknown");
-            format!("Empty response from local AI server (finish_reason: {finish})")
-        })
+    content.or(reasoning).map(ToOwned::to_owned).ok_or_else(|| {
+        let finish = parsed["choices"][0]["finish_reason"]
+            .as_str()
+            .unwrap_or("unknown");
+        format!("Empty response from local AI server (finish_reason: {finish})")
+    })
 }
 
 fn tui_loop(
@@ -264,8 +272,8 @@ fn tui_loop(
     let mut ai_enabled = false;
     let mut ai_endpoint = std::env::var("KNOWLEDGE_MAPPER_AI_URL")
         .unwrap_or_else(|_| "http://localhost:8080/v1/chat/completions".to_string());
-    let ai_model = std::env::var("KNOWLEDGE_MAPPER_AI_MODEL")
-        .unwrap_or_else(|_| "default".to_string());
+    let ai_model =
+        std::env::var("KNOWLEDGE_MAPPER_AI_MODEL").unwrap_or_else(|_| "default".to_string());
 
     let mut last_question: Option<String> = None;
     let mut last_trace: Option<QueryTrace> = None;
@@ -602,14 +610,11 @@ fn tui_loop(
                                 right_pane = RightPane::EntityDetails;
                             }
                         }
-                        KeyCode::Up | KeyCode::Char('k')
-                            if !indices.is_empty() => {
-                                let prev = list_state
-                                    .selected()
-                                    .map_or(0, |i| i.saturating_sub(1));
-                                list_state.select(Some(prev));
-                                right_pane = RightPane::EntityDetails;
-                            }
+                        KeyCode::Up | KeyCode::Char('k') if !indices.is_empty() => {
+                            let prev = list_state.selected().map_or(0, |i| i.saturating_sub(1));
+                            list_state.select(Some(prev));
+                            right_pane = RightPane::EntityDetails;
+                        }
                         _ => {}
                     },
                     InputMode::Search => match key.code {
@@ -659,9 +664,13 @@ fn tui_loop(
                                         let (tx, rx) = mpsc::channel();
                                         ai_rx = Some(rx);
                                         ai_pending = true;
-                                        status = format!("GraphRAG ready — querying local AI ({})...", ep);
+                                        status = format!(
+                                            "GraphRAG ready — querying local AI ({})...",
+                                            ep
+                                        );
                                         thread::spawn(move || {
-                                            let response = call_local_ai_chat(&ep, &mdl, &q_clone, &ctx);
+                                            let response =
+                                                call_local_ai_chat(&ep, &mdl, &q_clone, &ctx);
                                             let _ = tx.send(AiResult {
                                                 question: q_clone,
                                                 response,
@@ -712,14 +721,21 @@ fn tui_loop(
                                             .unwrap_or("doc")
                                             .to_string();
                                         let doc_id = format!("file-{}", fname);
-                                        if graph.documents.get(&doc_id).is_some_and(|d| d.content != content) {
+                                        if graph
+                                            .documents
+                                            .get(&doc_id)
+                                            .is_some_and(|d| d.content != content)
+                                        {
                                             status = format!("'{fname}' is already loaded with different text. Rename the file to add it.");
                                             ingest_buf.clear();
                                             mode = InputMode::Normal;
                                             continue;
                                         }
-                                        let mut merged = knowledge_mapper::graph::GraphData::default();
-                                        for (range, base_line) in chunk_text_for_ingestion(&content, 3000) {
+                                        let mut merged =
+                                            knowledge_mapper::graph::GraphData::default();
+                                        for (range, base_line) in
+                                            chunk_text_for_ingestion(&content, 3000)
+                                        {
                                             let rep = extract_graph_data_diagnosed_at(
                                                 &content[range.clone()],
                                                 &doc_id,
@@ -727,7 +743,9 @@ fn tui_loop(
                                                 range.start,
                                             );
                                             merged.entities.extend(rep.graph_data.entities);
-                                            merged.relationships.extend(rep.graph_data.relationships);
+                                            merged
+                                                .relationships
+                                                .extend(rep.graph_data.relationships);
                                         }
                                         graph.upsert_document_data(
                                             doc_id,
@@ -743,7 +761,11 @@ fn tui_loop(
                                             Some(0)
                                         });
                                         status = match outcome {
-                                            Ok(()) => format!("Ingested {} ({} entities)", fname, graph.nodes.len()),
+                                            Ok(()) => format!(
+                                                "Ingested {} ({} entities)",
+                                                fname,
+                                                graph.nodes.len()
+                                            ),
                                             Err(e) => format!("Not saved: {}", e),
                                         };
                                     }

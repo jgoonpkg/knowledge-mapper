@@ -1,5 +1,6 @@
-import XCTest
 import AppKit
+import XCTest
+
 @testable import CognitiveMediatorApp
 @testable import CognitiveMediatorLogic
 
@@ -147,7 +148,6 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.loadedDocuments.count, 1)
         XCTAssertTrue(state.importWarning?.contains("Replaced") == true)
     }
-
 
     func testFactsNearTheEndOfALongDocumentReachTheGraph() async throws {
         let state = await makeState()

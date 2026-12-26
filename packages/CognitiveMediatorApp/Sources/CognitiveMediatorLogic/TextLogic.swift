@@ -39,14 +39,15 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
     func flush(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 30 else { return }
-        chunks.append(DocumentChunk(
-            id: "\(docId)#\(chunkIndex)",
-            docId: docId,
-            docTitle: docTitle,
-            page: bufferPage,
-            text: trimmed,
-            embedding: nil
-        ))
+        chunks.append(
+            DocumentChunk(
+                id: "\(docId)#\(chunkIndex)",
+                docId: docId,
+                docTitle: docTitle,
+                page: bufferPage,
+                text: trimmed,
+                embedding: nil
+            ))
         chunkIndex += 1
     }
 
@@ -87,7 +88,9 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
 
 public func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {
     guard a.count == b.count, !a.isEmpty else { return -1 }
-    var dot: Float = 0, na: Float = 0, nb: Float = 0
+    var dot: Float = 0
+    var na: Float = 0
+    var nb: Float = 0
     for i in 0..<a.count {
         dot += a[i] * b[i]
         na += a[i] * a[i]
@@ -99,7 +102,9 @@ public func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {
 
 public func cosineSim(_ a: [Double], _ b: [Double]) -> Double {
     guard a.count == b.count, !a.isEmpty else { return -1 }
-    var dot = 0.0, na = 0.0, nb = 0.0
+    var dot = 0.0
+    var na = 0.0
+    var nb = 0.0
     for i in 0..<a.count {
         dot += a[i] * b[i]
         na += a[i] * a[i]
@@ -153,8 +158,9 @@ public func groundedTriples(_ triples: [String], in text: String) -> [String] {
     let haystack = text.lowercased()
     return triples.filter { triple in
         guard let relationStart = triple.range(of: " -"),
-              let relationEnd = triple.range(of: "-> ", options: .backwards),
-              relationStart.upperBound <= relationEnd.lowerBound else { return false }
+            let relationEnd = triple.range(of: "-> ", options: .backwards),
+            relationStart.upperBound <= relationEnd.lowerBound
+        else { return false }
         return [triple[..<relationStart.lowerBound], triple[relationEnd.upperBound...]].contains { end in
             let name = end.trimmingCharacters(in: .whitespaces).lowercased()
             return name.count >= 3 && haystack.contains(name)

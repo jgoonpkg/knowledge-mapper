@@ -3,9 +3,10 @@ use eframe::egui;
 mod mcp;
 
 use knowledge_mapper::{
-    chunk_text_for_ingestion, dehyphenate_text, extract_with_config, normalize_id, shift_report, query_knowledge_graph, shutdown_sidecar,
-    search_graph, test_mlx_model, test_ollama_endpoint, ExtractionReport, ExtractorBackend,
-    ExtractorConfig, Graph, Node, QueryTrace, SourceSpan,
+    chunk_text_for_ingestion, dehyphenate_text, extract_with_config, normalize_id,
+    query_knowledge_graph, search_graph, shift_report, shutdown_sidecar, test_mlx_model,
+    test_ollama_endpoint, ExtractionReport, ExtractorBackend, ExtractorConfig, Graph, Node,
+    QueryTrace, SourceSpan,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,7 +134,8 @@ impl Default for KnowledgeMapperApp {
             right_tab: RightTab::IngestSource,
             canvas: GraphCanvasState::default(),
             focus_query_next_frame: false,
-            status_message: "Ready. Paste text or drop documents to build your knowledge graph.".to_string(),
+            status_message: "Ready. Paste text or drop documents to build your knowledge graph."
+                .to_string(),
             is_extracting: false,
             extraction_progress: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -164,7 +166,8 @@ impl Default for KnowledgeMapperApp {
                     return app;
                 }
                 Err(e) => {
-                    app.status_message = format!("Notice: Could not load store ({}); starting fresh.", e);
+                    app.status_message =
+                        format!("Notice: Could not load store ({}); starting fresh.", e);
                 }
             }
         }
@@ -262,7 +265,8 @@ impl KnowledgeMapperApp {
                 self.extractor_config.backend = ExtractorBackend::PureMlx;
                 self.mlx_test_result = None;
                 self.auto_save();
-                self.status_message = format!(
+                self.status_message =
+                    format!(
                     "Loaded Apple Silicon MLX Model: '{}'. Active backend switched to Pure MLX.",
                     path.file_name().and_then(|f| f.to_str()).unwrap_or(&model_str)
                 );
@@ -313,10 +317,8 @@ impl KnowledgeMapperApp {
                         self.ingest_text = content;
                         self.ingest_current_document();
                     } else {
-                        self.status_message = format!(
-                            "Could not extract plain text from '{}'.",
-                            path.display()
-                        );
+                        self.status_message =
+                            format!("Could not extract plain text from '{}'.", path.display());
                     }
                 }
             }
@@ -329,10 +331,9 @@ impl KnowledgeMapperApp {
             if cmd && i.key_pressed(egui::Key::K) {
                 self.focus_query_next_frame = true;
             }
-            if cmd && i.key_pressed(egui::Key::S)
-                && self.auto_save() {
-                    self.status_message = format!("Saved to '{}'.", self.save_path);
-                }
+            if cmd && i.key_pressed(egui::Key::S) && self.auto_save() {
+                self.status_message = format!("Saved to '{}'.", self.save_path);
+            }
             if cmd && i.key_pressed(egui::Key::N) {
                 self.doc_title = format!("Document {}", self.graph.documents.len() + 1);
                 self.ingest_text.clear();
@@ -398,7 +399,10 @@ impl KnowledgeMapperApp {
     fn process_async_messages(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                AsyncWorkerMessage::ExtractionProgress { current_chunk, total_chunks } => {
+                AsyncWorkerMessage::ExtractionProgress {
+                    current_chunk,
+                    total_chunks,
+                } => {
                     self.extraction_progress = Some((current_chunk, total_chunks));
                     self.status_message = format!(
                         "Extracting chunk {} of {} ({}%)...",
@@ -532,7 +536,8 @@ impl KnowledgeMapperApp {
         }
 
         if self.is_extracting {
-            self.status_message = "Extraction already in progress. Please wait or click Cancel.".to_string();
+            self.status_message =
+                "Extraction already in progress. Please wait or click Cancel.".to_string();
             return;
         }
 
@@ -588,15 +593,12 @@ impl KnowledgeMapperApp {
             ExtractorBackend::Ollama => {
                 self.status_message = format!(
                     "Extracting with Ollama model '{}' ({} chunks)...",
-                    config.model,
-                    total_chunks
+                    config.model, total_chunks
                 );
             }
             ExtractorBackend::Deterministic => {
-                self.status_message = format!(
-                    "Extracting deterministically ({} chunks)...",
-                    total_chunks
-                );
+                self.status_message =
+                    format!("Extracting deterministically ({} chunks)...", total_chunks);
             }
         }
 
@@ -619,7 +621,15 @@ impl KnowledgeMapperApp {
                     total_chunks,
                 });
 
-                let chunk_report = shift_report(extract_with_config(&clean_text[chunk_str.clone()], &doc_id_clone, base_line, &config), chunk_str.start);
+                let chunk_report = shift_report(
+                    extract_with_config(
+                        &clean_text[chunk_str.clone()],
+                        &doc_id_clone,
+                        base_line,
+                        &config,
+                    ),
+                    chunk_str.start,
+                );
 
                 combined_report.sentence_count += chunk_report.sentence_count;
                 combined_report.clause_count += chunk_report.clause_count;
@@ -630,7 +640,12 @@ impl KnowledgeMapperApp {
                 }
 
                 for ent in chunk_report.graph_data.entities {
-                    if !combined_report.graph_data.entities.iter().any(|e| e.name.eq_ignore_ascii_case(&ent.name)) {
+                    if !combined_report
+                        .graph_data
+                        .entities
+                        .iter()
+                        .any(|e| e.name.eq_ignore_ascii_case(&ent.name))
+                    {
                         combined_report.graph_data.entities.push(ent);
                     }
                 }
@@ -702,19 +717,25 @@ impl KnowledgeMapperApp {
             // Fast grid placement for large graphs
             let cols = (total as f32).sqrt().ceil() as usize;
             for (idx, node) in self.graph.nodes.iter().enumerate() {
-                self.canvas.positions.entry(node.id.clone()).or_insert_with(|| {
-                    let r = idx / cols;
-                    let c = idx % cols;
-                    egui::pos2((c as f32) * 160.0 - 1000.0, (r as f32) * 80.0 - 600.0)
-                });
+                self.canvas
+                    .positions
+                    .entry(node.id.clone())
+                    .or_insert_with(|| {
+                        let r = idx / cols;
+                        let c = idx % cols;
+                        egui::pos2((c as f32) * 160.0 - 1000.0, (r as f32) * 80.0 - 600.0)
+                    });
             }
         } else {
             let radius = (110.0 + (total as f32) * 14.0).min(280.0);
             for (idx, node) in self.graph.nodes.iter().enumerate() {
-                self.canvas.positions.entry(node.id.clone()).or_insert_with(|| {
-                    let angle = (idx as f32) * std::f32::consts::TAU / (total as f32);
-                    egui::pos2(angle.cos() * radius, angle.sin() * radius)
-                });
+                self.canvas
+                    .positions
+                    .entry(node.id.clone())
+                    .or_insert_with(|| {
+                        let angle = (idx as f32) * std::f32::consts::TAU / (total as f32);
+                        egui::pos2(angle.cos() * radius, angle.sin() * radius)
+                    });
             }
             self.relax_layout(30);
         }
@@ -734,8 +755,10 @@ impl KnowledgeMapperApp {
         }
 
         for _ in 0..iterations {
-            let mut forces: HashMap<String, egui::Vec2> =
-                ids.iter().map(|id| (id.clone(), egui::Vec2::ZERO)).collect();
+            let mut forces: HashMap<String, egui::Vec2> = ids
+                .iter()
+                .map(|id| (id.clone(), egui::Vec2::ZERO))
+                .collect();
 
             for i in 0..ids.len() {
                 for j in (i + 1)..ids.len() {
@@ -1048,7 +1071,9 @@ impl KnowledgeMapperApp {
 
                         let job = build_highlighted_layout_job(
                             &doc.content,
-                            self.selected_span.as_ref().filter(|s| s.doc_id.is_empty() || s.doc_id == doc.id),
+                            self.selected_span
+                                .as_ref()
+                                .filter(|s| s.doc_id.is_empty() || s.doc_id == doc.id),
                             ui.visuals().text_color(),
                         );
 
@@ -1111,10 +1136,15 @@ impl KnowledgeMapperApp {
                     *degree_map.entry(edge.from.clone()).or_insert(0) += 1;
                     *degree_map.entry(edge.to.clone()).or_insert(0) += 1;
                 }
-                let mut scored_nodes: Vec<(&Node, usize)> = self.graph.nodes.iter().map(|n| {
-                    let deg = *degree_map.get(&n.id).unwrap_or(&0);
-                    (n, deg)
-                }).collect();
+                let mut scored_nodes: Vec<(&Node, usize)> = self
+                    .graph
+                    .nodes
+                    .iter()
+                    .map(|n| {
+                        let deg = *degree_map.get(&n.id).unwrap_or(&0);
+                        (n, deg)
+                    })
+                    .collect();
                 scored_nodes.sort_by_key(|a| std::cmp::Reverse(a.1));
 
                 let sample_labels: Vec<String> = scored_nodes
@@ -1126,7 +1156,11 @@ impl KnowledgeMapperApp {
                 let mut query_to_run = None;
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Suggestions:").small().color(egui::Color32::from_gray(140)));
+                    ui.label(
+                        egui::RichText::new("Suggestions:")
+                            .small()
+                            .color(egui::Color32::from_gray(140)),
+                    );
                     for label in &sample_labels {
                         let q1 = format!("What connects to {}?", label);
                         if ui.small_button(&q1).clicked() {
@@ -1134,7 +1168,10 @@ impl KnowledgeMapperApp {
                         }
                     }
                     if sample_labels.len() >= 2 {
-                        let q_path = format!("How is {} connected to {}?", sample_labels[0], sample_labels[1]);
+                        let q_path = format!(
+                            "How is {} connected to {}?",
+                            sample_labels[0], sample_labels[1]
+                        );
                         if ui.small_button(&q_path).clicked() {
                             query_to_run = Some(q_path);
                         }
@@ -1160,8 +1197,18 @@ impl KnowledgeMapperApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     segmented_tab(ui, &mut self.right_tab, RightTab::GraphView, "Graph");
-                    segmented_tab(ui, &mut self.right_tab, RightTab::IngestSource, "Ingest & Source");
-                    segmented_tab(ui, &mut self.right_tab, RightTab::QueryTrace, "Query & Trace");
+                    segmented_tab(
+                        ui,
+                        &mut self.right_tab,
+                        RightTab::IngestSource,
+                        "Ingest & Source",
+                    );
+                    segmented_tab(
+                        ui,
+                        &mut self.right_tab,
+                        RightTab::QueryTrace,
+                        "Query & Trace",
+                    );
                     segmented_tab(ui, &mut self.right_tab, RightTab::RawJson, "Export & JSON");
                     segmented_tab(ui, &mut self.right_tab, RightTab::Settings, "Settings");
                 });
@@ -1210,7 +1257,14 @@ impl KnowledgeMapperApp {
             {
                 self.type_filter = None;
             }
-            for kind in ["Person", "Organization", "Technology", "Date", "Location", "Concept"] {
+            for kind in [
+                "Person",
+                "Organization",
+                "Technology",
+                "Date",
+                "Location",
+                "Concept",
+            ] {
                 let active = self.type_filter.as_deref() == Some(kind);
                 if ui.selectable_label(active, kind).clicked() {
                     self.type_filter = if active { None } else { Some(kind.to_string()) };
@@ -1235,7 +1289,13 @@ impl KnowledgeMapperApp {
             .map(|q| {
                 q.matched_triples
                     .iter()
-                    .map(|t| (normalize_id(&t.source), t.relation.clone(), normalize_id(&t.target)))
+                    .map(|t| {
+                        (
+                            normalize_id(&t.source),
+                            t.relation.clone(),
+                            normalize_id(&t.target),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1264,7 +1324,10 @@ impl KnowledgeMapperApp {
         painter.rect_stroke(
             rect,
             12.0,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(100, 150, 255, 45)),
+            egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgba_unmultiplied(100, 150, 255, 45),
+            ),
             egui::StrokeKind::Middle,
         );
 
@@ -1277,12 +1340,8 @@ impl KnowledgeMapperApp {
 
         let zoom = self.canvas.zoom;
         let center = rect.center() + self.canvas.pan;
-        let to_screen = |world: egui::Pos2| -> egui::Pos2 {
-            center + world.to_vec2() * zoom
-        };
-        let to_world_delta = |screen_delta: egui::Vec2| -> egui::Vec2 {
-            screen_delta / zoom
-        };
+        let to_screen = |world: egui::Pos2| -> egui::Pos2 { center + world.to_vec2() * zoom };
+        let to_world_delta = |screen_delta: egui::Vec2| -> egui::Vec2 { screen_delta / zoom };
 
         let node_radius = (20.0 * self.canvas.zoom).clamp(10.0, 32.0);
         if response.drag_started() {
@@ -1422,8 +1481,8 @@ impl KnowledgeMapperApp {
                 Some(SelectedGraphItem::Node(id)) if id == &node.id
             );
             let is_query_node = query_matched_nodes.contains(&node.id);
-            let is_search_hit = !self.search_filter.trim().is_empty()
-                && search_matched_nodes.contains(&node.id);
+            let is_search_hit =
+                !self.search_filter.trim().is_empty() && search_matched_nodes.contains(&node.id);
 
             let dimmed_by_search = !self.search_filter.trim().is_empty() && !is_search_hit;
             let dimmed_by_type = self
@@ -1440,7 +1499,11 @@ impl KnowledgeMapperApp {
             painter.circle_filled(pos, node_radius, fill_color);
 
             if is_selected {
-                painter.circle_stroke(pos, node_radius + 3.0, egui::Stroke::new(3.0_f32, egui::Color32::YELLOW));
+                painter.circle_stroke(
+                    pos,
+                    node_radius + 3.0,
+                    egui::Stroke::new(3.0_f32, egui::Color32::YELLOW),
+                );
             } else if is_query_node || is_search_hit {
                 painter.circle_stroke(
                     pos,
@@ -1448,7 +1511,11 @@ impl KnowledgeMapperApp {
                     egui::Stroke::new(2.2_f32, egui::Color32::from_rgb(80, 210, 255)),
                 );
             } else {
-                painter.circle_stroke(pos, node_radius, egui::Stroke::new(1.2_f32, egui::Color32::WHITE));
+                painter.circle_stroke(
+                    pos,
+                    node_radius,
+                    egui::Stroke::new(1.2_f32, egui::Color32::WHITE),
+                );
             }
 
             painter.text(
@@ -1492,13 +1559,16 @@ impl KnowledgeMapperApp {
                                     .desired_width(130.0)
                                     .hint_text("Rename label..."),
                             );
-                            if ui.small_button("Rename").clicked() && !self.rename_buf.trim().is_empty() {
+                            if ui.small_button("Rename").clicked()
+                                && !self.rename_buf.trim().is_empty()
+                            {
                                 self.push_undo();
                                 let new_name = self.rename_buf.trim().to_string();
                                 if self.graph.rename_node(&id, &new_name) {
                                     self.rename_buf.clear();
                                     self.auto_save();
-                                    self.status_message = format!("Renamed entity to '{}'.", new_name);
+                                    self.status_message =
+                                        format!("Renamed entity to '{}'.", new_name);
                                 }
                             }
                             if ui.small_button("Delete Node").clicked() {
@@ -1530,17 +1600,24 @@ impl KnowledgeMapperApp {
                                     )
                                     .show_ui(ui, |ui| {
                                         for (oid, label) in &other_nodes {
-                                            ui.selectable_value(&mut self.merge_target_id, oid.clone(), label);
+                                            ui.selectable_value(
+                                                &mut self.merge_target_id,
+                                                oid.clone(),
+                                                label,
+                                            );
                                         }
                                     });
-                                if ui.small_button("Merge").clicked() && !self.merge_target_id.is_empty() {
+                                if ui.small_button("Merge").clicked()
+                                    && !self.merge_target_id.is_empty()
+                                {
                                     self.push_undo();
                                     let tgt = self.merge_target_id.clone();
                                     if self.graph.merge_nodes(&id, &tgt) {
                                         self.selected_item = Some(SelectedGraphItem::Node(tgt));
                                         self.sync_canvas_layout();
                                         self.auto_save();
-                                        self.status_message = "Merged duplicate entities.".to_string();
+                                        self.status_message =
+                                            "Merged duplicate entities.".to_string();
                                     }
                                 }
                             });
@@ -1552,7 +1629,11 @@ impl KnowledgeMapperApp {
                                 let txt = format!(
                                     "#{} [{} L{}] \"{}\"",
                                     i + 1,
-                                    if sp.doc_id.is_empty() { "chunk" } else { &sp.doc_id },
+                                    if sp.doc_id.is_empty() {
+                                        "chunk"
+                                    } else {
+                                        &sp.doc_id
+                                    },
                                     sp.line,
                                     sp.excerpt
                                 );
@@ -1590,7 +1671,11 @@ impl KnowledgeMapperApp {
                                 let txt = format!(
                                     "#{} [{} L{}] \"{}\"",
                                     i + 1,
-                                    if sp.doc_id.is_empty() { "chunk" } else { &sp.doc_id },
+                                    if sp.doc_id.is_empty() {
+                                        "chunk"
+                                    } else {
+                                        &sp.doc_id
+                                    },
                                     sp.line,
                                     sp.excerpt
                                 );
@@ -2163,10 +2248,16 @@ fn main() -> Result<(), eframe::Error> {
     let has_tui = cli_args.iter().any(|a| a == "--tui");
     let has_mcp = cli_args.iter().any(|a| a == "--mcp");
     // macOS may pass -psn_… when launching from Finder.
-    let known = |a: &str| !a.starts_with('-') || ["--tui", "--mcp", "--ingest"].contains(&a) || a.starts_with("-psn");
+    let known = |a: &str| {
+        !a.starts_with('-') || ["--tui", "--mcp", "--ingest"].contains(&a) || a.starts_with("-psn")
+    };
     if let Some(option) = cli_args.iter().find(|a| !known(a)) {
         eprintln!("Usage: knowledge-mapper [--tui | --mcp | --ingest | verify [path]]\nWith no arguments it opens the desktop window.");
-        std::process::exit(if option == "--help" || option == "-h" { 0 } else { 2 });
+        std::process::exit(if option == "--help" || option == "-h" {
+            0
+        } else {
+            2
+        });
     }
     if has_tui && has_mcp {
         eprintln!("Error: --tui and --mcp are mutually exclusive.");
@@ -2184,15 +2275,27 @@ fn main() -> Result<(), eframe::Error> {
         return Ok(());
     }
     if cli_args.first().map(String::as_str) == Some("verify") {
-        let path = cli_args.get(1).map(std::path::PathBuf::from).unwrap_or_else(Graph::default_storage_path);
+        let path = cli_args
+            .get(1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(Graph::default_storage_path);
         let graph = Graph::load_from_file(&path).unwrap_or_else(|e| {
             eprintln!("Failed to load {}: {}", path.display(), e);
             std::process::exit(1);
         });
         let (checked, errors) = graph.verify();
-        println!("Verified {} spans in {}: {} errors", checked, path.display(), errors.len());
-        for err in &errors { eprintln!("  - {}", err); }
-        if !errors.is_empty() { std::process::exit(1); }
+        println!(
+            "Verified {} spans in {}: {} errors",
+            checked,
+            path.display(),
+            errors.len()
+        );
+        for err in &errors {
+            eprintln!("  - {}", err);
+        }
+        if !errors.is_empty() {
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--ingest") {
@@ -2263,16 +2366,16 @@ fn pill_badge(ui: &mut egui::Ui, text: &str, fill: egui::Color32, text_color: eg
         .corner_radius(egui::CornerRadius::same(99))
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(12.0).strong().color(text_color));
+            ui.label(
+                egui::RichText::new(text)
+                    .size(12.0)
+                    .strong()
+                    .color(text_color),
+            );
         });
 }
 
-fn segmented_tab(
-    ui: &mut egui::Ui,
-    current: &mut RightTab,
-    target: RightTab,
-    label: &str,
-) {
+fn segmented_tab(ui: &mut egui::Ui, current: &mut RightTab, target: RightTab, label: &str) {
     let selected = *current == target;
     let fill = if selected {
         egui::Color32::from_rgb(10, 132, 255)
@@ -2284,10 +2387,15 @@ fn segmented_tab(
     } else {
         egui::Color32::from_gray(190)
     };
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.5).strong().color(text_color))
-        .fill(fill)
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(10));
+    let btn = egui::Button::new(
+        egui::RichText::new(label)
+            .size(12.5)
+            .strong()
+            .color(text_color),
+    )
+    .fill(fill)
+    .stroke(egui::Stroke::NONE)
+    .corner_radius(egui::CornerRadius::same(10));
     if ui.add(btn).clicked() {
         *current = target;
     }
@@ -2312,7 +2420,10 @@ fn apply_macos27_theme(ctx: &egui::Context) {
     visuals.window_corner_radius = glass_rounding;
     visuals.menu_corner_radius = glass_rounding;
 
-    let hairline = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26));
+    let hairline = egui::Stroke::new(
+        1.0_f32,
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+    );
     visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgba_unmultiplied(30, 34, 44, 215);
     visuals.widgets.noninteractive.bg_stroke = hairline;
     visuals.widgets.noninteractive.corner_radius = glass_rounding;
@@ -2322,8 +2433,10 @@ fn apply_macos27_theme(ctx: &egui::Context) {
     visuals.widgets.inactive.corner_radius = control_rounding;
 
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgba_unmultiplied(62, 70, 90, 235);
-    visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(120, 175, 255, 110));
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(
+        1.0_f32,
+        egui::Color32::from_rgba_unmultiplied(120, 175, 255, 110),
+    );
     visuals.widgets.hovered.corner_radius = control_rounding;
 
     visuals.widgets.active.bg_fill = egui::Color32::from_rgb(10, 132, 255);
@@ -2344,9 +2457,10 @@ fn load_system_fonts(ctx: &egui::Context) {
     ];
     for path in prop_candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("macos_sans".to_string(), egui::FontData::from_owned(bytes).into());
+            fonts.font_data.insert(
+                "macos_sans".to_string(),
+                egui::FontData::from_owned(bytes).into(),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -2356,9 +2470,10 @@ fn load_system_fonts(ctx: &egui::Context) {
         }
     }
     if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Menlo.ttc") {
-        fonts
-            .font_data
-            .insert("macos_mono".to_string(), egui::FontData::from_owned(bytes).into());
+        fonts.font_data.insert(
+            "macos_mono".to_string(),
+            egui::FontData::from_owned(bytes).into(),
+        );
         fonts
             .families
             .entry(egui::FontFamily::Monospace)

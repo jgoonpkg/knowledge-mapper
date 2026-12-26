@@ -1,7 +1,7 @@
-import Foundation
 import CognitiveMediatorCore
+import Foundation
 
-public struct StoredDocument: Codable, Identifiable {
+public struct StoredDocument: Codable, Identifiable, Sendable {
     public let id: String
     public let title: String
     public let content: String
@@ -27,7 +27,7 @@ public struct StoredDocument: Codable, Identifiable {
     public func isModelText(start: Int) -> Bool { start >= content.utf8.count }
 }
 
-public struct DocumentChunk: Codable, Identifiable {
+public struct DocumentChunk: Codable, Identifiable, Sendable {
     public let id: String
     public let docId: String
     public let docTitle: String
@@ -89,7 +89,8 @@ public struct WorkspacePaths {
     }
 
     public static var defaultAutosaveURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("CognitiveMediator", isDirectory: true).appendingPathComponent("autosave.json")
     }

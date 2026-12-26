@@ -1,20 +1,20 @@
 import AppKit
-import PDFKit
-import Foundation
-import Combine
-import SwiftUI
-import UniformTypeIdentifiers
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import Combine
+import Foundation
+import PDFKit
+import SwiftUI
+import UniformTypeIdentifiers
 
-public struct SemanticExcerpt: Codable, Identifiable {
+public struct SemanticExcerpt: Codable, Identifiable, Sendable {
     public let id: String
     public let docTitle: String
     public let page: Int?
     public let text: String
 }
 
-public struct ChatMessage: Codable, Identifiable {
+public struct ChatMessage: Codable, Identifiable, Sendable {
     public let id: UUID
     public let isUser: Bool
     public let text: String
@@ -24,7 +24,7 @@ public struct ChatMessage: Codable, Identifiable {
     var sources: QuerySources? = nil
 }
 
-public struct ChatSession: Codable, Identifiable {
+public struct ChatSession: Codable, Identifiable, Sendable {
     public let id: UUID
     public var title: String
     public let createdAt: Date
@@ -32,7 +32,7 @@ public struct ChatSession: Codable, Identifiable {
     public var messages: [ChatMessage]
 }
 
-public struct RetrievalDocScore: Codable, Identifiable {
+public struct RetrievalDocScore: Codable, Identifiable, Sendable {
     public var id: String { docId }
     public let docId: String
     public let docTitle: String
@@ -40,7 +40,7 @@ public struct RetrievalDocScore: Codable, Identifiable {
     public let keptCount: Int
 }
 
-public struct RetrievalTrace: Codable {
+public struct RetrievalTrace: Codable, Sendable {
     public let timestamp: String
     public let question: String
     public let embedStatus: String
@@ -130,7 +130,6 @@ public final class AppState: ObservableObject {
     @Published public var embedHealth: ServerHealth = .unknown
     private var isIndexing = false
 
-
     @Published public var canvasScale: CGFloat = 1.0
     @Published public var canvasOffset: CGSize = .zero
     @Published public var nodePositions: [String: CGPoint] = [:]
@@ -147,14 +146,18 @@ public final class AppState: ObservableObject {
     @Published public var hideUnconnectedNodes: Bool = UserDefaults.standard.object(forKey: "cm_hide_unconnected") as? Bool ?? true {
         didSet { UserDefaults.standard.set(hideUnconnectedNodes, forKey: "cm_hide_unconnected") }
     }
-    @Published public var aiEndpointURL: String = UserDefaults.standard.string(forKey: "cm_ai_endpoint")
+    @Published public var aiEndpointURL: String =
+        UserDefaults.standard.string(forKey: "cm_ai_endpoint")
         ?? ProcessInfo.processInfo.environment["CM_AI_URL"]
-        ?? "http://127.0.0.1:8080/v1/chat/completions" {
+        ?? "http://127.0.0.1:8080/v1/chat/completions"
+    {
         didSet { UserDefaults.standard.set(aiEndpointURL, forKey: "cm_ai_endpoint") }
     }
-    @Published public var aiModelID: String = UserDefaults.standard.string(forKey: "cm_ai_model")
+    @Published public var aiModelID: String =
+        UserDefaults.standard.string(forKey: "cm_ai_model")
         ?? ProcessInfo.processInfo.environment["CM_AI_MODEL"]
-        ?? "" {
+        ?? ""
+    {
         didSet { UserDefaults.standard.set(aiModelID, forKey: "cm_ai_model") }
     }
     @Published public var routerEndpointURL: String = UserDefaults.standard.string(forKey: "cm_router_endpoint") ?? ""
@@ -162,14 +165,18 @@ public final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(routerEndpointURL, forKey: "cm_router_endpoint") }
     }
 
-    @Published public var embedEndpointURL: String = UserDefaults.standard.string(forKey: "cm_embed_endpoint")
+    @Published public var embedEndpointURL: String =
+        UserDefaults.standard.string(forKey: "cm_embed_endpoint")
         ?? ProcessInfo.processInfo.environment["CM_EMBED_URL"]
-        ?? "http://127.0.0.1:8080/v1/embeddings" {
+        ?? "http://127.0.0.1:8080/v1/embeddings"
+    {
         didSet { UserDefaults.standard.set(embedEndpointURL, forKey: "cm_embed_endpoint") }
     }
-    @Published public var embedModelID: String = UserDefaults.standard.string(forKey: "cm_embed_model")
+    @Published public var embedModelID: String =
+        UserDefaults.standard.string(forKey: "cm_embed_model")
         ?? ProcessInfo.processInfo.environment["CM_EMBED_MODEL"]
-        ?? "" {
+        ?? ""
+    {
         didSet { UserDefaults.standard.set(embedModelID, forKey: "cm_embed_model") }
     }
     @Published public var selectedDocId: String? = nil {
@@ -308,7 +315,8 @@ public final class AppState: ObservableObject {
             do {
                 let (data, _) = try await URLSession.shared.data(for: req)
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let list = json["data"] as? [[String: Any]] {
+                    let list = json["data"] as? [[String: Any]]
+                {
                     let names = list.compactMap { $0["id"] as? String }.prefix(3)
                     let msg = names.isEmpty ? "Connected (0 models listed)" : "Connected: " + names.joined(separator: ", ")
                     await MainActor.run { self.aiConnectionStatus = msg }
@@ -339,8 +347,9 @@ public final class AppState: ObservableObject {
             do {
                 let (data, _) = try await URLSession.shared.data(for: req)
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let list = json["data"] as? [[String: Any]],
-                   let first = list.first?["id"] as? String {
+                    let list = json["data"] as? [[String: Any]],
+                    let first = list.first?["id"] as? String
+                {
                     await MainActor.run { self.aiConnectionStatus = "Router OK: \(first)" }
                     return
                 }
@@ -358,11 +367,12 @@ public final class AppState: ObservableObject {
         }
         let modelsURLStr = baseEndpoint.replacingOccurrences(of: "/chat/completions", with: "/models")
         if let modelsURL = URL(string: modelsURLStr),
-           let (data, _) = try? await URLSession.shared.data(from: modelsURL),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let list = json["data"] as? [[String: Any]],
-           let first = list.first(where: { ($0["id"] as? String)?.contains("embed") == false }) ?? list.first,
-           let id = first["id"] as? String {
+            let (data, _) = try? await URLSession.shared.data(from: modelsURL),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let list = json["data"] as? [[String: Any]],
+            let first = list.first(where: { ($0["id"] as? String)?.contains("embed") == false }) ?? list.first,
+            let id = first["id"] as? String
+        {
             return id
         }
         return "default"
@@ -377,12 +387,13 @@ public final class AppState: ObservableObject {
             "messages": [
                 [
                     "role": "system",
-                    "content": "Extract key entities and relationships from the text as short, clear Subject-Verb-Object sentences, one per line (e.g., 'Alice created ProjectX.'). Output ONLY the sentences."
+                    "content":
+                        "Extract key entities and relationships from the text as short, clear Subject-Verb-Object sentences, one per line (e.g., 'Alice created ProjectX.'). Output ONLY the sentences.",
                 ],
-                ["role": "user", "content": text]
+                ["role": "user", "content": text],
             ],
             "max_tokens": 700,
-            "temperature": 0.1
+            "temperature": 0.1,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, nil) }
         var req = URLRequest(url: url)
@@ -396,13 +407,15 @@ public final class AppState: ObservableObject {
             let (respData, _) = try await URLSession.shared.data(for: req)
             let elapsed = max(Date().timeIntervalSince(started), 0.01)
             if let json = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
-               let choices = json["choices"] as? [[String: Any]],
-               let msg = choices.first?["message"] as? [String: Any],
-               let content = msg["content"] as? String,
-               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let choices = json["choices"] as? [[String: Any]],
+                let msg = choices.first?["message"] as? [String: Any],
+                let content = msg["content"] as? String,
+                !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 var speedNote: String? = nil
                 if let usage = json["usage"] as? [String: Any],
-                   let toks = usage["completion_tokens"] as? Int, toks > 0 {
+                    let toks = usage["completion_tokens"] as? Int, toks > 0
+                {
                     let rate = Double(toks) / elapsed
                     speedNote = String(format: "%d tok @ %.1f tok/s", toks, rate)
                 }
@@ -494,14 +507,19 @@ public final class AppState: ObservableObject {
                 }
             }
 
-            await self.ingestText(docId: docId, title: title, content: rawText, extracted: summary, sourcePath: url.path, noteSuffix: suffix, reindexing: reindexing)
+            await self.ingestText(
+                docId: docId, title: title, content: rawText, extracted: summary, sourcePath: url.path, noteSuffix: suffix,
+                reindexing: reindexing)
         } catch {
             self.ingestionMessage = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
         }
     }
 
     @MainActor
-    private func ingestText(docId: String, title: String, content: String, extracted: String? = nil, sourcePath: String? = nil, noteSuffix: String = "", reindexing: Bool = false) async {
+    private func ingestText(
+        docId: String, title: String, content: String, extracted: String? = nil, sourcePath: String? = nil, noteSuffix: String = "",
+        reindexing: Bool = false
+    ) async {
         let eng = self.engine
         let document = StoredDocument(id: docId, title: title, content: content, sourcePath: sourcePath, extracted: extracted)
         let graphText = document.graphText
@@ -562,8 +580,11 @@ public final class AppState: ObservableObject {
                 if let path = doc.sourcePath, FileManager.default.fileExists(atPath: path) {
                     await self.importFile(URL(fileURLWithPath: path), runAI: self.useAIExtract, reindexing: true)
                 } else {
-                    await self.ingestText(docId: doc.id, title: doc.title, content: doc.content, extracted: doc.extracted, sourcePath: doc.sourcePath, reindexing: true)
-                    self.warnAboutImport("'\(doc.title)' was rebuilt from saved text: its file is not known or has moved. Add the file again to fix that.")
+                    await self.ingestText(
+                        docId: doc.id, title: doc.title, content: doc.content, extracted: doc.extracted, sourcePath: doc.sourcePath,
+                        reindexing: true)
+                    self.warnAboutImport(
+                        "'\(doc.title)' was rebuilt from saved text: its file is not known or has moved. Add the file again to fix that.")
                 }
             }
         }
@@ -590,8 +611,9 @@ public final class AppState: ObservableObject {
         let engine = KnowledgeGraphEngine()
         var failure: String?
         for doc in documents {
-            do { _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.graphText, config: nil) }
-            catch { failure = error.localizedDescription }
+            do { _ = try engine.ingestDocument(docId: doc.id, title: doc.title, content: doc.graphText, config: nil) } catch {
+                failure = error.localizedDescription
+            }
         }
         return (engine, failure)
     }
@@ -691,17 +713,17 @@ public final class AppState: ObservableObject {
             bundleDir.deletingLastPathComponent().appendingPathComponent("knowledge-mapper").path,
             "/opt/homebrew/bin/knowledge-mapper",
             "/usr/local/bin/knowledge-mapper",
-            fm.homeDirectoryForCurrentUser.appendingPathComponent(".cargo/bin/knowledge-mapper").path
+            fm.homeDirectoryForCurrentUser.appendingPathComponent(".cargo/bin/knowledge-mapper").path,
         ]
         let cmdPath = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) ?? "knowledge-mapper"
         let json = """
-        {
-          "knowledge-mapper": {
-            "command": "\(cmdPath)",
-            "args": ["--mcp"]
-          }
-        }
-        """
+            {
+              "knowledge-mapper": {
+                "command": "\(cmdPath)",
+                "args": ["--mcp"]
+              }
+            }
+            """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(json, forType: .string)
         self.aiConnectionStatus = "Copied MCP config to clipboard"
@@ -859,7 +881,9 @@ public final class AppState: ObservableObject {
         if let trace = latestTrace {
             md += "### Deterministic Answer\n\(trace.answer)\n\n"
             if !trace.matchedTriples.isEmpty {
-                md += "### Triples\n" + trace.matchedTriples.map { "- \($0.source) -> \($0.relation) -> \($0.target)" }.joined(separator: "\n") + "\n\n"
+                md +=
+                    "### Triples\n"
+                    + trace.matchedTriples.map { "- \($0.source) -> \($0.relation) -> \($0.target)" }.joined(separator: "\n") + "\n\n"
             }
             // The same full sentences the view shows, each once.
             let evidence = passages(trace.tracePath, in: loadedDocuments)
@@ -868,10 +892,12 @@ public final class AppState: ObservableObject {
             }
         }
         if !latestSemanticExcerpts.isEmpty {
-            md += "### Source Excerpts\n" + latestSemanticExcerpts.map { excerpt in
-                let source = excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle
-                return "- [\(source)] " + excerpt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            }.joined(separator: "\n") + "\n"
+            md +=
+                "### Source Excerpts\n"
+                + latestSemanticExcerpts.map { excerpt in
+                    let source = excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle
+                    return "- [\(source)] " + excerpt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                }.joined(separator: "\n") + "\n"
         }
         return md
     }
@@ -906,7 +932,8 @@ public final class AppState: ObservableObject {
             // The next save would replace the file that failed to load.
             do {
                 let kept = try setAsideUnreadable(chatsCacheURL)
-                self.ingestionMessage = "Your recent searches could not be read. They are kept as \(kept.lastPathComponent) in the logs folder."
+                self.ingestionMessage =
+                    "Your recent searches could not be read. They are kept as \(kept.lastPathComponent) in the logs folder."
             } catch {
                 self.ingestionMessage = "Your recent searches could not be read or moved: \(error.localizedDescription)"
             }
@@ -917,7 +944,8 @@ public final class AppState: ObservableObject {
     private func syncActiveChat(titleHint: String? = nil) {
         let now = Date()
         if let activeId = self.activeChatId,
-           let idx = self.chatSessions.firstIndex(where: { $0.id == activeId }) {
+            let idx = self.chatSessions.firstIndex(where: { $0.id == activeId })
+        {
             var session = self.chatSessions.remove(at: idx)
             session.messages = self.chatMessages
             session.updatedAt = now
@@ -1090,8 +1118,12 @@ public final class AppState: ObservableObject {
             triples = documented(trace.matchedTriples).map { "\($0.source) -\($0.relation)-> \($0.target)" }
             spans = evidenceSpans(trace.tracePath)
             if !useAIExtract {
-                let note = trace.tracePath.contains(where: isModelText) ? "Deterministic Graph · includes AI summary" : "Deterministic Graph"
-                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: directAnswer(trace, to: q), note: note, scopeTitle: scopeTitle, sources: QuerySources(trace: trace)))
+                let note =
+                    trace.tracePath.contains(where: isModelText) ? "Deterministic Graph · includes AI summary" : "Deterministic Graph"
+                self.chatMessages.append(
+                    ChatMessage(
+                        id: UUID(), isUser: false, text: directAnswer(trace, to: q), note: note, scopeTitle: scopeTitle,
+                        sources: QuerySources(trace: trace)))
                 self.syncActiveChat()
                 self.frameAnswer()
             }
@@ -1099,14 +1131,18 @@ public final class AppState: ObservableObject {
             self.latestTrace = nil
             if !useAIExtract {
                 self.queryError = error.localizedDescription
-                self.chatMessages.append(ChatMessage(id: UUID(), isUser: false, text: "Nothing in your documents matches that.", note: "Deterministic Graph", scopeTitle: scopeTitle))
+                self.chatMessages.append(
+                    ChatMessage(
+                        id: UUID(), isUser: false, text: "Nothing in your documents matches that.", note: "Deterministic Graph",
+                        scopeTitle: scopeTitle))
             }
         }
 
         if useAIExtract {
             var docs = activeDocId != nil ? self.loadedDocuments.filter { $0.id == activeDocId } : self.loadedDocuments
             var tCopy = triples
-            var sCopy = activeDocId != nil
+            var sCopy =
+                activeDocId != nil
                 ? evidenceSpans(self.latestTrace?.tracePath.filter { $0.docId == activeDocId } ?? [])
                 : spans
             var versionIds: Set<String> = []
@@ -1120,13 +1156,17 @@ public final class AppState: ObservableObject {
                     .map { "\($0.source) -\($0.relation)-> \($0.target)" }
                 sCopy = evidenceSpans(self.latestTrace?.tracePath.filter { versionIds.contains($0.docId) } ?? [])
             }
-            let scopedDocs = docs, scopedTriples = tCopy, scopedSpans = sCopy, versionScoped = !versionIds.isEmpty
+            let scopedDocs = docs
+            let scopedTriples = tCopy
+            let scopedSpans = sCopy
+            let versionScoped = !versionIds.isEmpty
             let chatId = self.activeChatId
             self.inFlight = (chatId, QuerySources(trace: self.latestTrace))
 
             Task.detached(priority: .userInitiated) {
                 let (ans, note) = await self.synthesizeAnswerWithLocalStack(
-                    question: q, triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId, versionScoped: versionScoped
+                    question: q, triples: scopedTriples, spans: scopedSpans, docs: scopedDocs, selectedDocId: activeDocId,
+                    versionScoped: versionScoped
                 )
                 await MainActor.run {
                     if self.activeChatId == chatId {
@@ -1137,7 +1177,8 @@ public final class AppState: ObservableObject {
                     if let ans {
                         self.deliver(ChatMessage(id: UUID(), isUser: false, text: ans, note: note, scopeTitle: scopeTitle), to: chatId)
                     } else if let note {
-                        self.deliver(ChatMessage(id: UUID(), isUser: false, text: note, note: "Offline", scopeTitle: scopeTitle), to: chatId)
+                        self.deliver(
+                            ChatMessage(id: UUID(), isUser: false, text: note, note: "Offline", scopeTitle: scopeTitle), to: chatId)
                     }
                     self.isQuerying = false
                 }
@@ -1154,11 +1195,12 @@ public final class AppState: ObservableObject {
         }
         let modelsURLStr = embedEndpoint.replacingOccurrences(of: "/embeddings", with: "/models")
         guard let url = URL(string: modelsURLStr),
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = json["data"] as? [[String: Any]],
-              let embed = list.first(where: { ($0["id"] as? String)?.lowercased().contains("embed") == true }),
-              let id = embed["id"] as? String else { return nil }
+            let (data, _) = try? await URLSession.shared.data(from: url),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let list = json["data"] as? [[String: Any]],
+            let embed = list.first(where: { ($0["id"] as? String)?.lowercased().contains("embed") == true }),
+            let id = embed["id"] as? String
+        else { return nil }
         return id
     }
 
@@ -1181,8 +1223,9 @@ public final class AppState: ObservableObject {
                 return (nil, "http_\(http.statusCode)")
             }
             guard let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
-                  let arr = json["data"] as? [[String: Any]],
-                  let vec = arr.first?["embedding"] as? [Double] else { return (nil, "parse_error") }
+                let arr = json["data"] as? [[String: Any]],
+                let vec = arr.first?["embedding"] as? [Double]
+            else { return (nil, "parse_error") }
             return (vec, "ok")
         } catch let err as URLError where err.code == .timedOut {
             return (nil, "timeout")
@@ -1199,7 +1242,8 @@ public final class AppState: ObservableObject {
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         guard let jsonData = try? enc.encode(trace),
-              var line = String(data: jsonData, encoding: .utf8) else { return }
+            var line = String(data: jsonData, encoding: .utf8)
+        else { return }
         line += "\n"
         if fm.fileExists(atPath: logURL.path), let fh = try? FileHandle(forWritingTo: logURL) {
             fh.seekToEndOfFile()
@@ -1233,8 +1277,9 @@ public final class AppState: ObservableObject {
         let fresh = docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
         cacheQueue.sync {}
         guard let data = try? Data(contentsOf: chunksCacheURL),
-              let env = try? JSONDecoder().decode(ChunkCacheEnvelope.self, from: data),
-              env.version == 3 else {
+            let env = try? JSONDecoder().decode(ChunkCacheEnvelope.self, from: data),
+            env.version == 3
+        else {
             self.documentChunks = fresh
             return
         }
@@ -1251,9 +1296,10 @@ public final class AppState: ObservableObject {
             req.httpBody = data
             req.timeoutInterval = 120
             if let (respData, _) = try? await URLSession.shared.data(for: req),
-               let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
-               let arr = json["data"] as? [[String: Any]],
-               arr.count == texts.count {
+                let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+                let arr = json["data"] as? [[String: Any]],
+                arr.count == texts.count
+            {
                 let sorted = arr.sorted { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
                 let vecs = sorted.compactMap { ($0["embedding"] as? [Double])?.map(Float.init) }
                 if vecs.count == texts.count { return vecs }
@@ -1279,7 +1325,8 @@ public final class AppState: ObservableObject {
         let embedEndpoint = self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         embeddingIndexTask = Task.detached(priority: .utility) {
             guard let embedModel = await self.resolveEmbeddingModel(embedEndpoint: embedEndpoint),
-                  let embedURL = URL(string: embedEndpoint) else {
+                let embedURL = URL(string: embedEndpoint)
+            else {
                 await MainActor.run {
                     if Task.isCancelled { return }
                     self.isIndexing = false
@@ -1300,13 +1347,15 @@ public final class AppState: ObservableObject {
                         if Task.isCancelled { return }
                         self.saveChunksCache()
                         self.isIndexing = false
-                        self.ingestionMessage = "Indexing stopped at \(start) of \(pending.count) chunks: the embedding server did not answer. It resumes when the server is back."
+                        self.ingestionMessage =
+                            "Indexing stopped at \(start) of \(pending.count) chunks: the embedding server did not answer. It resumes when the server is back."
                     }
                     return
                 }
                 await MainActor.run {
                     if Task.isCancelled { return }
-                    let positions = Dictionary(self.documentChunks.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+                    let positions = Dictionary(
+                        self.documentChunks.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
                     for (chunk, vec) in zip(chunks, vecs) {
                         if let idx = positions[chunk.id], self.documentChunks[idx].text == chunk.text {
                             self.documentChunks[idx].embedding = vec
@@ -1344,11 +1393,14 @@ public final class AppState: ObservableObject {
         return res.excerpts
     }
 
-    private func topSemanticChunksWithTrace(question: String, docs: [StoredDocument], selectedDocId: String? = nil, priorDocIds: Set<String> = [], bypassGate: Bool = false) async -> SemanticSearchResult {
+    private func topSemanticChunksWithTrace(
+        question: String, docs: [StoredDocument], selectedDocId: String? = nil, priorDocIds: Set<String> = [], bypassGate: Bool = false
+    ) async -> SemanticSearchResult {
         let retStart = Date()
         var gateThreshold = relevanceMinScore
         let chunksSnapshot = await MainActor.run { self.documentChunks }
-        let baseChunks = chunksSnapshot.isEmpty
+        let baseChunks =
+            chunksSnapshot.isEmpty
             ? docs.flatMap { buildChunks(docId: $0.id, docTitle: $0.title, content: $0.content) }
             : chunksSnapshot
         let docIds = Set(selectedDocId.map { [$0] } ?? docs.map(\.id))
@@ -1358,18 +1410,25 @@ public final class AppState: ObservableObject {
 
         let embedEndpoint = await MainActor.run { self.embedEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !docs.isEmpty,
-              let embedModel = await resolveEmbeddingModel(embedEndpoint: embedEndpoint),
-              let embedURL = URL(string: embedEndpoint) else {
-            return SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+            let embedModel = await resolveEmbeddingModel(embedEndpoint: embedEndpoint),
+            let embedURL = URL(string: embedEndpoint)
+        else {
+            return SemanticSearchResult(
+                excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil,
+                topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
         }
 
         let profile = embeddingProfile(for: embedModel)
         gateThreshold = profile.minScore
         let embStart = Date()
-        let (qVecOpt, embedStatus) = await fetchEmbeddingWithStatus(text: profile.queryPrefix + question, embedURL: embedURL, model: embedModel)
+        let (qVecOpt, embedStatus) = await fetchEmbeddingWithStatus(
+            text: profile.queryPrefix + question, embedURL: embedURL, model: embedModel)
         let embedMs = Int(Date().timeIntervalSince(embStart) * 1000)
         guard let qVec = qVecOpt else {
-            return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+            return SemanticSearchResult(
+                excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal,
+                topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false,
+                retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
         }
 
         let qVecF = qVec.map(Float.init)
@@ -1379,7 +1438,7 @@ public final class AppState: ObservableObject {
             "who", "why", "how", "with", "this", "that", "from", "they", "will",
             "would", "there", "their", "have", "has", "been", "being", "each",
             "between", "into", "about", "than", "then", "them", "these", "those",
-            "does", "did", "use", "using", "used", "best", "difference", "different"
+            "does", "did", "use", "using", "used", "best", "difference", "different",
         ]
         let qWords = question.lowercased()
             .split { !$0.isLetter && !$0.isNumber }
@@ -1421,10 +1480,15 @@ public final class AppState: ObservableObject {
             }
 
             guard let topScore = sortedScored.first?.0 else {
-                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+                return SemanticSearchResult(
+                    excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal,
+                    topScore: nil, topDocs: [], gateThreshold: gateThreshold, gatePassed: false,
+                    retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
-            let gateInputs = sortedScored.map { ScoredChunkInput(index: $0.1, docId: chunks[$0.1].docId, docTitle: chunks[$0.1].docTitle, score: $0.0) }
+            let gateInputs = sortedScored.map {
+                ScoredChunkInput(index: $0.1, docId: chunks[$0.1].docId, docTitle: chunks[$0.1].docTitle, score: $0.0)
+            }
             let gate = evaluateRelevanceGate(scoredChunks: gateInputs, minAbsoluteScore: profile.minScore, priorDocIds: priorDocIds)
             if !gate.passed && !bypassGate {
                 let closest = sortedScored.prefix(4).map { chunks[$0.1] }.map {
@@ -1434,7 +1498,10 @@ public final class AppState: ObservableObject {
                     RetrievalDocScore(docId: $0.docId, docTitle: $0.docTitle, topScore: $0.topScore, keptCount: 0)
                 }
                 await MainActor.run { self.publish { $0.excerpts = closest } }
-                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: false, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+                return SemanticSearchResult(
+                    excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal,
+                    topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: false,
+                    retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
             var picked = Set<Int>()
@@ -1444,7 +1511,8 @@ public final class AppState: ObservableObject {
             let demoted = demotedPassages(chunks)
             func rank(_ item: (Double, Int)) -> Double { item.0 - (demoted.contains(item.1) ? 0.05 : 0) }
             let ranked = sortedScored.sorted {
-                let a = $0.0 >= absoluteFloor, b = $1.0 >= absoluteFloor
+                let a = $0.0 >= absoluteFloor
+                let b = $1.0 >= absoluteFloor
                 return a == b ? rank($0) > rank($1) : a
             }
             if bypassGate {
@@ -1470,7 +1538,10 @@ public final class AppState: ObservableObject {
                     RetrievalDocScore(docId: $0.key, docTitle: $0.value.0, topScore: $0.value.1, keptCount: 0)
                 }
                 await MainActor.run { self.publish { $0.excerpts = [] } }
-                return SemanticSearchResult(excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+                return SemanticSearchResult(
+                    excerpts: [], embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal,
+                    topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true,
+                    retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
             }
 
             for (_, seed) in ranked.prefix(2) {
@@ -1494,7 +1565,10 @@ public final class AppState: ObservableObject {
                 let label = chunk.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
                 return "\(label) \(chunk.text)"
             }
-            return SemanticSearchResult(excerpts: formatted, embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+            return SemanticSearchResult(
+                excerpts: formatted, embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal,
+                topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true,
+                retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
         }
 
         // Fallback while background indexing is still running
@@ -1517,7 +1591,10 @@ public final class AppState: ObservableObject {
         }
         await MainActor.run { self.publish { $0.excerpts = excerpts } }
         let topScore = topFallback.first?.0
-        return SemanticSearchResult(excerpts: topFallback.map(\.1), embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal, topScore: topScore, topDocs: [], gateThreshold: gateThreshold, gatePassed: true, retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
+        return SemanticSearchResult(
+            excerpts: topFallback.map(\.1), embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded,
+            chunksTotal: chunksTotal, topScore: topScore, topDocs: [], gateThreshold: gateThreshold, gatePassed: true,
+            retrievalMs: Int(Date().timeIntervalSince(retStart) * 1000))
     }
 
     private func routeScope(question: String, docs: [StoredDocument]) async -> String? {
@@ -1534,10 +1611,14 @@ public final class AppState: ObservableObject {
         let body: [String: Any] = [
             "model": modelId,
             "messages": [
-                ["role": "system", "content": "Pick the single document the user's question is about. Reply with JSON only: {\"scope\": \"<document id or title>\"} or {\"scope\": null} if no document clearly applies."],
-                ["role": "user", "content": "Documents:\n\(titles)\n\nQuestion: \(question)"]
+                [
+                    "role": "system",
+                    "content":
+                        "Pick the single document the user's question is about. Reply with JSON only: {\"scope\": \"<document id or title>\"} or {\"scope\": null} if no document clearly applies.",
+                ],
+                ["role": "user", "content": "Documents:\n\(titles)\n\nQuestion: \(question)"],
             ],
-            "max_tokens": 40, "temperature": 0
+            "max_tokens": 40, "temperature": 0,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return (nil, "encode_error", 0) }
         var req = URLRequest(url: url)
@@ -1552,11 +1633,12 @@ public final class AppState: ObservableObject {
                 return (nil, "http_\(http.statusCode)", ms)
             }
             guard let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
-                  let choices = json["choices"] as? [[String: Any]],
-                  let content = (choices.first?["message"] as? [String: Any])?["content"] as? String,
-                  let startIdx = content.firstIndex(of: "{"), let endIdx = content.lastIndex(of: "}"),
-                  let parsed = try? JSONSerialization.jsonObject(with: Data(content[startIdx...endIdx].utf8)) as? [String: Any],
-                  let scope = parsed["scope"] as? String else { return (nil, "null", ms) }
+                let choices = json["choices"] as? [[String: Any]],
+                let content = (choices.first?["message"] as? [String: Any])?["content"] as? String,
+                let startIdx = content.firstIndex(of: "{"), let endIdx = content.lastIndex(of: "}"),
+                let parsed = try? JSONSerialization.jsonObject(with: Data(content[startIdx...endIdx].utf8)) as? [String: Any],
+                let scope = parsed["scope"] as? String
+            else { return (nil, "null", ms) }
             let needle = scope.lowercased()
             let matched = docs.first { $0.id.lowercased() == needle || $0.title.lowercased() == needle }?.id
             return (matched, matched != nil ? "ok" : "unmatched", ms)
@@ -1567,7 +1649,10 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func synthesizeAnswerWithLocalStack(question: String, triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil, bypassGate: Bool = false, versionScoped: Bool = false) async -> (String?, String?) {
+    private func synthesizeAnswerWithLocalStack(
+        question: String, triples: [String], spans: [String], docs: [StoredDocument], selectedDocId: String? = nil,
+        bypassGate: Bool = false, versionScoped: Bool = false
+    ) async -> (String?, String?) {
         await MainActor.run { self.publish { $0.tryAnyway = nil } }
         let endpoint = await MainActor.run { self.aiEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let url = URL(string: endpoint) else { return (nil, "The chat endpoint in AI Settings is not a valid URL.") }
@@ -1577,7 +1662,9 @@ public final class AppState: ObservableObject {
         var routerStatus = selectedDocId != nil ? "manual_scope" : "off"
         var routerScopeTitle: String? = nil
         var routerMs = 0
-        var searchResult = SemanticSearchResult(excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: 0, chunksTotal: 0, topScore: nil, topDocs: [], gateThreshold: relevanceMinScore, gatePassed: false, retrievalMs: 0)
+        var searchResult = SemanticSearchResult(
+            excerpts: [], embedStatus: "off", embedMs: 0, chunksEmbedded: 0, chunksTotal: 0, topScore: nil, topDocs: [],
+            gateThreshold: relevanceMinScore, gatePassed: false, retrievalMs: 0)
 
         if !docs.isEmpty {
             var priorIds = selectedDocId == nil ? matchDocumentTitles(question: question, docs: docs) : []
@@ -1596,7 +1683,8 @@ public final class AppState: ObservableObject {
                 routerStatus = "title_match"
                 routerScopeTitle = docs.filter { priorIds.contains($0.id) }.map(\.title).joined(separator: ", ")
             }
-            searchResult = await topSemanticChunksWithTrace(question: question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
+            searchResult = await topSemanticChunksWithTrace(
+                question: question, docs: docs, selectedDocId: selectedDocId, priorDocIds: priorIds, bypassGate: bypassGate)
             if !searchResult.excerpts.isEmpty {
                 usedSemanticFallback = true
                 let grounded = groundedTriples(triples, in: searchResult.excerpts.joined(separator: "\n"))
@@ -1641,22 +1729,31 @@ public final class AppState: ObservableObject {
             await recordTrace(llmMs: 0)
             let scoreStr = searchResult.topScore.map { String(format: "%.3f", $0) } ?? "n/a"
             await MainActor.run { self.publish { $0.tryAnyway = question } }
-            return ("Your loaded library does not appear to cover this question (best match: \(scoreStr)). Closest passages are shown below.", "Gate blocked · 0 LLM tokens")
+            return (
+                "Your loaded library does not appear to cover this question (best match: \(scoreStr)). Closest passages are shown below.",
+                "Gate blocked · 0 LLM tokens"
+            )
         }
 
         if contextParts.isEmpty {
             await recordTrace(llmMs: 0)
-            return ("Not enough context in your loaded documents to answer that. Try adding a document that covers it.", "No matching graph or document context")
+            return (
+                "Not enough context in your loaded documents to answer that. Try adding a document that covers it.",
+                "No matching graph or document context"
+            )
         }
 
         let modelId = await resolveOpenAIModel(baseEndpoint: endpoint)
-        let msgs: [[String: String]] = [[
-            "role": "system",
-            "content": "Answer the user's question concisely using ONLY the provided context. The excerpts may come from several documents; cite each claim with the source label exactly as it appears in the context, e.g. [Document Title · p.12] or [Document Title · line 40]. A line number is not a page number. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what."
-        ], ["role": "user", "content": "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"]]
+        let msgs: [[String: String]] = [
+            [
+                "role": "system",
+                "content":
+                    "Answer the user's question concisely using ONLY the provided context. The excerpts may come from several documents; cite each claim with the source label exactly as it appears in the context, e.g. [Document Title · p.12] or [Document Title · line 40]. A line number is not a page number. Never attribute a claim to a document unless its excerpt supports it. If the excerpts do not address the question, reply that the loaded library does not cover it, and do not guess. If sources differ, state which document says what.",
+            ], ["role": "user", "content": "Context:\n\(contextParts.joined(separator: "\n\n"))\n\nQuestion: \(question)"],
+        ]
 
         let body: [String: Any] = [
-            "model": modelId, "messages": msgs, "max_tokens": 1000, "temperature": 0.2
+            "model": modelId, "messages": msgs, "max_tokens": 1000, "temperature": 0.2,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             await recordTrace(llmMs: 0)
@@ -1679,19 +1776,22 @@ public final class AppState: ObservableObject {
                 return (nil, "The AI server returned an error (HTTP \(http.statusCode)). \(detail)")
             }
             if let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
-               let choices = json["choices"] as? [[String: Any]],
-               let msg = choices.first?["message"] as? [String: Any],
-               let content = msg["content"] as? String {
+                let choices = json["choices"] as? [[String: Any]],
+                let msg = choices.first?["message"] as? [String: Any],
+                let content = msg["content"] as? String
+            {
                 var note = usedSemanticFallback ? "Graph + Embedder + AI" : "Graph + AI"
                 if let docId = selectedDocId, let title = docs.first(where: { $0.id == docId })?.title {
                     note += " · Scoped: \(title)"
                 }
                 if let usage = json["usage"] as? [String: Any],
-                   let toks = usage["completion_tokens"] as? Int, toks > 0 {
+                    let toks = usage["completion_tokens"] as? Int, toks > 0
+                {
                     note += String(format: " (%d tok @ %.1f tok/s)", toks, Double(toks) / elapsed)
                 }
                 let given = contextParts.joined(separator: "\n")
-                let checked = checkedCitations(content.trimmingCharacters(in: .whitespacesAndNewlines), given: given, titles: docs.map(\.title))
+                let checked = checkedCitations(
+                    content.trimmingCharacters(in: .whitespacesAndNewlines), given: given, titles: docs.map(\.title))
                 if checked.removed > 0 {
                     note += " · \(checked.removed) unmatched or repeated citations removed"
                 }
@@ -1720,7 +1820,8 @@ public final class AppState: ObservableObject {
         inFlight = (chatId, sources)
         Task.detached(priority: .userInitiated) {
             let (ans, note) = await self.synthesizeAnswerWithLocalStack(
-                question: q, triples: [], spans: [], docs: docs, selectedDocId: activeDocId, bypassGate: true, versionScoped: !versionIds.isEmpty
+                question: q, triples: [], spans: [], docs: docs, selectedDocId: activeDocId, bypassGate: true,
+                versionScoped: !versionIds.isEmpty
             )
             await MainActor.run {
                 self.isQuerying = false
@@ -1729,7 +1830,9 @@ public final class AppState: ObservableObject {
                     self.aiAnswerNote = note
                 }
                 if let text = ans ?? note {
-                    self.deliver(ChatMessage(id: UUID(), isUser: false, text: text, note: ans == nil ? "Offline" : note, scopeTitle: scopeTitle), to: chatId)
+                    self.deliver(
+                        ChatMessage(id: UUID(), isUser: false, text: text, note: ans == nil ? "Offline" : note, scopeTitle: scopeTitle),
+                        to: chatId)
                 }
             }
         }
@@ -1817,11 +1920,12 @@ public final class AppState: ObservableObject {
     /// Run again whenever the layout or the canvas size changes, as when the details pane opens.
     @MainActor
     func reframe() {
-        let placed = nodePositions, size = canvasSize
+        let placed = nodePositions
+        let size = canvasSize
         let points: [CGPoint]
         switch framing {
         case .everything: points = Array(nodePositions.values)
-        case let .nodes(ids): points = ids.compactMap { nodePositions[$0] }
+        case .nodes(let ids): points = ids.compactMap { nodePositions[$0] }
         case .free: return
         }
         guard let view = CognitiveMediatorLogic.framing(points, in: canvasSize, current: canvasScale) else { return }
@@ -1838,10 +1942,12 @@ public final class AppState: ObservableObject {
 
     private func autoDetectLocalAIIfNeeded() {
         let defaults = UserDefaults.standard
-        guard shouldAutoDetectEndpoints(
-            savedChat: defaults.string(forKey: "cm_ai_endpoint") ?? ProcessInfo.processInfo.environment["CM_AI_URL"],
-            savedEmbed: defaults.string(forKey: "cm_embed_endpoint") ?? ProcessInfo.processInfo.environment["CM_EMBED_URL"]
-        ) else { return }
+        guard
+            shouldAutoDetectEndpoints(
+                savedChat: defaults.string(forKey: "cm_ai_endpoint") ?? ProcessInfo.processInfo.environment["CM_AI_URL"],
+                savedEmbed: defaults.string(forKey: "cm_embed_endpoint") ?? ProcessInfo.processInfo.environment["CM_EMBED_URL"]
+            )
+        else { return }
         let currentCheck = modelsCheckURL()
         Task.detached(priority: .utility) {
             if let url = currentCheck, await self.isEndpointReachable(url) {
@@ -1851,7 +1957,7 @@ public final class AppState: ObservableObject {
                 ("MLX", "http://127.0.0.1:8080/v1"),
                 ("Ollama", "http://127.0.0.1:11434/v1"),
                 ("LM Studio", "http://127.0.0.1:1234/v1"),
-                ("llama.cpp", "http://127.0.0.1:8082/v1")
+                ("llama.cpp", "http://127.0.0.1:8082/v1"),
             ]
             for (name, base) in candidates {
                 guard let modelsURL = URL(string: "\(base)/models") else { continue }
@@ -1897,8 +2003,9 @@ public final class AppState: ObservableObject {
     private func health(of modelsURL: String, needsEmbedder: Bool) async -> ServerHealth {
         guard let url = URL(string: modelsURL) else { return .offline }
         let reply = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 2))
-        return serverHealth(status: (reply?.1 as? HTTPURLResponse)?.statusCode, body: reply?.0,
-                            needsEmbedder: needsEmbedder, chosenModel: needsEmbedder ? embedModelID : "")
+        return serverHealth(
+            status: (reply?.1 as? HTTPURLResponse)?.statusCode, body: reply?.0,
+            needsEmbedder: needsEmbedder, chosenModel: needsEmbedder ? embedModelID : "")
     }
 }
 

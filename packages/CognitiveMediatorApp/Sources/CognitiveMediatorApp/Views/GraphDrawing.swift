@@ -1,6 +1,6 @@
-import SwiftUI
 import CognitiveMediatorCore
 import CognitiveMediatorLogic
+import SwiftUI
 
 /// Far enough out to see a graph of a few thousand nodes at once.
 let minCanvasScale: CGFloat = 0.06
@@ -73,7 +73,8 @@ struct GraphDrawing: View, Animatable {
             var focused: [(path: Path, middle: CGPoint, relation: String)] = []
             for edge in edges {
                 guard shownIDs.contains(edge.from), shownIDs.contains(edge.to),
-                      let from = positions[edge.from], let to = positions[edge.to] else { continue }
+                    let from = positions[edge.from], let to = positions[edge.to]
+                else { continue }
                 // A gentle arc; longer lines bow further, so they don't pile up on one another.
                 let bow = CGSize(width: -(to.y - from.y) * 0.07, height: (to.x - from.x) * 0.07)
                 let middle = CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2)
@@ -155,7 +156,9 @@ struct GraphDrawing: View, Animatable {
             guard let at = positions[id], visible.contains(at), let label = labels[id] else { continue }
             let isMain = id == selectedID
             let points = isMain ? max(13, 13 / scale) : max(10, 11 / scale)
-            let text = context.resolve(Text(isMain ? label : shortName(label)).font(.system(size: points, weight: isMain ? .semibold : .medium)).foregroundStyle(.primary))
+            let text = context.resolve(
+                Text(isMain ? label : shortName(label)).font(.system(size: points, weight: isMain ? .semibold : .medium)).foregroundStyle(
+                    .primary))
             let size = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
             let gap = max(radius(level: index.level(id)), 7) + 4 / scale + size.height / 2
             // Below the dot, or above it or further down if another name is there.
@@ -164,8 +167,9 @@ struct GraphDrawing: View, Animatable {
             }
             let box = spots.first { spot in !used.contains { $0.intersects(spot) } } ?? spots[0]
             used.append(box)
-            context.fill(Path(roundedRect: box.insetBy(dx: -3 / scale, dy: 0), cornerRadius: 4 / scale),
-                         with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.85)))
+            context.fill(
+                Path(roundedRect: box.insetBy(dx: -3 / scale, dy: 0), cornerRadius: 4 / scale),
+                with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.85)))
             context.draw(text, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
         }
     }
@@ -182,12 +186,13 @@ struct GraphDrawing: View, Animatable {
             // Below the dot, or above it if another name is there.
             let gap = radius(level: level) + 3 / scale
             let spots = [
-                CGPoint(x: at.x - size.width / 2, y: at.y + gap), CGPoint(x: at.x - size.width / 2, y: at.y - gap - size.height)
+                CGPoint(x: at.x - size.width / 2, y: at.y + gap), CGPoint(x: at.x - size.width / 2, y: at.y - gap - size.height),
             ].map { CGRect(origin: $0, size: size) }
             guard let box = spots.first(where: { spot in !used.contains { $0.intersects(spot) } }) else { continue }
             used.append(box)
             // Lines pass behind the name, not through it.
-            context.fill(Path(roundedRect: box, cornerRadius: 4 / scale), with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.75)))
+            context.fill(
+                Path(roundedRect: box, cornerRadius: 4 / scale), with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.75)))
             let text = Text(name).font(.system(size: points, weight: level == 1 ? .regular : .medium))
                 .foregroundStyle(level == 1 ? .secondary : .primary)
             context.draw(text, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
@@ -200,8 +205,9 @@ struct GraphDrawing: View, Animatable {
         let box = CGRect(x: at.x - size.width / 2, y: at.y - size.height / 2, width: size.width, height: size.height)
         if used.contains(where: { $0.intersects(box) }) { return }
         used.append(box)
-        context.fill(Path(roundedRect: box.insetBy(dx: -4 / scale, dy: -1 / scale), cornerRadius: 4 / scale),
-                     with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+        context.fill(
+            Path(roundedRect: box.insetBy(dx: -4 / scale, dy: -1 / scale), cornerRadius: 4 / scale),
+            with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
         context.draw(text, at: at, anchor: .center)
     }
 }

@@ -1,6 +1,7 @@
-import XCTest
-@testable import CognitiveMediatorApp
 import CognitiveMediatorCore
+import XCTest
+
+@testable import CognitiveMediatorApp
 @testable import CognitiveMediatorLogic
 
 final class PresentationTests: XCTestCase {
@@ -15,13 +16,15 @@ final class PresentationTests: XCTestCase {
     }
 
     func testMarkdownBlocksDropListAndHeadingMarks() {
-        XCTAssertEqual(markdownBlocks("## Title\n\nSome **bold** text.\n\n* one\n  - two\n3. three"), [
-            .heading(level: 2, text: "Title"),
-            .paragraph("Some **bold** text."),
-            .item(marker: "•", depth: 0, text: "one"),
-            .item(marker: "•", depth: 1, text: "two"),
-            .item(marker: "3.", depth: 0, text: "three"),
-        ])
+        XCTAssertEqual(
+            markdownBlocks("## Title\n\nSome **bold** text.\n\n* one\n  - two\n3. three"),
+            [
+                .heading(level: 2, text: "Title"),
+                .paragraph("Some **bold** text."),
+                .item(marker: "•", depth: 0, text: "one"),
+                .item(marker: "•", depth: 1, text: "two"),
+                .item(marker: "3.", depth: 0, text: "three"),
+            ])
     }
 
     func testUnpairedBoldMarkIsDroppedButCodeIsLeftAlone() {
@@ -68,16 +71,19 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(serverSummary(chat: .ready, embedding: .ready).text, "AI Ready")
         XCTAssertTrue(serverSummary(chat: .ready, embedding: .offline).needsAttention)
         XCTAssertFalse(serverSummary(chat: .unknown, embedding: .ready).needsAttention)
-        XCTAssertEqual(graphCountText(shown: 300, total: 5963, edges: 671, locale: Locale(identifier: "en_US")),
-                       "300 / 5,963 · 671 edges")
+        XCTAssertEqual(
+            graphCountText(shown: 300, total: 5963, edges: 671, locale: Locale(identifier: "en_US")),
+            "300 / 5,963 · 671 edges")
     }
 
     func testLaterReplyToAQuestionReplacesTheEarlierOne() {
         func message(_ text: String, user: Bool) -> ChatMessage {
             ChatMessage(id: UUID(), isUser: user, text: text, note: nil, scopeTitle: nil)
         }
-        let turns = queryTurns([message("q1", user: true), message("a1", user: false),
-                                message("q2", user: true), message("blocked", user: false), message("a2", user: false)])
+        let turns = queryTurns([
+            message("q1", user: true), message("a1", user: false),
+            message("q2", user: true), message("blocked", user: false), message("a2", user: false),
+        ])
         XCTAssertEqual(turns.map(\.question.text), ["q1", "q2"])
         XCTAssertEqual(turns.map { $0.answer?.text }, ["a1", "a2"])
     }
@@ -98,9 +104,11 @@ final class PresentationTests: XCTestCase {
     func testReopenedQueryKeepsItsSources() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cm-src-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let state = AppState(paths: WorkspacePaths(autosaveURL: directory.appendingPathComponent("support/a.json"),
-                                                   mcpGraphURL: directory.appendingPathComponent("store/graph.json")),
-                             startServices: false)
+        let state = AppState(
+            paths: WorkspacePaths(
+                autosaveURL: directory.appendingPathComponent("support/a.json"),
+                mcpGraphURL: directory.appendingPathComponent("store/graph.json")),
+            startServices: false)
         states.append(state)
         try await Task.sleep(nanoseconds: 100_000_000)
         var sources = QuerySources(trace: QueryTraceBridge(answer: "a", tracePath: [], matchedNodes: ["n"], matchedTriples: []))

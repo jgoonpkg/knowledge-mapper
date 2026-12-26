@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import CognitiveMediatorLogic
 
 final class LabelSpacingTests: XCTestCase {
@@ -9,8 +10,9 @@ final class LabelSpacingTests: XCTestCase {
 
     func testAManualSizedGraphHasNoOverlaps() {
         let boxes = (0..<1600).map { i in
-            LabelBox(id: "n\(i)", wanted: CGPoint(x: 400 + (i % 7) * 20, y: 300 + (i % 5) * 10),
-                     size: CGSize(width: 40 + (i % 9) * 14, height: 28))
+            LabelBox(
+                id: "n\(i)", wanted: CGPoint(x: 400 + (i % 7) * 20, y: 300 + (i % 5) * 10),
+                size: CGSize(width: 40 + (i % 9) * 14, height: 28))
         }
         let positions = spacedOut(boxes)
         let rects = boxes.map { rect($0, positions) }
@@ -31,8 +33,10 @@ final class LabelSpacingTests: XCTestCase {
     }
 
     func testDotsCoverWhateverIsInViewWithoutPilingUp() {
-        for (view, scale) in [(CGRect(x: -9000, y: 4000, width: 1000, height: 700), CGFloat(1)),
-                              (CGRect(x: -3000, y: -2000, width: 7000, height: 5000), CGFloat(0.15))] {
+        for (view, scale) in [
+            (CGRect(x: -9000, y: 4000, width: 1000, height: 700), CGFloat(1)),
+            (CGRect(x: -3000, y: -2000, width: 7000, height: 5000), CGFloat(0.15)),
+        ] {
             let dots = dotGrid(in: view, scale: scale)
             XCTAssertLessThanOrEqual(dots.map(\.x).min()!, view.minX)
             XCTAssertGreaterThanOrEqual(dots.map(\.x).max()!, view.maxX)
@@ -102,7 +106,8 @@ final class LabelSpacingTests: XCTestCase {
 
     /// A star: one hub per entry, with that many leaves of its own.
     private func stars(_ sizes: [Int]) -> GraphIndex {
-        var ids: [String] = [], pairs: [(String, String)] = []
+        var ids: [String] = []
+        var pairs: [(String, String)] = []
         for (n, size) in sizes.enumerated() {
             ids.append("hub\(n)")
             for leaf in 0..<size {
