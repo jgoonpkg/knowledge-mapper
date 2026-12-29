@@ -285,21 +285,37 @@ struct Evidence {
 }
 
 impl Evidence {
-    /// Returns up to `MAX_CITES` "doc_id:line" keys for byte-verified spans.
+    /// Adds to `item` up to `MAX_CITES` "doc_id:line" keys for byte-verified spans, one from each
+    /// document before a second from any, and how many more lines there are.
     fn cite(
         &mut self,
+        mut item: Value,
         graph: &Graph,
         spans: &[SourceSpan],
         doc_filter: Option<&str>,
-    ) -> Vec<String> {
+    ) -> Value {
         let mut keys: Vec<String> = Vec::new();
+        let mut lines: HashSet<(&str, usize)> = HashSet::new();
+        let mut per_doc: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut ranked: Vec<(usize, &SourceSpan)> = Vec::new();
         for span in spans
             .iter()
             .filter(|s| doc_filter.is_none_or(|d| s.doc_id == d))
         {
+            if lines.insert((&span.doc_id, span.line)) {
+                let nth = per_doc.entry(&span.doc_id).or_default();
+                ranked.push((*nth, span));
+                *nth += 1;
+            }
+        }
+        ranked.sort_by_key(|(nth, _)| *nth);
+        let mut tried = 0;
+        for (_, span) in &ranked {
+            let span = *span;
             if keys.len() == MAX_CITES {
                 break;
             }
+            tried += 1;
             match resolve_span(graph, span, 0) {
                 Ok(resolved) => {
                     let key = format!("{}:{}", span.doc_id, resolved.line);
@@ -317,7 +333,11 @@ impl Evidence {
                 }
             }
         }
-        keys
+        item["cite"] = json!(keys);
+        if tried < ranked.len() {
+            item["more_cites"] = json!(ranked.len() - tried);
+        }
+        item
     }
 }
 
@@ -377,6 +397,7 @@ fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
         .collect();
     let in_scope =
         |e: &Edge| doc_filter.is_none_or(|d| e.attributions.iter().any(|a| a.doc_id == d));
+    let matches_omitted = hits.len().saturating_sub(max_paths);
     hits.truncate(max_paths);
     let path_edges = match named[..] {
         [from, to] => shortest_path_edges(&graph, from, to, 6, in_scope).unwrap_or_default(),
@@ -401,7 +422,14 @@ fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
     let mut evidence = Evidence::default();
     let matches: Vec<Value> = hits
         .iter()
-        .map(|(_, n)| json!({ "label": n.label, "kind": n.kind, "cite": evidence.cite(&graph, &n.attributions, doc_filter) }))
+        .map(|(_, n)| {
+            evidence.cite(
+                json!({ "label": n.label, "kind": n.kind }),
+                &graph,
+                &n.attributions,
+                doc_filter,
+            )
+        })
         .collect();
     let label = |id: &str| {
         graph
@@ -415,17 +443,29 @@ fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
         .iter()
         .filter(|e| matched.contains(e.from.as_str()) || matched.contains(e.to.as_str()))
         .filter(|e| in_scope(e) && !path_edges.iter().any(|p| std::ptr::eq(*p, *e)));
-    let edges: Vec<Value> = path_edges
+    let related: Vec<&Edge> = path_edges.iter().copied().chain(direct).collect();
+    let edges: Vec<Value> = related
         .iter()
-        .copied()
-        .chain(direct)
         .take(max_paths * 4)
-        .map(|e| json!({ "from": label(&e.from), "rel": e.relation, "to": label(&e.to), "cite": evidence.cite(&graph, &e.attributions, doc_filter) }))
+        .map(|e| {
+            evidence.cite(
+                json!({ "from": label(&e.from), "rel": e.relation, "to": label(&e.to) }),
+                &graph,
+                &e.attributions,
+                doc_filter,
+            )
+        })
         .collect();
 
     let mut out = json!({ "matches": matches, "edges": edges, "evidence": evidence.lines });
     if !evidence.unverified.is_empty() {
         out["unverified_spans_omitted"] = json!(evidence.unverified.len());
+    }
+    if related.len() > max_paths * 4 {
+        out["edges_omitted"] = json!(related.len() - max_paths * 4);
+    }
+    if matches_omitted > 0 {
+        out["matches_omitted"] = json!(matches_omitted);
     }
     if matched.is_empty() {
         out["hint"] = json!("no entity matched; try the entity's exact name, or list_documents");
@@ -483,7 +523,7 @@ fn tool_specs() -> Value {
     };
     json!([
         tool("query_graph",
-            format!("Find named entities and their relationships in ingested documents, with byte-verified 'doc_id:line' citations. For saved notes or preferences use local-ai-tools search_memory. {}", SYNC_CAVEAT),
+            format!("Find named entities and their relationships in ingested documents, with byte-verified 'doc_id:line' citations. 'more_cites', 'edges_omitted' and 'matches_omitted' count what was left out: raise max_paths or set doc_id to see more. For saved notes or preferences use local-ai-tools search_memory. {}", SYNC_CAVEAT),
             json!({
                 "question": { "type": "string", "description": "Entity names or a question naming them" },
                 "max_paths": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max matched entities (default 3)" },
@@ -521,6 +561,9 @@ fn handle_line(path: &Path, line: &str) -> Option<Value> {
     let Ok(req) = serde_json::from_str::<Value>(line) else {
         return error(Value::Null, -32700, "parse error");
     };
+    if !req.is_object() {
+        return error(Value::Null, -32600, "send one JSON-RPC object per line");
+    }
     let id = req.get("id").cloned()?;
     let result = match req["method"].as_str().unwrap_or("") {
         "initialize" => json!({
@@ -945,5 +988,49 @@ mod tests {
             labels.iter().any(|l| l.contains("browser")) && !labels.iter().any(|l| l == "display"),
             "{labels:?}"
         );
+    }
+
+    #[test]
+    fn cites_cover_every_document_first_and_count_the_rest() {
+        let s = Store::new("cites");
+        s.call("ingest_document", json!({ "doc_id": "a", "path_or_text": "Ines Coldwater manages Harrowgate Cannery.\n".repeat(4) }))
+            .unwrap();
+        s.call(
+            "ingest_document",
+            json!({ "doc_id": "b", "path_or_text": "Ines Coldwater leads Brisk Hollow." }),
+        )
+        .unwrap();
+        let out = s
+            .call("query_graph", json!({ "question": "Ines Coldwater" }))
+            .unwrap();
+        assert_eq!(out["matches"][0]["cite"], json!(["a:1", "b:1", "a:2"]));
+        assert_eq!(out["matches"][0]["more_cites"], 2);
+    }
+
+    #[test]
+    fn dropped_edges_are_counted() {
+        let s = Store::new("edges");
+        let text: String = ('A'..='H')
+            .map(|c| format!("Ines Coldwater manages Plant {c}{c}.\n"))
+            .collect();
+        s.call(
+            "ingest_document",
+            json!({ "doc_id": "a", "path_or_text": text }),
+        )
+        .unwrap();
+        let out = s
+            .call(
+                "query_graph",
+                json!({ "question": "Ines Coldwater", "max_paths": 1 }),
+            )
+            .unwrap();
+        assert_eq!(out["edges"].as_array().unwrap().len(), 4);
+        assert_eq!(out["edges_omitted"], 4);
+    }
+
+    #[test]
+    fn a_request_that_is_not_an_object_gets_an_error() {
+        let reply = handle_line(Path::new("unused"), "[]").unwrap();
+        assert_eq!(reply["error"]["code"], -32600);
     }
 }

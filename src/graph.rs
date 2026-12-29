@@ -60,12 +60,40 @@ pub struct GraphData {
     pub relationships: Vec<Relationship>,
 }
 
+impl GraphData {
+    /// How many different entities and relationships there are, however often each is mentioned.
+    pub fn distinct_counts(&self) -> (usize, usize) {
+        let names: HashSet<String> = self
+            .entities
+            .iter()
+            .map(|e| normalize_id(&e.name))
+            .collect();
+        let links: HashSet<(String, String, String)> = self
+            .relationships
+            .iter()
+            .map(|r| {
+                (
+                    normalize_id(&r.source),
+                    normalize_relation(&r.rel_type),
+                    normalize_id(&r.target),
+                )
+            })
+            .collect();
+        (names.len(), links.len())
+    }
+}
+
 /// Stores an ingested source document so attributions can be inspected and highlighted.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentRecord {
     pub id: String,
     pub title: String,
     pub content: String,
+}
+
+/// Compares the offset first: a common name can have thousands of spans.
+fn has_span(spans: &[SourceSpan], span: &SourceSpan) -> bool {
+    spans.iter().any(|s| s.start == span.start && s == span)
 }
 
 /// A canonicalized node in the attributed knowledge graph.
@@ -105,7 +133,7 @@ impl Node {
 
     /// Adds a deduplicated source attribution span to this node.
     pub fn add_attribution(&mut self, span: SourceSpan) {
-        if !self.attributions.contains(&span) {
+        if !has_span(&self.attributions, &span) {
             self.attributions.push(span);
         }
     }
@@ -150,7 +178,7 @@ impl Edge {
 
     /// Adds a deduplicated source attribution span to this edge.
     pub fn add_attribution(&mut self, span: SourceSpan) {
-        if !self.attributions.contains(&span) {
+        if !has_span(&self.attributions, &span) {
             self.attributions.push(span);
         }
     }
@@ -381,30 +409,40 @@ impl Graph {
     /// Removes a document and prunes any attributions, nodes, or edges sourced solely from it.
     pub fn remove_document(&mut self, doc_id: &str) -> bool {
         let existed = self.documents.remove(doc_id).is_some();
-        if !existed {
-            return false;
+        if existed {
+            self.forget_evidence(doc_id);
         }
+        existed
+    }
 
+    /// Prunes what rested only on `doc_id`. Items that never had a citation are left alone.
+    fn forget_evidence(&mut self, doc_id: &str) {
+        let cites = |spans: &[SourceSpan]| spans.iter().any(|s| s.doc_id == doc_id);
+        let mut loose: HashSet<String> = HashSet::new();
+        self.edges.retain_mut(|e| {
+            if !cites(&e.attributions) {
+                return true;
+            }
+            e.attributions.retain(|s| s.doc_id != doc_id);
+            if e.attributions.is_empty() {
+                loose.extend([e.from.clone(), e.to.clone()]);
+            }
+            !e.attributions.is_empty()
+        });
         for node in &mut self.nodes {
-            node.attributions.retain(|s| s.doc_id != doc_id);
+            if cites(&node.attributions) {
+                node.attributions.retain(|s| s.doc_id != doc_id);
+                loose.insert(node.id.clone());
+            }
         }
-        for edge in &mut self.edges {
-            edge.attributions.retain(|s| s.doc_id != doc_id);
-        }
-
-        // Remove edges whose only support came from the removed document.
-        self.edges.retain(|e| !e.attributions.is_empty());
 
         // Keep nodes that still have attributions or participate in remaining edges.
-        let active_ids: HashSet<String> = self
-            .edges
-            .iter()
-            .flat_map(|e| [e.from.clone(), e.to.clone()])
-            .collect();
+        for edge in &self.edges {
+            loose.remove(&edge.from);
+            loose.remove(&edge.to);
+        }
         self.nodes
-            .retain(|n| !n.attributions.is_empty() || active_ids.contains(&n.id));
-
-        true
+            .retain(|n| !n.attributions.is_empty() || !loose.contains(&n.id));
     }
 
     /// Writes `app`'s documents into the shared store at `path` without touching the others.
@@ -805,7 +843,10 @@ fn three_way(base: &Graph, ours: &Graph, theirs: Graph) -> Graph {
         .keys()
         .filter(|id| !ours.documents.contains_key(*id))
     {
-        out.documents.remove(id);
+        // A version saved since then is not the one I removed.
+        if out.documents.get(id) == base.documents.get(id) {
+            out.documents.remove(id);
+        }
     }
     apply_changes(
         &mut out.nodes,
@@ -821,6 +862,12 @@ fn three_way(base: &Graph, ours: &Graph, theirs: Graph) -> Graph {
         |e| (e.from.clone(), e.relation.clone(), e.to.clone()),
         |e| &mut e.attributions,
     );
+    // An item I edited still carries citations of documents that were removed meanwhile.
+    for id in base.documents.keys() {
+        if !out.documents.contains_key(id) {
+            out.forget_evidence(id);
+        }
+    }
     out
 }
 
@@ -1055,23 +1102,41 @@ pub fn resolve_span(
 }
 
 impl Graph {
-    /// Verifies every attribution span in the graph against stored document contents.
+    /// Verifies every attribution span against stored document contents, and that every edge
+    /// joins two nodes that exist.
     pub fn verify(&self) -> (usize, Vec<String>) {
         let mut checked = 0usize;
         let mut errors = Vec::new();
+        let problem = |span: &SourceSpan| match resolve_span(self, span, 0) {
+            Err(e) => Some(format!("{e:?}")),
+            Ok(r) if r.line != span.line => Some(format!(
+                "cites line {} but is on line {}",
+                span.line, r.line
+            )),
+            Ok(_) => None,
+        };
         for node in &self.nodes {
             for span in &node.attributions {
                 checked += 1;
-                if let Err(e) = resolve_span(self, span, 0) {
-                    errors.push(format!("node '{}': {:?}", node.label, e));
+                if let Some(e) = problem(span) {
+                    errors.push(format!("node '{}': {}", node.label, e));
                 }
             }
         }
+        let ids: HashSet<&str> = self.nodes.iter().map(|n| n.id.as_str()).collect();
         for edge in &self.edges {
+            for end in [&edge.from, &edge.to] {
+                if !ids.contains(end.as_str()) {
+                    errors.push(format!(
+                        "edge '{} -> {}': no entity '{}'",
+                        edge.from, edge.to, end
+                    ));
+                }
+            }
             for span in &edge.attributions {
                 checked += 1;
-                if let Err(e) = resolve_span(self, span, 0) {
-                    errors.push(format!("edge '{} -> {}': {:?}", edge.from, edge.to, e));
+                if let Some(e) = problem(span) {
+                    errors.push(format!("edge '{} -> {}': {}", edge.from, edge.to, e));
                 }
             }
         }

@@ -1,7 +1,7 @@
 import CognitiveMediatorCore
 import Foundation
 
-public struct StoredDocument: Codable, Identifiable, Sendable {
+public struct StoredDocument: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let title: String
     public let content: String

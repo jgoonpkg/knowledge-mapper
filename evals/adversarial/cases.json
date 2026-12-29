@@ -1,0 +1,19 @@
+[
+  {"id": "conflict-place", "kind": "conflict", "question": "Osprey Ferry", "max_paths": 3, "entities": ["Osprey Ferry"], "edges": [["Osprey Ferry", "Gullhaven"], ["Osprey Ferry", "Marrowport"]], "cites": [{"label": "Osprey Ferry", "at": "almanac:3"}, {"label": "Osprey Ferry", "at": "gazette:3"}]},
+  {"id": "conflict-owner", "kind": "conflict", "question": "Who owns the Osprey Ferry?", "max_paths": 3, "edges": [["Corwin Tull", "Osprey Ferry"], ["Delia Crane", "Osprey Ferry"]], "cites": [{"label": "Corwin Tull", "at": "almanac:4"}, {"label": "Delia Crane", "at": "gazette:4"}]},
+  {"id": "conflict-definition", "kind": "conflict", "question": "What is a tidewheel?", "max_paths": 3, "entities": ["tidewheel"], "cites": [{"label": "tidewheel", "at": "almanac:5"}, {"label": "tidewheel", "at": "gazette:5"}]},
+  {"id": "conflict-scoped", "kind": "conflict", "question": "Osprey Ferry", "max_paths": 3, "doc_id": "gazette", "cites": [{"label": "Osprey Ferry", "at": "gazette:3"}], "absent": ["Gullhaven", "Corwin Tull"]},
+  {"id": "repeat-lines", "kind": "repeat", "question": "Sable Whitlock", "max_paths": 3, "cites": [{"label": "Sable Whitlock", "at": "repeats:3"}, {"label": "Sable Whitlock", "at": "repeats:5"}, {"label": "Kestrel Beacon", "at": "repeats:7"}], "more_cites": ["Sable Whitlock"]},
+  {"id": "windows-after-legal", "kind": "malformed", "question": "Perrin Lockhart", "max_paths": 3, "edges": [["Perrin Lockhart", "Dunmere Press"]], "cites": [{"label": "Perrin Lockhart", "at": "windows:3"}]},
+  {"id": "windows-line-number", "kind": "malformed", "question": "Oona Farrow", "max_paths": 3, "entities": ["Thistle Archive"], "cites": [{"label": "Oona Farrow", "at": "windows:7"}]},
+  {"id": "broken-unicode", "kind": "malformed", "question": "Who leads the ẞeta Institute?", "max_paths": 3, "entities": ["Jórunn Ægisdóttir"], "cites": [{"label": "Jórunn Ægisdóttir", "at": "broken:10"}]},
+  {"id": "broken-after-junk", "kind": "malformed", "question": "Copperline Studio", "max_paths": 3, "entities": ["Tamsin Vale"], "cites": [{"label": "Tamsin Vale", "at": "broken:15"}]},
+  {"id": "noise-fact-kept", "kind": "boilerplate", "question": "Mooring Manual", "max_paths": 3, "edges": [["Wren Halloway", "Mooring Manual"], ["Mooring Manual", "Anchor Checklist"]], "cites": [{"label": "Mooring Manual", "at": "handbook:5"}, {"label": "Mooring Manual", "at": "handbook:13"}]},
+  {"id": "noise-legal", "kind": "boilerplate", "question": "Bollard Industries", "max_paths": 3},
+  {"id": "noise-confidential", "kind": "boilerplate", "question": "Confidential", "max_paths": 3},
+  {"id": "noise-distribute", "kind": "boilerplate", "question": "Do Not Distribute", "max_paths": 3},
+  {"id": "plural-same-doc", "kind": "plural", "question": "grommets", "max_paths": 3, "entities": ["grommet"], "cites": [{"label": "grommet", "at": "plurals_one:3"}, {"label": "grommet", "at": "plurals_one:4"}], "absent": ["Grommets"]},
+  {"id": "plural-name-kept", "kind": "plural", "question": "Marlow Finch", "max_paths": 3, "entities": ["Marlow Finch"], "absent": ["Window"]},
+  {"id": "plural-supplied", "kind": "plural", "question": "Hollis Reed", "max_paths": 3, "edges": [["Hollis Reed", "flange"]], "cites": [{"label": "Hollis Reed", "at": "plurals_two:4"}]},
+  {"id": "plural-bare-verb", "kind": "plural", "question": "grommets", "max_paths": 3, "cites": [{"label": "grommet", "at": "plurals_one:5"}]}
+]

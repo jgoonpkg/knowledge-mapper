@@ -90,6 +90,10 @@ fn filtered_indices(graph: &Graph, query: &str) -> Vec<usize> {
     scored.into_iter().map(|(_, i)| i).collect()
 }
 
+fn left_out(unverified: usize) -> String {
+    format!("{unverified} citation(s) left out: they no longer match the stored document.")
+}
+
 fn build_graphrag_context(graph: &Graph, trace: &QueryTrace) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -110,6 +114,7 @@ fn build_graphrag_context(graph: &Graph, trace: &QueryTrace) -> String {
 
     if !trace.trace_path.is_empty() {
         out.push_str("Verified Source Evidence:\n");
+        let mut unverified = 0;
         for sp in trace.trace_path.iter().take(6) {
             let title = graph
                 .documents
@@ -122,8 +127,11 @@ fn build_graphrag_context(graph: &Graph, trace: &QueryTrace) -> String {
                     .to_string();
                 out.push_str(&format!("- [{} L{}] {}\n", title, r.line, snippet));
             } else {
-                out.push_str(&format!("- [{} L{}] {}\n", title, sp.line, sp.excerpt));
+                unverified += 1;
             }
+        }
+        if unverified > 0 {
+            out.push_str(&format!("({})\n", left_out(unverified)));
         }
     }
     out
@@ -502,6 +510,7 @@ fn tui_loop(
                                     .fg(Color::Green)
                                     .add_modifier(Modifier::BOLD),
                             )));
+                            let mut unverified = 0;
                             for sp in trace.trace_path.iter().take(4) {
                                 let title = graph
                                     .documents
@@ -517,13 +526,11 @@ fn tui_loop(
                                             detail_lines.push(Line::from(format!("    {l}")));
                                         }
                                     }
-                                    Err(_) => {
-                                        detail_lines.push(Line::from(format!(
-                                            "  [{title} : line {}] {}",
-                                            sp.line, sp.excerpt
-                                        )));
-                                    }
+                                    Err(_) => unverified += 1,
                                 }
+                            }
+                            if unverified > 0 {
+                                detail_lines.push(Line::from(format!("  {}", left_out(unverified))));
                             }
                         }
                     } else {
@@ -783,4 +790,25 @@ fn tui_loop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_that_fails_its_check_is_not_called_verified() {
+        let text = "Alice Johnson works at Acme Corp.";
+        let data = knowledge_mapper::extract_graph_data_diagnosed(text, "d", 1).graph_data;
+        let mut graph = Graph::new();
+        graph.upsert_document_data("d", "d", text, data);
+        let trace = query_knowledge_graph(&graph, "Alice Johnson").unwrap();
+        assert!(!build_graphrag_context(&graph, &trace).contains("left out"));
+
+        graph.documents.get_mut("d").unwrap().content = "Something else entirely, now.".into();
+        let context = build_graphrag_context(&graph, &trace);
+        let evidence = context.split("Verified Source Evidence:").nth(1).unwrap();
+        assert!(!evidence.contains("Acme"), "{evidence}");
+        assert!(evidence.contains("left out"), "{evidence}");
+    }
 }
