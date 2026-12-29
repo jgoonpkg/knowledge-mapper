@@ -232,3 +232,31 @@ fn an_entity_goes_with_the_last_fact_that_kept_it() {
     g.remove_document("two");
     assert!(g.nodes.is_empty(), "{:?}", g.nodes);
 }
+
+#[test]
+fn a_newer_version_keeps_no_citation_of_the_one_i_removed() {
+    let path = temp("stale");
+    let (mut base, mut mine) = (Graph::new(), Graph::new());
+    add(
+        &mut mine,
+        "x",
+        "Intro line here.\nAlice Johnson works at Acme Corporation.",
+    );
+    add(&mut mine, "y", "Acme Corporation is located in Berlin.");
+    mine.save_over(&path, &mut base).unwrap();
+    let mut theirs = Graph::load_from_file(&path).unwrap();
+    add(&mut theirs, "x", "Bob Smith founded Globex.");
+    theirs.save_to_file(&path).unwrap();
+    mine.remove_document("x");
+    mine.save_over(&path, &mut base).unwrap();
+    let (checked, errors) = mine.verify();
+    assert!(checked > 0 && errors.is_empty(), "{errors:?}");
+    assert!(mine.find_node("Alice Johnson").is_none());
+    assert!(mine
+        .find_node("Acme Corporation")
+        .unwrap()
+        .attributions
+        .iter()
+        .all(|s| s.doc_id == "y"));
+    assert!(mine.find_node("Globex").is_some());
+}
