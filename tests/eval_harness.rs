@@ -1,5 +1,6 @@
-//! Retrieval and citation eval: drives the real `--mcp` server over `evals/corpus` and compares
-//! the scores with `evals/baseline.json`. No model, no network.
+//! Retrieval and citation evals: drive the real `--mcp` server over a suite's `corpus` and compare
+//! the scores with its `baseline.json`. No model, no network. `evals` holds ordinary questions,
+//! `evals/adversarial` conflicts, repeats, broken files, plurals and boilerplate.
 //! Rewrite the baseline with `EVAL_UPDATE=1 cargo test --test eval_harness -- --nocapture`.
 
 use serde_json::{json, Map, Value};
@@ -61,9 +62,9 @@ fn evals() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("evals")
 }
 
-fn source_line(at: &str) -> Option<String> {
+fn source_line(suite: &Path, at: &str) -> Option<String> {
     let (doc, line) = at.rsplit_once(':')?;
-    let text = std::fs::read_to_string(evals().join("corpus").join(format!("{doc}.md"))).ok()?;
+    let text = std::fs::read_to_string(suite.join("corpus").join(format!("{doc}.md"))).ok()?;
     text.lines()
         .nth(line.parse::<usize>().ok()?.checked_sub(1)?)
         .map(str::to_string)
@@ -79,8 +80,8 @@ fn same(a: &Value, b: &Value) -> bool {
 
 /// A cite is grounded when its quoted evidence is on that line of the fixture file, the line names
 /// one of `names`, and it stays inside the `doc_id` scope.
-fn grounded(out: &Value, at: &str, names: &[&Value], scope: Option<&str>) -> bool {
-    let (Some(line), Some(quote)) = (source_line(at), out["evidence"][at].as_str()) else {
+fn grounded(suite: &Path, out: &Value, at: &str, names: &[&Value], scope: Option<&str>) -> bool {
+    let (Some(line), Some(quote)) = (source_line(suite, at), out["evidence"][at].as_str()) else {
         return false;
     };
     let lower = line.to_lowercase();
@@ -106,10 +107,15 @@ impl Ratio {
 }
 
 /// Runs every case once and returns (scores, sorted latencies in ms).
-fn run(name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
+fn run(suite: &Path, name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
     let mut server = Server::start(name);
-    for doc in ["cannery", "logbook", "observatory", "orchard"] {
-        let path = evals().join("corpus").join(format!("{doc}.md"));
+    let mut files: Vec<PathBuf> = std::fs::read_dir(suite.join("corpus"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    files.sort();
+    for path in files {
+        let doc = path.file_stem().unwrap().to_str().unwrap();
         server.call(
             "ingest_document",
             json!({ "path_or_text": path, "doc_id": doc }),
@@ -156,7 +162,7 @@ fn run(name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
             let at = want["at"].as_str().unwrap();
             let label = want["label"].as_str().unwrap().to_lowercase();
             assert!(
-                source_line(at).is_some_and(|l| l.to_lowercase().contains(&label)),
+                source_line(suite, at).is_some_and(|l| l.to_lowercase().contains(&label)),
                 "bad golden cite in {id}: {want}"
             );
             let names_it = |i: &&Value| {
@@ -173,7 +179,18 @@ fn run(name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
                 missed.push(format!("cite {label} at {at}"));
             }
         }
-        let expects_nothing = ["entities", "edges", "cites"]
+        for unwanted in list(case, "absent") {
+            if answers(unwanted) {
+                missed.push(format!("unwanted {unwanted}"));
+            }
+        }
+        for name in list(case, "more_cites") {
+            let told = |m: &Value| same(&m["label"], name) && m["more_cites"].as_u64() > Some(0);
+            if !matches.iter().any(told) {
+                missed.push(format!("no word of further citations for {name}"));
+            }
+        }
+        let expects_nothing = ["entities", "edges", "cites", "absent"]
             .iter()
             .all(|k| list(case, k).is_empty());
         if expects_nothing && !matches.is_empty() {
@@ -192,7 +209,7 @@ fn run(name: &str, cases: &[Value]) -> (Value, Vec<f64>) {
             let cites = list(item, "cite");
             let bad = cites
                 .iter()
-                .filter(|c| !grounded(&out, c.as_str().unwrap(), &names, scope))
+                .filter(|c| !grounded(suite, &out, c.as_str().unwrap(), &names, scope))
                 .count();
             // An answer with no citation at all is ungrounded too.
             let bad = bad + usize::from(cites.is_empty());
@@ -235,12 +252,20 @@ fn regressions(base: &Value, now: &Value) -> Vec<String> {
 
 #[test]
 fn retrieval_and_citations_do_not_regress() {
+    check(&evals(), "plain");
+}
+
+#[test]
+fn adversarial_documents_do_not_regress() {
+    check(&evals().join("adversarial"), "adversarial");
+}
+
+fn check(suite: &Path, name: &str) {
     let cases: Vec<Value> =
-        serde_json::from_str(&std::fs::read_to_string(evals().join("cases.json")).unwrap())
-            .unwrap();
-    let (scores, latencies) = run("first", &cases);
+        serde_json::from_str(&std::fs::read_to_string(suite.join("cases.json")).unwrap()).unwrap();
+    let (scores, latencies) = run(suite, &format!("{name}-1"), &cases);
     assert_eq!(
-        run("second", &cases).0,
+        run(suite, &format!("{name}-2"), &cases).0,
         scores,
         "two runs over the same corpus differ"
     );
@@ -253,7 +278,7 @@ fn retrieval_and_citations_do_not_regress() {
         serde_json::to_string_pretty(&scores).unwrap()
     );
 
-    let path = evals().join("baseline.json");
+    let path = suite.join("baseline.json");
     if std::env::var_os("EVAL_UPDATE").is_some() {
         // Latency is recorded for reference only: it depends on the machine, so it never fails a run.
         let mut saved = scores.clone();
@@ -263,12 +288,11 @@ fn retrieval_and_citations_do_not_regress() {
         return;
     }
     let base: Value =
-        serde_json::from_str(&std::fs::read_to_string(path).expect("no evals/baseline.json"))
-            .unwrap();
+        serde_json::from_str(&std::fs::read_to_string(path).expect("no baseline.json")).unwrap();
     let found = regressions(&base, &scores);
     assert!(
         found.is_empty(),
-        "regressions against evals/baseline.json:\n{}",
+        "regressions against {name} baseline.json:\n{}",
         found.join("\n")
     );
 }

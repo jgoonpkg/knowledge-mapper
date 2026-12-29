@@ -335,7 +335,7 @@ impl KnowledgeMapperApp {
                 self.status_message = format!("Saved to '{}'.", self.save_path);
             }
             if cmd && i.key_pressed(egui::Key::N) {
-                self.doc_title = format!("Document {}", self.graph.documents.len() + 1);
+                self.doc_title = unused_title(&self.graph);
                 self.ingest_text.clear();
             }
             if cmd && i.key_pressed(egui::Key::Num1) {
@@ -425,8 +425,7 @@ impl KnowledgeMapperApp {
                     self.is_extracting = false;
                     self.extraction_progress = None;
                     self.push_undo();
-                    let ent_count = report.graph_data.entities.len();
-                    let rel_count = report.graph_data.relationships.len();
+                    let (ent_count, rel_count) = report.graph_data.distinct_counts();
 
                     self.graph
                         .upsert_document_data(&doc_id, &title, &text, report.graph_data);
@@ -542,14 +541,14 @@ impl KnowledgeMapperApp {
         }
 
         let title = if self.doc_title.trim().is_empty() {
-            format!("Document {}", self.graph.documents.len() + 1)
+            unused_title(&self.graph)
         } else {
             self.doc_title.trim().to_string()
         };
 
         let mut doc_id = normalize_id(&title);
         if doc_id.is_empty() {
-            doc_id = format!("doc_{}", self.graph.documents.len() + 1);
+            doc_id = normalize_id(&unused_title(&self.graph));
         }
 
         self.cancel_flag.store(false, Ordering::SeqCst);
@@ -639,26 +638,10 @@ impl KnowledgeMapperApp {
                     }
                 }
 
-                for ent in chunk_report.graph_data.entities {
-                    if !combined_report
-                        .graph_data
-                        .entities
-                        .iter()
-                        .any(|e| e.name.eq_ignore_ascii_case(&ent.name))
-                    {
-                        combined_report.graph_data.entities.push(ent);
-                    }
-                }
-
-                for rel in chunk_report.graph_data.relationships {
-                    if !combined_report.graph_data.relationships.iter().any(|r| {
-                        r.source.eq_ignore_ascii_case(&rel.source)
-                            && r.target.eq_ignore_ascii_case(&rel.target)
-                            && r.rel_type.eq_ignore_ascii_case(&rel.rel_type)
-                    }) {
-                        combined_report.graph_data.relationships.push(rel);
-                    }
-                }
+                let data = &mut combined_report.graph_data;
+                data.entities.extend(chunk_report.graph_data.entities);
+                data.relationships
+                    .extend(chunk_report.graph_data.relationships);
             }
 
             if cancel_flag.load(Ordering::SeqCst) {
@@ -964,7 +947,7 @@ impl KnowledgeMapperApp {
                     }
                 }
                 if ui.button("New Blank").clicked() {
-                    self.doc_title = format!("Document {}", self.graph.documents.len() + 1);
+                    self.doc_title = unused_title(&self.graph);
                     self.ingest_text.clear();
                 }
 
@@ -2080,7 +2063,7 @@ impl eframe::App for KnowledgeMapperApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("+ New").clicked() {
-                            self.doc_title = format!("Document {}", self.graph.documents.len() + 1);
+                            self.doc_title = unused_title(&self.graph);
                             self.ingest_text.clear();
                             self.right_tab = RightTab::IngestSource;
                         }
@@ -2241,6 +2224,14 @@ fn kind_color(kind: Option<&str>) -> egui::Color32 {
         Some("Artifact") => egui::Color32::from_rgb(235, 115, 92),
         _ => egui::Color32::from_rgb(130, 145, 170),
     }
+}
+
+/// "Document 3", skipping any that would replace a document already there.
+fn unused_title(graph: &Graph) -> String {
+    (graph.documents.len() + 1..)
+        .map(|n| format!("Document {n}"))
+        .find(|title| !graph.documents.contains_key(&normalize_id(title)))
+        .unwrap_or_default()
 }
 
 fn main() -> Result<(), eframe::Error> {
@@ -2506,4 +2497,20 @@ fn extract_pdf_text_lossy(bytes: &[u8]) -> String {
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_untitled_document_does_not_replace_another() {
+        let mut graph = Graph::new();
+        for title in ["Document 1", "Document 2"] {
+            let id = normalize_id(title);
+            graph.upsert_document_data(id, title, "text", Default::default());
+        }
+        graph.remove_document("document_1");
+        assert_eq!(unused_title(&graph), "Document 3");
+    }
 }

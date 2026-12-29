@@ -1,0 +1,34 @@
+{
+  "cases": {
+    "broken-after-junk": [],
+    "broken-unicode": [],
+    "conflict-definition": [],
+    "conflict-owner": [],
+    "conflict-place": [],
+    "conflict-scoped": [],
+    "noise-confidential": [],
+    "noise-distribute": [
+      "expected no match, got [\"Do Not Distribute\"]"
+    ],
+    "noise-fact-kept": [],
+    "noise-legal": [],
+    "plural-bare-verb": [
+      "cite grommet at plurals_one:5"
+    ],
+    "plural-name-kept": [],
+    "plural-same-doc": [],
+    "plural-supplied": [
+      "edge [\"Hollis Reed\",\"flange\"]"
+    ],
+    "repeat-lines": [],
+    "windows-after-legal": [],
+    "windows-line-number": []
+  },
+  "citation_line_accuracy": 0.95,
+  "hit_at_k": 0.933,
+  "latency_ms": {
+    "p50": 0.55,
+    "p95": 0.99
+  },
+  "ungrounded_citations": 0
+}

@@ -1,4 +1,5 @@
 use crate::graph::{Entity, GraphData, Relationship, SourceSpan};
+use crate::query::{mentions_exactly, prose_sentences};
 use std::io::{BufRead, BufReader, Write};
 use std::ops::Range;
 use std::os::unix::net::UnixStream;
@@ -20,7 +21,7 @@ pub fn resolve_span_in_range(
 ) -> SourceSpan {
     let slice = &chunk[range.clone()];
     if !needle.is_empty() {
-        if let Some(rel_start) = slice.find(needle) {
+        if let Some(rel_start) = find_name(slice, needle) {
             let abs_start = range.start + rel_start;
             let abs_end = abs_start + needle.len();
             let line = base_line + chunk[..abs_start].matches('\n').count();
@@ -36,7 +37,7 @@ pub fn resolve_span_in_range(
         // Fallback: case-insensitive ASCII search inside the same range.
         let slice_lower = slice.to_ascii_lowercase();
         let needle_lower = needle.to_ascii_lowercase();
-        if let Some(rel_start) = slice_lower.find(&needle_lower) {
+        if let Some(rel_start) = find_name(&slice_lower, &needle_lower) {
             let abs_start = range.start + rel_start;
             let abs_end = (abs_start + needle.len()).min(range.end);
             if chunk.is_char_boundary(abs_start) && chunk.is_char_boundary(abs_end) {
@@ -153,12 +154,17 @@ pub fn extract_with_config(
     match active_backend {
         ExtractorBackend::PureMlx => {
             let model_path = config.mlx_model_path.trim();
+            let mut why = "no model is configured".to_string();
             if !model_path.is_empty() {
                 // Try the persistent sidecar first (model stays hot in memory)
                 match ensure_sidecar(model_path) {
                     Ok(socket_path) => {
                         match call_sidecar(&socket_path, chunk) {
                             Ok(parsed) => {
+                                why = parsed["error"]
+                                    .as_str()
+                                    .unwrap_or("it named nothing found in the text")
+                                    .to_string();
                                 if let Some(report) = parse_structured_json_to_report(
                                     parsed, chunk, doc_id, base_line,
                                 ) {
@@ -168,20 +174,19 @@ pub fn extract_with_config(
                             Err(e) => {
                                 // Sidecar may have crashed — reset it and fall through
                                 shutdown_sidecar();
-                                eprintln!("Sidecar call failed: {e}");
+                                why = e;
                             }
                         }
                     }
                     Err(e) => {
-                        eprintln!("Sidecar startup failed: {e}");
+                        why = e;
                     }
                 }
             }
             let mut fallback = extract_graph_data_diagnosed(chunk, doc_id, base_line);
-            fallback.warnings.push(
-                "Pure MLX model not configured or failed to initialize; used local deterministic extractor."
-                    .to_string(),
-            );
+            fallback.warnings.push(format!(
+                "MLX model not used ({why}); used local deterministic extractor."
+            ));
             fallback
         }
         ExtractorBackend::Ollama => {
@@ -506,6 +511,24 @@ fn is_code_language(name: &str) -> bool {
     )
 }
 
+/// Where `name` stands as whole words, else its first appearance: "Art" is not cited inside "Artful".
+fn find_name(text: &str, name: &str) -> Option<usize> {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.match_indices(name)
+        .map(|(at, _)| at)
+        .find(|&at| {
+            !(word(text[..at].chars().next_back()) && word(name.chars().next())
+                || word(text[at + name.len()..].chars().next()) && word(name.chars().next_back()))
+        })
+        .or_else(|| text.find(name))
+}
+
+/// Whether `before` ends in a blank line, with either kind of line ending.
+fn follows_blank_line(before: &str) -> bool {
+    let gap = &before[before.trim_end().len()..];
+    gap.ends_with('\n') && gap.matches('\n').count() > 1
+}
+
 /// Whether the text really contains `name`; a model can return names it invented.
 fn mentioned(chunk: &str, name: &str) -> bool {
     // Hard-wrapped text can split a name across lines.
@@ -515,7 +538,7 @@ fn mentioned(chunk: &str, name: &str) -> bool {
             .join(" ")
             .to_ascii_lowercase()
     };
-    flat(chunk).contains(&flat(name))
+    mentions_exactly(&flat(chunk), &flat(name))
 }
 
 /// Helper to parse standard structured JSON entity/relationship output into an [`ExtractionReport`].
@@ -527,6 +550,8 @@ fn parse_structured_json_to_report(
 ) -> Option<ExtractionReport> {
     let mut entities = Vec::new();
     let mut relationships = Vec::new();
+    let mut unsupported = 0usize;
+    let sentences = prose_sentences(chunk);
 
     if let Some(arr) = parsed.get("entities").and_then(|v| v.as_array()) {
         for item in arr {
@@ -567,11 +592,23 @@ fn parse_structured_json_to_report(
                 {
                     continue;
                 }
+                let Some(stated) = sentences.iter().find(|r| {
+                    mentioned(&chunk[(*r).clone()], s) && mentioned(&chunk[(*r).clone()], t)
+                }) else {
+                    unsupported += 1;
+                    continue;
+                };
                 relationships.push(Relationship {
                     source: s.to_string(),
                     target: t.to_string(),
                     rel_type: r.to_ascii_uppercase().replace(' ', "_"),
-                    attribution: resolve_span_in_range(chunk, 0..chunk.len(), s, doc_id, base_line),
+                    attribution: SourceSpan {
+                        doc_id: doc_id.to_string(),
+                        line: base_line + chunk[..stated.start].matches('\n').count(),
+                        start: stated.start,
+                        end: stated.end,
+                        excerpt: chunk[stated.clone()].to_string(),
+                    },
                 });
             }
         }
@@ -583,7 +620,12 @@ fn parse_structured_json_to_report(
                 entities,
                 relationships,
             },
-            warnings: Vec::new(),
+            warnings: (unsupported > 0)
+                .then(|| {
+                    format!("Left out {unsupported} model relationship(s): no sentence names both ends.")
+                })
+                .into_iter()
+                .collect(),
             sentence_count: split_sentences(chunk).len(),
             clause_count: 1,
         })
@@ -751,7 +793,7 @@ pub fn chunk_text_for_ingestion(
         let para_start = cursor;
         let para_end = cursor + para.len();
         if !para.trim().is_empty() {
-            if para.trim().len() > target * 3 / 2 {
+            if para.trim().len() > target.saturating_mul(3) / 2 {
                 if let Some((bs, be, bl)) = buf.take() {
                     chunks.push((bs..be, bl));
                 }
@@ -853,7 +895,7 @@ fn extract_graph_data_diagnosed_inner(
             continue;
         }
         // Reset antecedents across paragraph breaks (blank line before sentence).
-        if sent_range.start > 1 && chunk[..sent_range.start].ends_with("\n\n") {
+        if follows_blank_line(&chunk[..sent_range.start]) {
             last_subject = None;
             last_person = None;
         }
@@ -914,20 +956,17 @@ fn extract_graph_data_diagnosed_inner(
             if kind == "Person" && last_person.is_none() {
                 last_person = Some(phrase.clone());
             }
-            if !is_noisy_entity(&phrase, NoiseProfile::Strict)
-                && !entities_contains(&entities, &phrase)
-            {
-                entities.push(Entity {
-                    name: phrase.clone(),
+            if !is_noisy_entity(&phrase, NoiseProfile::Strict) {
+                let attribution =
+                    resolve_span_in_range(chunk, sent_range.clone(), &phrase, doc_id, base_line);
+                let entity = Entity {
+                    name: phrase,
                     entity_type: kind.to_string(),
-                    attribution: resolve_span_in_range(
-                        chunk,
-                        sent_range.clone(),
-                        &phrase,
-                        doc_id,
-                        base_line,
-                    ),
-                });
+                    attribution,
+                };
+                if !same_mention(&entities, &entity) {
+                    entities.push(entity);
+                }
             }
         }
     }
@@ -962,7 +1001,7 @@ fn extract_graph_data_diagnosed_inner(
         } else {
             NoiseProfile::Strict
         };
-        if !is_noisy_entity(&e.name, profile) && !entities_contains(&dedup_entities, &e.name) {
+        if !is_noisy_entity(&e.name, profile) && !same_mention(&dedup_entities, &e) {
             dedup_entities.push(e);
         }
     }
@@ -1927,7 +1966,8 @@ fn legal_ranges(text: &str) -> Vec<Range<usize>> {
         let stop = matches!(b, b'.' | b'!' | b'?')
             && bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace)
             && !ends_with_abbreviation(&text[start..=i]);
-        let blank = b == b'\n' && bytes.get(i + 1) == Some(&b'\n');
+        let blank =
+            b == b'\n' && (text[i + 1..].starts_with('\n') || text[i + 1..].starts_with("\r\n"));
         if stop || blank || i + 1 == bytes.len() {
             let end = if text.is_char_boundary(i + 1) {
                 i + 1
@@ -3203,8 +3243,11 @@ pub fn infer_entity_type(name: &str, role_hint: Option<&str>) -> &'static str {
     "Concept"
 }
 
-fn entities_contains(entities: &[Entity], name: &str) -> bool {
-    entities.iter().any(|e| e.name.eq_ignore_ascii_case(name))
+/// The same name at the same place. A later mention is separate evidence, so it is kept.
+fn same_mention(entities: &[Entity], ent: &Entity) -> bool {
+    entities
+        .iter()
+        .any(|e| e.attribution == ent.attribution && e.name.eq_ignore_ascii_case(&ent.name))
 }
 
 fn select_antecedent<'a>(
@@ -3685,7 +3728,7 @@ fn push_entity_unique(entities: &mut Vec<Entity>, ent: Entity) {
     if is_invalid_entity_fragment(&ent.name) {
         return;
     }
-    if !entities_contains(entities, &ent.name) {
+    if !same_mention(entities, &ent) {
         entities.push(ent);
     }
 }
@@ -3695,6 +3738,7 @@ fn push_relationship_unique(relationships: &mut Vec<Relationship>, rel: Relation
         r.source.eq_ignore_ascii_case(&rel.source)
             && r.target.eq_ignore_ascii_case(&rel.target)
             && r.rel_type == rel.rel_type
+            && r.attribution == rel.attribution
     }) {
         relationships.push(rel);
     }
@@ -4091,5 +4135,29 @@ mod model_output_tests {
         assert_eq!(report.graph_data.entities.len(), 1);
         assert!(report.graph_data.relationships.is_empty());
         assert!(mentioned("moved to New\nYork", "New York"));
+    }
+
+    #[test]
+    fn a_model_relation_cites_the_sentence_that_states_it() {
+        let text = "Alice Johnson likes tea.\nIn the spring of last year Bob Smith finally met Alice\nJohnson of Acme Corp.\nCarol Jones left.";
+        let parsed = serde_json::json!({
+            "entities": [{"name": "Alice Johnson"}, {"name": "Acme Corp"}, {"name": "Carol Jones"}],
+            "relationships": [
+                {"source": "Alice Johnson", "target": "Acme Corp", "type": "works at"},
+                {"source": "Carol Jones", "target": "Acme Corp", "type": "works at"}
+            ]
+        });
+        let report = parse_structured_json_to_report(parsed, text, "d", 1).unwrap();
+        let rels = &report.graph_data.relationships;
+        assert_eq!(rels.len(), 1, "{rels:?}");
+        assert_eq!(rels[0].attribution.line, 2);
+        assert!(rels[0].attribution.excerpt.contains("Acme Corp"));
+        assert!(report.warnings[0].contains("1 "), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn a_model_name_inside_another_word_is_not_a_mention() {
+        assert!(!mentioned("The party started.", "Art"));
+        assert!(mentioned("Art\nDale started.", "Art Dale"));
     }
 }

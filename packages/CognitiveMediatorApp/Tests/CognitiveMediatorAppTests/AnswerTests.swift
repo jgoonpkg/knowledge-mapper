@@ -143,6 +143,20 @@ final class AnswerTests: XCTestCase {
         return passages(node.attributions, in: state.loadedDocuments)
     }
 
+    func testTheModelGetsWholeSentencesWithTheBestFirst() async throws {
+        let pages = [
+            "[Page 3]\nAlice Johnson was late.", "[Page 4]\nAlice Johnson was early.",
+            "[Page 9]\nAlice Johnson repaired the old clock tower.",
+        ]
+        let state = try await makeState(["alice": pages.joined(separator: "\n\n")])
+        let node = try XCTUnwrap(state.nodes.first { $0.label == "Alice Johnson" })
+
+        let spans = state.evidenceSpans(node.attributions, for: "Who repaired the clock tower, Alice Johnson?")
+
+        XCTAssertEqual(spans.first, "[alice · p.9] Alice Johnson repaired the old clock tower.")
+        XCTAssertEqual(spans.count, 3)
+    }
+
     func testModelSentencesFeedTheGraphButNotTheDocument() async throws {
         let state = try await importWithAI()
 

@@ -222,7 +222,7 @@ impl KnowledgeGraphEngine {
     /// Load or restore graph from a JSON string.
     #[uniffi::constructor]
     pub fn from_json(json: String) -> Result<Arc<Self>, FfiError> {
-        let graph: CoreGraph = serde_json::from_str(&json)
+        let graph = CoreGraph::from_json(&json)
             .map_err(|e| FfiError::Internal(format!("Failed to parse graph JSON: {e}")))?;
         Ok(Arc::new(Self {
             inner: Mutex::new(graph),
@@ -238,8 +238,6 @@ impl KnowledgeGraphEngine {
         config: Option<ExtractorConfigBridge>,
     ) -> Result<ExtractionStatsBridge, FfiError> {
         let chunks = chunk_text_for_ingestion(&content, 1200);
-        let mut total_entities = 0u64;
-        let mut total_relationships = 0u64;
         let mut total_sentences = 0u64;
         let mut total_clauses = 0u64;
         let mut all_warnings = Vec::new();
@@ -262,8 +260,6 @@ impl KnowledgeGraphEngine {
                 )
             };
 
-            total_entities += report.graph_data.entities.len() as u64;
-            total_relationships += report.graph_data.relationships.len() as u64;
             total_sentences += report.sentence_count as u64;
             total_clauses += report.clause_count as u64;
             all_warnings.extend(report.warnings);
@@ -274,6 +270,7 @@ impl KnowledgeGraphEngine {
                 .extend(report.graph_data.relationships);
         }
 
+        let (entity_count, relationship_count) = combined_data.distinct_counts();
         let mut graph = self
             .inner
             .lock()
@@ -281,8 +278,8 @@ impl KnowledgeGraphEngine {
         graph.upsert_document_data(&doc_id, &title, &content, combined_data);
 
         Ok(ExtractionStatsBridge {
-            entity_count: total_entities,
-            relationship_count: total_relationships,
+            entity_count: entity_count as u64,
+            relationship_count: relationship_count as u64,
             sentence_count: total_sentences,
             clause_count: total_clauses,
             warnings: all_warnings,

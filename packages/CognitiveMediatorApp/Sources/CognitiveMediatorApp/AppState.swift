@@ -630,8 +630,8 @@ public final class AppState: ObservableObject {
                 let documents = self.loadedDocuments
                 let built = await Task.detached(priority: .userInitiated) { Self.builtEngine(documents) }.value
                 if Task.isCancelled { return }
-                // Something was imported meanwhile: build again so it is included.
-                if documents.map(\.id) != self.loadedDocuments.map(\.id) { continue }
+                // Something was imported or replaced meanwhile: build again so it is included.
+                if documents != self.loadedDocuments { continue }
                 self.finishGraph(built)
                 return
             }
@@ -914,10 +914,15 @@ public final class AppState: ObservableObject {
     public func saveChats() {
         let snapshot = self.chatSessions
         let url = self.chatsCacheURL
+        // Only touched back on the main actor.
+        nonisolated(unsafe) let state = self
         cacheQueue.async {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: url, options: .atomic)
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+            } catch {
+                let reason = error.localizedDescription
+                Task { @MainActor in state.ingestionMessage = "Your recent searches were not saved: \(reason)" }
             }
         }
     }
@@ -1021,10 +1026,12 @@ public final class AppState: ObservableObject {
         self.canTryAnywayQuestion = nil
     }
 
+    /// The sentences around the spans, best first: the model is given only the first few.
     @MainActor
-    private func evidenceSpans(_ path: [SourceSpanBridge]) -> [String] {
-        path.filter { !isModelText($0) }
-            .map { "\(evidenceLabel(docId: $0.docId, line: Int($0.line), docs: loadedDocuments)) \($0.excerpt)" }
+    func evidenceSpans(_ path: [SourceSpanBridge], for question: String) -> [String] {
+        bestFirst(passages(path.filter { !isModelText($0) }, in: loadedDocuments), for: question, text: \.text)
+            // The form the model is asked to cite in.
+            .map { "[\($0.source.replacingOccurrences(of: "· p. ", with: "· p."))] \($0.text)" }
     }
 
     /// True for a span taken from the model's import sentences.
@@ -1116,7 +1123,7 @@ public final class AppState: ObservableObject {
             self.latestTrace = trace
             self.frameAnswer()
             triples = documented(trace.matchedTriples).map { "\($0.source) -\($0.relation)-> \($0.target)" }
-            spans = evidenceSpans(trace.tracePath)
+            spans = evidenceSpans(trace.tracePath, for: q)
             if !useAIExtract {
                 let note =
                     trace.tracePath.contains(where: isModelText) ? "Deterministic Graph · includes AI summary" : "Deterministic Graph"
@@ -1143,7 +1150,7 @@ public final class AppState: ObservableObject {
             var tCopy = triples
             var sCopy =
                 activeDocId != nil
-                ? evidenceSpans(self.latestTrace?.tracePath.filter { $0.docId == activeDocId } ?? [])
+                ? evidenceSpans(self.latestTrace?.tracePath.filter { $0.docId == activeDocId } ?? [], for: q)
                 : spans
             var versionIds: Set<String> = []
             if activeDocId == nil {
@@ -1154,7 +1161,7 @@ public final class AppState: ObservableObject {
                 tCopy = documented(self.latestTrace?.matchedTriples ?? [])
                     .filter { $0.attributions.contains { versionIds.contains($0.docId) } }
                     .map { "\($0.source) -\($0.relation)-> \($0.target)" }
-                sCopy = evidenceSpans(self.latestTrace?.tracePath.filter { versionIds.contains($0.docId) } ?? [])
+                sCopy = evidenceSpans(self.latestTrace?.tracePath.filter { versionIds.contains($0.docId) } ?? [], for: q)
             }
             let scopedDocs = docs
             let scopedTriples = tCopy

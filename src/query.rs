@@ -150,7 +150,8 @@ pub async fn query_graph(graph: &GraphData, question: &str) -> Result<QueryTrace
 
 /// Executes search, intent detection, and multi-hop BFS traversal over a [`Graph`].
 pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace, QueryError> {
-    let q = question.trim();
+    let unquoted = question.replace(['"', '“', '”'], "");
+    let q = unquoted.trim();
     if q.is_empty() {
         return Err(QueryError::EmptyQuery);
     }
@@ -339,7 +340,7 @@ fn is_example(graph: &Graph, edge: &Edge) -> bool {
 
 /// Sentence ranges of running text, joining hard-wrapped lines. A blank line ends a sentence,
 /// and so does a short line followed by a capital, which is how headings look in plain text.
-fn prose_sentences(text: &str) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn prose_sentences(text: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let (mut start, mut line_start) = (0usize, 0usize);
@@ -369,8 +370,8 @@ fn prose_sentences(text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Whether `sentence` opens by saying what `name` is.
-fn defines(sentence: &str, name: &str, bare_name_only: bool) -> bool {
+/// Whether `sentence` opens by saying what `name` is or, with `by_purpose`, what it lets you do.
+fn defines(sentence: &str, name: &str, bare_name_only: bool, by_purpose: bool) -> bool {
     let lower = sentence.to_ascii_lowercase();
     let article = ["a ", "an ", "the "].iter().find(|a| lower.starts_with(*a));
     if bare_name_only && (article.is_some() || !sentence.starts_with(char::is_uppercase)) {
@@ -384,6 +385,11 @@ fn defines(sentence: &str, name: &str, bare_name_only: bool) -> bool {
         // "X (formerly Y) is ..."
         if let Some(inside) = rest.strip_prefix(" (") {
             rest = inside.split_once(')').map_or(rest, |(_, after)| after);
+        }
+        if by_purpose {
+            return ["lets you ", "let you ", "allows you to ", "allow you to "]
+                .iter()
+                .any(|v| rest.strip_prefix(' ').is_some_and(|r| r.starts_with(v)));
         }
         if ["refers to ", "means "]
             .iter()
@@ -401,50 +407,57 @@ fn defines(sentence: &str, name: &str, bare_name_only: bool) -> bool {
             !matches!(
                 word,
                 "not" | "also" | "now" | "always" | "then" | "only" | "still"
-            ) && !word.ends_with("ed")
+            ) && !word.ends_with("ly")
+                && !word.ends_with("ed")
                 && !word.ends_with("ing")
         })
     })
 }
 
-/// Up to two sentences defining `topic`, and the name they define. If nothing defines the whole
+/// Sentences defining `topic`, and the name they define: two, or one from each document that has
+/// one (up to `MAX_DEFINITIONS`), so documents that disagree are all heard. If nothing defines the whole
 /// phrase but the documents use it, a proper name at its end may be defined on its own
 /// ("Acme Widget" -> "Widget is ...").
 fn find_definitions(graph: &Graph, topic: &str) -> Option<(String, Vec<SourceSpan>)> {
     let words: Vec<&str> = topic.split_whitespace().collect();
     let used =
         |doc: &crate::graph::DocumentRecord| doc.content.to_ascii_lowercase().contains(topic);
-    for skip in 0..words.len() {
+    // What a thing lets you do defines it only where nothing says what it is.
+    for (skip, by_purpose) in (0..words.len()).flat_map(|n| [(n, false), (n, true)]) {
         if skip > 0 && !graph.documents.values().any(used) {
             break;
         }
         let name = words[skip..].join(" ");
-        let mut found = Vec::new();
+        let (mut found, mut second) = (Vec::new(), Vec::new());
         for doc in graph.documents.values() {
+            let mut here = 0;
             for range in prose_sentences(&doc.content) {
                 let excerpt = &doc.content[range.clone()];
                 if excerpt.len() > 400 {
                     continue;
                 }
                 let flat = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !defines(&flat, &name, skip > 0) || is_legal_notice(&flat) {
+                if !defines(&flat, &name, skip > 0, by_purpose) || is_legal_notice(&flat) {
                     continue;
                 }
-                found.push(SourceSpan {
+                let list = if here == 0 { &mut found } else { &mut second };
+                list.push(SourceSpan {
                     doc_id: doc.id.clone(),
                     excerpt: excerpt.to_string(),
                     line: doc.content[..range.start].matches('\n').count() + 1,
                     start: range.start,
                     end: range.end,
                 });
-                if found.len() == 2 {
+                here += 1;
+                if here == 2 {
                     break;
                 }
             }
-            if found.len() == 2 {
+            if found.len() == MAX_DEFINITIONS {
                 break;
             }
         }
+        found.extend(second.into_iter().take(2usize.saturating_sub(found.len())));
         if !found.is_empty() {
             return Some((name, found));
         }
@@ -489,17 +502,22 @@ fn build_definition_trace(
     trace.answer = format!("{} {}", said.join(" "), trace.answer)
         .trim()
         .to_string();
-    let mut path = definitions;
-    for span in trace.trace_path {
-        push_span_unique(&mut path, span);
-    }
-    trace.trace_path = path;
+    let mentions = graph.nodes.iter().filter(|n| ids.contains(&n.id.as_str()));
+    let mut seen = HashSet::new();
+    trace.trace_path = definitions
+        .into_iter()
+        .chain(trace.trace_path)
+        .chain(mentions.flat_map(|n| n.attributions.iter().cloned()))
+        .filter(|span| seen.insert(span.clone()))
+        .collect();
     for id in ids.iter().rev() {
         trace.matched_nodes.retain(|m| m != id);
         trace.matched_nodes.insert(0, id.to_string());
     }
     trace
 }
+
+const MAX_DEFINITIONS: usize = 5;
 
 struct QueryIntent {
     asks_who: bool,
@@ -672,7 +690,7 @@ fn mentions(text: &str, name: &str) -> bool {
 
 /// Whole words, allowing a trailing "s".
 /// Scripts written without spaces have no word edges, so any position counts there.
-fn mentions_exactly(text: &str, name: &str) -> bool {
+pub(crate) fn mentions_exactly(text: &str, name: &str) -> bool {
     let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && c < '\u{2E80}');
     !name.is_empty()
         && text.match_indices(name).any(|(start, found)| {
@@ -871,13 +889,29 @@ fn walk_until<'a>(
     None
 }
 
+/// What states the facts, then where their entities are mentioned: readers show only the first few.
+fn evidence_for(graph: &Graph, edges: &[&Edge]) -> Vec<SourceSpan> {
+    let stated = edges.iter().flat_map(|e| &e.attributions);
+    let mentioned = edges
+        .iter()
+        .flat_map(|e| [&e.from, &e.to])
+        .filter_map(|id| graph.find_node(id))
+        .flat_map(|n| &n.attributions);
+    let mut seen = HashSet::new();
+    stated
+        .chain(mentioned)
+        .filter(|span| seen.insert(*span))
+        .cloned()
+        .collect()
+}
+
 fn build_path_trace(
     graph: &Graph,
     start_id: &str,
     goal_id: &str,
     path_edges: &[&Edge],
 ) -> QueryTrace {
-    let mut trace_path = Vec::new();
+    let trace_path = evidence_for(graph, path_edges);
     let mut matched_nodes = Vec::new();
     let mut matched_triples = Vec::new();
     let mut sentences_out = Vec::new();
@@ -891,17 +925,6 @@ fn build_path_trace(
         let tgt_label = node_label(graph, &edge.to);
         push_unique_id(&mut matched_nodes, &edge.from);
         push_unique_id(&mut matched_nodes, &edge.to);
-
-        for id in [&edge.from, &edge.to] {
-            if let Some(n) = graph.find_node(id) {
-                for sp in &n.attributions {
-                    push_span_unique(&mut trace_path, sp.clone());
-                }
-            }
-        }
-        for sp in &edge.attributions {
-            push_span_unique(&mut trace_path, sp.clone());
-        }
 
         matched_triples.push(MatchedTriple {
             source: src_label.clone(),
@@ -939,7 +962,7 @@ fn build_path_trace(
 }
 
 fn build_facts_trace(graph: &Graph, edges: &[&Edge], raw_query: &str) -> QueryTrace {
-    let mut trace_path = Vec::new();
+    let trace_path = evidence_for(graph, edges);
     let mut matched_nodes = Vec::new();
     let mut matched_triples = Vec::new();
     let mut statements = Vec::new();
@@ -957,20 +980,6 @@ fn build_facts_trace(graph: &Graph, edges: &[&Edge], raw_query: &str) -> QueryTr
         let tgt_label = node_label(graph, &edge.to);
         push_unique_id(&mut matched_nodes, &edge.from);
         push_unique_id(&mut matched_nodes, &edge.to);
-
-        if let Some(src_node) = graph.find_node(&edge.from) {
-            for sp in &src_node.attributions {
-                push_span_unique(&mut trace_path, sp.clone());
-            }
-        }
-        for sp in &edge.attributions {
-            push_span_unique(&mut trace_path, sp.clone());
-        }
-        if let Some(tgt_node) = graph.find_node(&edge.to) {
-            for sp in &tgt_node.attributions {
-                push_span_unique(&mut trace_path, sp.clone());
-            }
-        }
 
         matched_triples.push(MatchedTriple {
             source: src_label.clone(),
