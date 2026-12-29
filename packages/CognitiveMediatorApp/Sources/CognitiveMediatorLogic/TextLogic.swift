@@ -34,18 +34,40 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
     var currentPage: Int? = nil
     // Page where the buffer's new (non-overlap) text starts; currentPage may already be ahead.
     var bufferPage: Int? = nil
+    // Where in the buffer each page's text starts.
+    var starts: [(offset: Int, page: Int?)] = []
     var chunkIndex = 0
+
+    /// The text page by page.
+    func byPage(_ text: String) -> [PageText] {
+        let ends = starts.dropFirst().map(\.offset) + [text.count]
+        return zip(starts, ends).compactMap { start, end in
+            guard start.offset < text.count else { return nil }
+            let part = text.dropFirst(start.offset).prefix(end - start.offset).trimmingCharacters(in: .whitespacesAndNewlines)
+            return part.isEmpty ? nil : PageText(page: start.page, text: part)
+        }
+    }
+
+    /// Drops the start of the buffer, already given in the passage before.
+    func drop(before index: String.Index) {
+        let count = buffer.distance(from: buffer.startIndex, to: index)
+        buffer = String(buffer[index...])
+        let first = starts.lastIndex { $0.offset <= count } ?? 0
+        starts = starts[first...].map { (max($0.offset - count, 0), $0.page) }
+    }
 
     func flush(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 30 else { return }
+        let pages = byPage(text)
         chunks.append(
             DocumentChunk(
                 id: "\(docId)#\(chunkIndex)",
                 docId: docId,
                 docTitle: docTitle,
-                page: bufferPage,
+                page: pages.count == 1 ? pages[0].page : bufferPage,
                 text: trimmed,
+                pages: pages.count == 1 ? nil : pages,
                 embedding: nil
             ))
         chunkIndex += 1
@@ -65,13 +87,16 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
         if !buffer.isEmpty && (buffer.count + block.count + 2) > targetSize {
             flush(buffer)
             let tailStart = buffer.count > overlap ? wordBoundary(buffer, at: buffer.count - overlap, forward: true) : buffer.startIndex
-            let tail = String(buffer[tailStart...])
-            buffer = tail + "\n\n" + block
+            drop(before: tailStart)
             bufferPage = currentPage
-        } else {
-            if buffer.isEmpty { bufferPage = currentPage }
-            buffer = buffer.isEmpty ? block : (buffer + "\n\n" + block)
+        } else if buffer.isEmpty {
+            bufferPage = currentPage
+            starts = []
         }
+        if starts.isEmpty || starts.last?.page != currentPage {
+            starts.append((buffer.isEmpty ? 0 : buffer.count + 2, currentPage))
+        }
+        buffer = buffer.isEmpty ? block : (buffer + "\n\n" + block)
 
         while buffer.count > Int(Double(targetSize) * 1.4) {
             let cutEnd = wordBoundary(buffer, at: targetSize, forward: false)
@@ -79,11 +104,19 @@ public func buildChunks(docId: String, docTitle: String, content: String, target
             flush(cut)
             let dropCount = max(1, targetSize - overlap)
             let nextStart = wordBoundary(buffer, at: dropCount, forward: true)
-            buffer = String(buffer[nextStart...])
+            drop(before: nextStart)
         }
     }
     if !buffer.isEmpty { flush(buffer) }
     return chunks
+}
+
+/// The passage as the model is given it, under the source label it is asked to cite.
+public func labelled(_ chunk: DocumentChunk) -> String {
+    (chunk.pages ?? [PageText(page: chunk.page, text: chunk.text)]).map { part in
+        let label = part.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
+        return "\(label) \(part.text)"
+    }.joined(separator: "\n")
 }
 
 public func cosineSimFloat(_ a: [Float], _ b: [Float]) -> Double {

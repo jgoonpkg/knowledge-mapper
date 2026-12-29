@@ -11,7 +11,22 @@ public struct SemanticExcerpt: Codable, Identifiable, Sendable {
     public let id: String
     public let docTitle: String
     public let page: Int?
+    /// Set when the passage runs over to a later page.
+    var lastPage: Int? = nil
     public let text: String
+
+    var source: String {
+        guard let page else { return docTitle }
+        return "\(docTitle) · p. \(page)" + (lastPage.map { "–\($0)" } ?? "")
+    }
+}
+
+extension SemanticExcerpt {
+    init(_ chunk: DocumentChunk) {
+        let first = chunk.pages?.first?.page ?? chunk.page
+        let last = chunk.pages?.last?.page
+        self.init(id: chunk.id, docTitle: chunk.docTitle, page: first, lastPage: last == first ? nil : last, text: chunk.text)
+    }
 }
 
 public struct ChatMessage: Codable, Identifiable, Sendable {
@@ -895,8 +910,7 @@ public final class AppState: ObservableObject {
             md +=
                 "### Source Excerpts\n"
                 + latestSemanticExcerpts.map { excerpt in
-                    let source = excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle
-                    return "- [\(source)] " + excerpt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    "- [\(excerpt.source)] " + excerpt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 }.joined(separator: "\n") + "\n"
         }
         return md
@@ -1498,9 +1512,7 @@ public final class AppState: ObservableObject {
             }
             let gate = evaluateRelevanceGate(scoredChunks: gateInputs, minAbsoluteScore: profile.minScore, priorDocIds: priorDocIds)
             if !gate.passed && !bypassGate {
-                let closest = sortedScored.prefix(4).map { chunks[$0.1] }.map {
-                    SemanticExcerpt(id: $0.id, docTitle: $0.docTitle, page: $0.page, text: $0.text)
-                }
+                let closest = sortedScored.prefix(4).map { SemanticExcerpt(chunks[$0.1]) }
                 let topDocs = gate.decisions.prefix(4).map {
                     RetrievalDocScore(docId: $0.docId, docTitle: $0.docTitle, topScore: $0.topScore, keptCount: 0)
                 }
@@ -1566,12 +1578,9 @@ public final class AppState: ObservableObject {
             let topDocs = bestByDoc.sorted { $0.value.1 > $1.value.1 }.prefix(4).map {
                 RetrievalDocScore(docId: $0.key, docTitle: $0.value.0, topScore: $0.value.1, keptCount: keptByDoc[$0.key, default: 0])
             }
-            let excerpts = selectedChunks.map { SemanticExcerpt(id: $0.id, docTitle: $0.docTitle, page: $0.page, text: $0.text) }
+            let excerpts = selectedChunks.map { SemanticExcerpt($0) }
             await MainActor.run { self.publish { $0.excerpts = excerpts } }
-            let formatted = selectedChunks.map { chunk in
-                let label = chunk.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
-                return "\(label) \(chunk.text)"
-            }
+            let formatted = selectedChunks.map(labelled)
             return SemanticSearchResult(
                 excerpts: formatted, embedStatus: embedStatus, embedMs: embedMs, chunksEmbedded: chunksEmbedded, chunksTotal: chunksTotal,
                 topScore: topScore, topDocs: topDocs, gateThreshold: gateThreshold, gatePassed: true,
@@ -1588,8 +1597,7 @@ public final class AppState: ObservableObject {
         var scored: [(Double, String)] = []
         for (_, chunk) in candidates.prefix(24) {
             if let cVec = await fetchEmbedding(text: chunk.text, embedURL: embedURL, model: embedModel) {
-                let label = chunk.page.map { "[\(chunk.docTitle) · p.\($0)]" } ?? "[\(chunk.docTitle)]"
-                scored.append((cosineSim(qVec, cVec), "\(label) \(chunk.text)"))
+                scored.append((cosineSim(qVec, cVec), labelled(chunk)))
             }
         }
         let topFallback = scored.sorted { $0.0 > $1.0 }.prefix(8)

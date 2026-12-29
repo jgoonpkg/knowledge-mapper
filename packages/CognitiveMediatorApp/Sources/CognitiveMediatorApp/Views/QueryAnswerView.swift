@@ -106,7 +106,7 @@ struct AnswerView: View {
             PassageList(
                 title: "Sources",
                 passages: state.latestSemanticExcerpts.map { excerpt in
-                    Passage(source: excerpt.page.map { "\(excerpt.docTitle) · p. \($0)" } ?? excerpt.docTitle, text: excerpt.text)
+                    Passage(source: excerpt.source, text: excerpt.text)
                 }
             )
             .id(state.latestSemanticExcerpts.map(\.id))
