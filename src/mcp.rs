@@ -1,6 +1,8 @@
 //! MCP stdio server (`--mcp`) and the shared ingestion path for `--ingest`.
 
-use knowledge_mapper::query::{paths_to_place, shortest_path_edges, without_question_verb};
+use knowledge_mapper::query::{
+    definitions, paths_to_place, shortest_path_edges, without_question_verb,
+};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -458,6 +460,16 @@ fn query_graph(path: &Path, args: &Value) -> Result<Value, String> {
         .collect();
 
     let mut out = json!({ "matches": matches, "edges": edges, "evidence": evidence.lines });
+    let defined: Vec<Value> = definitions(&graph, required_str(args, "question")?, doc_filter)
+        .iter()
+        .map(|s| {
+            let text = s.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+            json!({ "cite": format!("{}:{}", s.doc_id, s.line), "text": text })
+        })
+        .collect();
+    if !defined.is_empty() {
+        out["definition"] = json!(defined);
+    }
     if !evidence.unverified.is_empty() {
         out["unverified_spans_omitted"] = json!(evidence.unverified.len());
     }
@@ -523,7 +535,7 @@ fn tool_specs() -> Value {
     };
     json!([
         tool("query_graph",
-            format!("Find named entities and their relationships in ingested documents, with byte-verified 'doc_id:line' citations. 'more_cites', 'edges_omitted' and 'matches_omitted' count what was left out: raise max_paths or set doc_id to see more. For saved notes or preferences use local-ai-tools search_memory. {}", SYNC_CAVEAT),
+            format!("Find named entities and their relationships in ingested documents, with byte-verified 'doc_id:line' citations. 'definition' holds the sentences that say what the thing asked about is. 'more_cites', 'edges_omitted' and 'matches_omitted' count what was left out: raise max_paths or set doc_id to see more. For saved notes or preferences use local-ai-tools search_memory. {}", SYNC_CAVEAT),
             json!({
                 "question": { "type": "string", "description": "Entity names or a question naming them" },
                 "max_paths": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max matched entities (default 3)" },
@@ -1005,6 +1017,33 @@ mod tests {
             .unwrap();
         assert_eq!(out["matches"][0]["cite"], json!(["a:1", "b:1", "a:2"]));
         assert_eq!(out["matches"][0]["more_cites"], 2);
+    }
+
+    #[test]
+    fn the_sentence_that_defines_a_thing_is_given_whole() {
+        let s = Store::new("define");
+        let mentions = "Drag the Warp Marker to the left.\n\n".repeat(5);
+        let text = format!("{mentions}Warp Markers let you lock a specific point in a sample to a place in the\ntimeline.\n");
+        for (id, text) in [
+            ("a", text.as_str()),
+            ("b", "Move a Warp Marker with the arrow keys."),
+        ] {
+            s.call(
+                "ingest_document",
+                json!({ "doc_id": id, "path_or_text": text }),
+            )
+            .unwrap();
+        }
+        let ask = |args: Value| s.call("query_graph", args).unwrap()["definition"].clone();
+        let whole = json!([{
+            "cite": "a:11",
+            "text": "Warp Markers let you lock a specific point in a sample to a place in the timeline."
+        }]);
+        for question in ["What is a Warp Marker?", "Warp Marker", "\"warp markers\""] {
+            assert_eq!(ask(json!({ "question": question })), whole, "{question}");
+        }
+        assert!(ask(json!({ "question": "Warp Marker", "doc_id": "b" })).is_null());
+        assert!(ask(json!({ "question": "Who moved the Warp Marker?" })).is_null());
     }
 
     #[test]
