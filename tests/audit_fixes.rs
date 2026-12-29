@@ -186,3 +186,49 @@ fn quote_marks_do_not_change_a_question() {
     }
     assert!(query_knowledge_graph(&g, "\"\"").is_err());
 }
+
+#[test]
+fn removing_a_document_spares_a_newer_version_saved_meanwhile() {
+    let path = temp("newer");
+    let (mut base, mut mine) = (Graph::new(), Graph::new());
+    add(&mut mine, "a", "Alice Johnson works at Acme Corporation.");
+    mine.save_over(&path, &mut base).unwrap();
+
+    let mut theirs = Graph::load_from_file(&path).unwrap();
+    add(&mut theirs, "a", "Bob Smith founded Globex.");
+    theirs.save_to_file(&path).unwrap();
+
+    mine.remove_document("a");
+    mine.save_over(&path, &mut base).unwrap();
+
+    assert!(mine.documents["a"].content.contains("Globex"));
+    assert!(mine.find_node("Bob Smith").is_some());
+    assert!(mine.find_node("Alice Johnson").is_none());
+    assert!(mine.verify().1.is_empty());
+}
+
+#[test]
+fn removing_a_document_leaves_uncited_items_alone() {
+    let mut g = graph("Alice Johnson works at Acme Corporation.");
+    for name in ["Hand Made", "Also Made", "Loner"] {
+        g.add_node(knowledge_mapper::Node::new(name));
+    }
+    g.add_edge(Edge::new("Hand Made", "KNOWS", "Also Made"));
+    g.remove_document("d");
+    let left: Vec<&str> = g.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(left, ["hand_made", "also_made", "loner"]);
+    assert_eq!(g.edges.len(), 1);
+}
+
+#[test]
+fn an_entity_goes_with_the_last_fact_that_kept_it() {
+    let mut g = Graph::new();
+    add(&mut g, "one", "Acme Corporation opened.");
+    add(&mut g, "two", "Alice Johnson works at Acme Corporation.");
+    let acme = g.nodes.iter_mut().find(|n| n.id == "acme_corporation");
+    acme.unwrap().attributions.retain(|s| s.doc_id == "one");
+    g.remove_document("one");
+    assert!(g.find_node("Acme Corporation").is_some());
+    g.remove_document("two");
+    assert!(g.nodes.is_empty(), "{:?}", g.nodes);
+}

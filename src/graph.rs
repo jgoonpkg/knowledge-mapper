@@ -415,26 +415,34 @@ impl Graph {
         existed
     }
 
-    /// Prunes what rests only on `doc_id`.
+    /// Prunes what rested only on `doc_id`. Items that never had a citation are left alone.
     fn forget_evidence(&mut self, doc_id: &str) {
+        let cites = |spans: &[SourceSpan]| spans.iter().any(|s| s.doc_id == doc_id);
+        let mut loose: HashSet<String> = HashSet::new();
+        self.edges.retain_mut(|e| {
+            if !cites(&e.attributions) {
+                return true;
+            }
+            e.attributions.retain(|s| s.doc_id != doc_id);
+            if e.attributions.is_empty() {
+                loose.extend([e.from.clone(), e.to.clone()]);
+            }
+            !e.attributions.is_empty()
+        });
         for node in &mut self.nodes {
-            node.attributions.retain(|s| s.doc_id != doc_id);
+            if cites(&node.attributions) {
+                node.attributions.retain(|s| s.doc_id != doc_id);
+                loose.insert(node.id.clone());
+            }
         }
-        for edge in &mut self.edges {
-            edge.attributions.retain(|s| s.doc_id != doc_id);
-        }
-
-        // Remove edges whose only support came from the removed document.
-        self.edges.retain(|e| !e.attributions.is_empty());
 
         // Keep nodes that still have attributions or participate in remaining edges.
-        let active_ids: HashSet<String> = self
-            .edges
-            .iter()
-            .flat_map(|e| [e.from.clone(), e.to.clone()])
-            .collect();
+        for edge in &self.edges {
+            loose.remove(&edge.from);
+            loose.remove(&edge.to);
+        }
         self.nodes
-            .retain(|n| !n.attributions.is_empty() || active_ids.contains(&n.id));
+            .retain(|n| !n.attributions.is_empty() || !loose.contains(&n.id));
     }
 
     /// Writes `app`'s documents into the shared store at `path` without touching the others.
@@ -835,7 +843,10 @@ fn three_way(base: &Graph, ours: &Graph, theirs: Graph) -> Graph {
         .keys()
         .filter(|id| !ours.documents.contains_key(*id))
     {
-        out.documents.remove(id);
+        // A version saved since then is not the one I removed.
+        if out.documents.get(id) == base.documents.get(id) {
+            out.documents.remove(id);
+        }
     }
     apply_changes(
         &mut out.nodes,
