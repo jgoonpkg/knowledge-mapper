@@ -27,20 +27,30 @@ public struct StoredDocument: Codable, Equatable, Identifiable, Sendable {
     public func isModelText(start: Int) -> Bool { start >= content.utf8.count }
 }
 
+/// The part of a passage that stands on one page.
+public struct PageText: Codable, Equatable, Sendable {
+    public let page: Int?
+    public let text: String
+}
+
 public struct DocumentChunk: Codable, Identifiable, Sendable {
     public let id: String
     public let docId: String
     public let docTitle: String
     public let page: Int?
     public let text: String
+    /// The text page by page. Nil if it all stands on `page`.
+    public let pages: [PageText]?
     public var embedding: [Float]?
 
-    public init(id: String, docId: String, docTitle: String, page: Int?, text: String, embedding: [Float]? = nil) {
+    public init(id: String, docId: String, docTitle: String, page: Int?, text: String, pages: [PageText]? = nil, embedding: [Float]? = nil)
+    {
         self.id = id
         self.docId = docId
         self.docTitle = docTitle
         self.page = page
         self.text = text
+        self.pages = pages
         self.embedding = embedding
     }
 }

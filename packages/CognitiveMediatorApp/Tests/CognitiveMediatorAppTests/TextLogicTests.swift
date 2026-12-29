@@ -63,6 +63,26 @@ final class TextLogicTests: XCTestCase {
         XCTAssertEqual(Set(chunks.flatMap { $0.text.split(separator: " ").map(String.init) }), known)
     }
 
+    func testEveryStatementIsGivenUnderItsOwnPage() {
+        // Pages of uneven length, so passages end early, late and across several pages.
+        let pages = (1...30).map { page in
+            "[Page \(page)]\n" + (0..<(page * 7 % 23 + 1)).map { "Fact \($0) stands onpage\(page)." }.joined(separator: " ")
+        }
+        for (size, overlap) in [(1000, 150), (200, 40), (90, 20)] {
+            let content = pages.joined(separator: "\n\n")
+            let chunks = buildChunks(docId: "d", docTitle: "Doc", content: content, targetSize: size, overlap: overlap)
+            var seen: Set<String> = []
+            for part in chunks.flatMap({ labelled($0).components(separatedBy: "[Doc · p.") }) where !part.isEmpty {
+                let page = String(part.prefix { $0 != "]" })
+                for word in part.split(whereSeparator: \.isWhitespace) where word.hasPrefix("onpage") {
+                    XCTAssertEqual(word.dropFirst(6).dropLast(), page[...], "size \(size): \(part)")
+                    seen.insert(page)
+                }
+            }
+            XCTAssertGreaterThan(seen.count, 25)
+        }
+    }
+
     func testBuildChunksDropsShortFragments() {
         XCTAssertTrue(buildChunks(docId: "d", docTitle: "Doc", content: "Too short.").isEmpty)
         XCTAssertTrue(buildChunks(docId: "d", docTitle: "Doc", content: "").isEmpty)
