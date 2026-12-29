@@ -162,7 +162,9 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     let asked = definition_topic(&q_lower).filter(|_| !intent.asks_connection);
 
     // 0. "What is X?" is best answered by the sentence that says what X is.
-    if let Some((subject, definitions)) = asked.as_deref().and_then(|t| find_definitions(graph, t))
+    if let Some((subject, definitions)) = asked
+        .as_deref()
+        .and_then(|t| find_definitions(graph, t, None))
     {
         return Ok(build_definition_trace(graph, &subject, definitions, q));
     }
@@ -312,6 +314,27 @@ pub fn query_knowledge_graph(graph: &Graph, question: &str) -> Result<QueryTrace
     Err(QueryError::NotFound(q.to_string()))
 }
 
+/// Sentences saying what the thing in `question` is, for "what is X?" or the bare name of an
+/// entity. With `doc_id`, only that document is read.
+pub fn definitions(graph: &Graph, question: &str, doc_id: Option<&str>) -> Vec<SourceSpan> {
+    let question = question
+        .replace(['"', '“', '”'], "")
+        .trim()
+        .to_ascii_lowercase();
+    if detect_intent(&question).asks_connection {
+        return Vec::new();
+    }
+    let bare_name = || {
+        let forms = number_forms(&question);
+        let known = |n: &Node| forms.contains(&n.label.to_ascii_lowercase());
+        graph.nodes.iter().any(known).then(|| question.clone())
+    };
+    definition_topic(&question)
+        .or_else(bare_name)
+        .and_then(|topic| find_definitions(graph, &topic, doc_id))
+        .map_or_else(Vec::new, |(_, spans)| spans)
+}
+
 /// The thing a "what is X?" question asks about.
 fn definition_topic(q_lower: &str) -> Option<String> {
     let rest = ["what is ", "what are ", "what's ", "who is ", "define "]
@@ -418,18 +441,28 @@ fn defines(sentence: &str, name: &str, bare_name_only: bool, by_purpose: bool) -
 /// one (up to `MAX_DEFINITIONS`), so documents that disagree are all heard. If nothing defines the whole
 /// phrase but the documents use it, a proper name at its end may be defined on its own
 /// ("Acme Widget" -> "Widget is ...").
-fn find_definitions(graph: &Graph, topic: &str) -> Option<(String, Vec<SourceSpan>)> {
+fn find_definitions(
+    graph: &Graph,
+    topic: &str,
+    doc_id: Option<&str>,
+) -> Option<(String, Vec<SourceSpan>)> {
+    let documents = || {
+        graph
+            .documents
+            .values()
+            .filter(|d| doc_id.is_none_or(|id| d.id == id))
+    };
     let words: Vec<&str> = topic.split_whitespace().collect();
     let used =
         |doc: &crate::graph::DocumentRecord| doc.content.to_ascii_lowercase().contains(topic);
     // What a thing lets you do defines it only where nothing says what it is.
     for (skip, by_purpose) in (0..words.len()).flat_map(|n| [(n, false), (n, true)]) {
-        if skip > 0 && !graph.documents.values().any(used) {
+        if skip > 0 && !documents().any(used) {
             break;
         }
         let name = words[skip..].join(" ");
         let (mut found, mut second) = (Vec::new(), Vec::new());
-        for doc in graph.documents.values() {
+        for doc in documents() {
             let mut here = 0;
             for range in prose_sentences(&doc.content) {
                 let excerpt = &doc.content[range.clone()];
