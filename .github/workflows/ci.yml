@@ -14,7 +14,7 @@ jobs:
 
   rust:
     needs: security
-    uses: jgoonpkg/ci-templates/.github/workflows/rust.yml@b61a31f8ebab2dc633c9399b3fdfa4d659898843 # main
+    uses: jgoonpkg/ci-templates/.github/workflows/rust.yml@737717ed799230e09293eb6e1a33ad8339508771 # main
     with:
       runs-on: '["ubuntu-latest"]'
 
