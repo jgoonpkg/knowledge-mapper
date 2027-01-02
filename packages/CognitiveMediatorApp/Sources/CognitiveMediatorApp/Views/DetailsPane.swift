@@ -105,6 +105,7 @@ struct PassageList: View {
     let title: String
     let passages: [Passage]
     @State private var showsAll = false
+    @State private var opened: Set<Passage> = []
     private let few = 4
 
     var body: some View {
@@ -114,8 +115,19 @@ struct PassageList: View {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(showsAll ? passages : Array(passages.prefix(few))) { passage in
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(passage.text).font(.callout).lineSpacing(2)
-                            Text(passage.source).font(.caption).foregroundStyle(.secondary)
+                            let isOpen = opened.contains(passage)
+                            Text(isOpen ? passage.text : passage.short ?? passage.text).font(.callout).lineSpacing(2)
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(passage.source).font(.caption).foregroundStyle(.secondary)
+                                if passage.short != nil {
+                                    Spacer()
+                                    Button(isOpen ? "Show Less" : "Show More") {
+                                        withMotion { opened.formSymmetricDifference([passage]) }
+                                    }
+                                    .buttonStyle(.link)
+                                    .font(.caption)
+                                }
+                            }
                         }
                         .textSelection(.enabled)
                     }

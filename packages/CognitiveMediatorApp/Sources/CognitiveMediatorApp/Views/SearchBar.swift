@@ -92,7 +92,8 @@ struct SearchBar: View {
         }
         .buttonStyle(.plain)
         .help(
-            state.useAIExtract ? "Local AI is on. Click to answer from the graph only." : "Local AI is off. Click to let it write answers."
+            state.useAIExtract
+                ? "Local AI is on. Click to only show facts and passages that match." : "Local AI is off. Click to let it write answers."
         )
         .accessibilityLabel("Local AI")
         .accessibilityValue(state.useAIExtract ? "On" : "Off")

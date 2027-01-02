@@ -41,7 +41,7 @@ open target/release/CognitiveMediator.app
 
 - **Add documents:** Drop PDFs or text files anywhere on the window, or use **+** to choose files or paste text.
 - **Explore the graph:** Scroll to pan, pinch (or turn a mouse wheel) to zoom, and drag dots to move them. Click a dot to see its connections and the passages that mention it. Pick a document in the sidebar to light up its part of the graph. Unconnected items are hidden by default (searching still finds them).
-- **Search or ask:** Type in the bar at the bottom and matching dots light up. Press Return for an answer beside the graph with its sources, and the connections it rests on light up. Each search stands on its own. The menu in the bar limits it to one document; **sparkles** turns local AI on or off.
+- **Search or ask:** Type in the bar at the bottom and matching dots light up. Press Return for an answer beside the graph with the passages that match best, and the connections it rests on light up. This works without any AI. Each search stands on its own. The menu in the bar limits it to one document; **sparkles** turns local AI on or off.
 - **Clear:** **File → Clear Library…** clears only the app's documents, or everything including documents added through MCP.
 - **Save & Open:** Libraries autosave locally to `~/Library/Application Support/CognitiveMediator/autosave.json`, and can be exported or reopened with `Cmd+S` / `Cmd+O`.
 
@@ -50,7 +50,7 @@ open target/release/CognitiveMediator.app
 1. Start any OpenAI-compatible server (for example, MLX, Ollama, LM Studio, or `llama.cpp`).
 2. Open **Settings → Local AI** (`Cmd+,`) and set the OpenAI-compatible endpoints (common local servers are detected on first run):
    - **Chat Endpoint:** Main LLM for grounded synthesis (`POST /v1/chat/completions`).
-   - **Embedding Endpoint:** Semantic chunk indexing and retrieval (`POST /v1/embeddings`).
+   - **Embedding Endpoint:** Finds passages by meaning as well as by words, with or without **Answer with local AI** (`POST /v1/embeddings`). What counts as off-topic was measured with Qwen3-Embedding 0.6B; with other models, shared words decide.
    - **Router Endpoint *(optional)*:** Lightweight model for soft document-prior routing when titles aren't matched directly (under **Advanced**; leave blank if unused).
 3. Click **Test**, then turn on **Answer with local AI** (or click **sparkles** in the search bar).
 

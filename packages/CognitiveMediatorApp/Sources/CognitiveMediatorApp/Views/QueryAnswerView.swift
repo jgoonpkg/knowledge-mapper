@@ -106,7 +106,9 @@ struct AnswerView: View {
             PassageList(
                 title: "Sources",
                 passages: state.latestSemanticExcerpts.map { excerpt in
-                    Passage(source: excerpt.source, text: excerpt.text)
+                    let short = quote(from: excerpt.text, for: question)
+                    return Passage(
+                        source: excerpt.source, text: excerpt.text, short: short.count < excerpt.text.count * 2 / 3 ? short : nil)
                 }
             )
             .id(state.latestSemanticExcerpts.map(\.id))
@@ -178,6 +180,8 @@ struct AnswerView: View {
 struct Passage: Identifiable, Hashable {
     let source: String
     let text: String
+    /// The part to show first, if the text is long.
+    var short: String? = nil
     var id: Self { self }
 }
 

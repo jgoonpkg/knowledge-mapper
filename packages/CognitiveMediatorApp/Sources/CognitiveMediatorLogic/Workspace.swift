@@ -55,6 +55,39 @@ public struct DocumentChunk: Codable, Identifiable, Sendable {
     }
 }
 
+/// Vectors are saved as half-precision bytes: written out as numbers they take five times the space.
+extension DocumentChunk {
+    private enum Field: String, CodingKey { case id, docId, docTitle, page, text, pages, vector }
+
+    public init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: Field.self)
+        let vector = try saved.decodeIfPresent(Data.self, forKey: .vector)
+        self.init(
+            id: try saved.decode(String.self, forKey: .id), docId: try saved.decode(String.self, forKey: .docId),
+            docTitle: try saved.decode(String.self, forKey: .docTitle), page: try saved.decodeIfPresent(Int.self, forKey: .page),
+            text: try saved.decode(String.self, forKey: .text), pages: try saved.decodeIfPresent([PageText].self, forKey: .pages),
+            embedding: vector.map { bytes in
+                stride(from: 0, to: bytes.count - 1, by: 2).map { at in
+                    Float(Float16(bitPattern: UInt16(bytes[bytes.startIndex + at]) | UInt16(bytes[bytes.startIndex + at + 1]) << 8))
+                }
+            })
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var saved = encoder.container(keyedBy: Field.self)
+        try saved.encode(id, forKey: .id)
+        try saved.encode(docId, forKey: .docId)
+        try saved.encode(docTitle, forKey: .docTitle)
+        try saved.encodeIfPresent(page, forKey: .page)
+        try saved.encode(text, forKey: .text)
+        try saved.encodeIfPresent(pages, forKey: .pages)
+        let vector = embedding.map { values in
+            Data(values.flatMap { value in [UInt8(truncatingIfNeeded: Float16(value).bitPattern), UInt8(Float16(value).bitPattern >> 8)] })
+        }
+        try saved.encodeIfPresent(vector, forKey: .vector)
+    }
+}
+
 public struct StoredPoint: Codable {
     public let x: Double
     public let y: Double

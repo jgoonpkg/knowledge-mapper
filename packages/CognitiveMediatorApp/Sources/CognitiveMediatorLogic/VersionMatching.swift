@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // Finds which documents a question means when several versions of something are loaded.
 // Names and numbers come from the documents themselves; no products are listed here.
@@ -133,6 +134,18 @@ private struct VersionIndex {
     }
 }
 
+/// The index of the library last asked about. Building it reads every document, which takes half a second for a few manuals.
+private let lastIndex = Mutex<(docs: [StoredDocument], index: VersionIndex)?>(nil)
+
+private func versionIndex(for docs: [StoredDocument]) -> VersionIndex {
+    lastIndex.withLock { last in
+        if let last, last.docs == docs { return last.index }
+        let index = VersionIndex(docs: docs)
+        last = (docs, index)
+        return index
+    }
+}
+
 private func matches(_ question: String, _ index: VersionIndex) -> Set<String> {
     let asked = questionPairs(question).filter { index.titleNames.contains($0.name) || index.familyNames.contains($0.name) }
     return Set(
@@ -145,12 +158,30 @@ private func matches(_ question: String, _ index: VersionIndex) -> Set<String> {
 
 /// Documents whose name and version the question states. Empty if it names no loaded version.
 public func matchVersionedDocuments(question: String, docs: [StoredDocument]) -> Set<String> {
-    matches(question, VersionIndex(docs: docs))
+    matches(question, versionIndex(for: docs))
+}
+
+/// The question without the names and versions that `matchVersionedDocuments` goes by, as in "tempo in Live 12".
+/// Once they have picked the documents they only draw the search to passages that name the product.
+public func withoutVersions(_ question: String, docs: [StoredDocument]) -> String {
+    let index = versionIndex(for: docs)
+    guard !matches(question, index).isEmpty else { return question }
+    var rest = question
+    for pair in questionPairs(question) where index.titleNames.contains(pair.name) || index.familyNames.contains(pair.name) {
+        let before = #"(\b(in|on|for|with|using|from|of)\s+)?\b"#
+        let number = NSRegularExpression.escapedPattern(for: pair.number)
+        // "Live 8 and 12" names two.
+        let more = #"(\s*(,|and|or|vs\.?|versus)\s+\d+(\.\d+)*)*(?![\w.]*\d)"#
+        rest = rest.replacingOccurrences(
+            of: "\(before)\(pair.name)[\\s_-]*(v|version)?[\\s.]*\(number)\(more)", with: " ",
+            options: [.regularExpression, .caseInsensitive])
+    }
+    return searchTerms(rest).isEmpty ? question : rest.split(whereSeparator: \.isWhitespace).joined(separator: " ")
 }
 
 /// Documents the question points to, by stated version, version family or distinctive title word.
 public func matchDocumentTitles(question: String, docs: [StoredDocument]) -> Set<String> {
-    let index = VersionIndex(docs: docs)
+    let index = versionIndex(for: docs)
     let versioned = matches(question, index)
     if !versioned.isEmpty { return versioned }
 

@@ -4,19 +4,6 @@ import XCTest
 @testable import CognitiveMediatorLogic
 
 final class AuditFixTests: XCTestCase {
-    func testAStrongMatchPassesInASmallLibraryAndAWeakOneDoesNot() {
-        func gate(_ scores: [Double]) -> Bool {
-            evaluateRelevanceGate(
-                scoredChunks: scores.enumerated().map {
-                    ScoredChunkInput(index: $0.offset, docId: "d", docTitle: "D", score: $0.element)
-                }
-            ).passed
-        }
-        XCTAssertTrue(gate([0.9]))
-        XCTAssertTrue(gate([0.9, 0.1, 0.1]))
-        XCTAssertFalse(gate([0.5, 0.1]))
-    }
-
     @MainActor
     func testUnreadableChatHistoryIsSetAside() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cm-chats-\(UUID().uuidString)", isDirectory: true)

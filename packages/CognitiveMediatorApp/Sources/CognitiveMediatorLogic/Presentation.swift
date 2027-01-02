@@ -84,6 +84,11 @@ public struct SourceContext: Equatable {
     }
 }
 
+/// A sentence ends at punctuation before a space, a blank line, or the start of a list or heading.
+/// Prepared once: an answer looks up hundreds of sentences, and reading the pattern takes longer than using it.
+private let sentenceEnd = try? NSRegularExpression(
+    pattern: #"[.!?。！？]["”')\]]?\s+|\n\s*\n|\n(?=\s*([-*•#|]|\d+[.)]\s|\[Page ))|(?<=\])\n"#)
+
 /// The sentence or line around a source span. `start` and `end` are UTF-8 offsets into `content`;
 /// if they do not hold `excerpt`, the 1-based `line` is searched instead.
 public func sourceContext(in content: String, start: Int, end: Int, line: Int, excerpt: String, limit: Int = 320) -> SourceContext? {
@@ -105,38 +110,38 @@ public func sourceContext(in content: String, start: Int, end: Int, line: Int, e
     }
     guard let span = found else { return nil }
 
-    // A sentence ends at punctuation before a space, a blank line, or the start of a list or heading.
-    let boundary = #"[.!?。！？]["”')\]]?\s+|\n\s*\n|\n(?=\s*([-*•#|]|\d+[.)]\s|\[Page ))|(?<=\])\n"#
     let reach = limit * 2
     let windowStart = content.index(span.lowerBound, offsetBy: -reach, limitedBy: content.startIndex) ?? content.startIndex
     let windowEnd = content.index(span.upperBound, offsetBy: reach, limitedBy: content.endIndex) ?? content.endIndex
-
-    var lower = windowStart
-    var search = windowStart..<span.lowerBound
-    while let hit = content.range(of: boundary, options: .regularExpression, range: search) {
-        lower = hit.upperBound
-        search = hit.upperBound..<span.lowerBound
+    // A copy, so that positions in it do not have to be counted from the start of a whole book.
+    let window = String(content[windowStart..<windowEnd])
+    func inWindow(_ index: String.Index) -> String.Index {
+        window.utf8.index(window.startIndex, offsetBy: content.utf8.distance(from: windowStart, to: index))
     }
-    var upper = windowEnd
+    func firstEnd(in range: Range<String.Index>) -> String.Index? {
+        sentenceEnd?.firstMatch(in: window, range: NSRange(range, in: window)).flatMap { Range($0.range, in: window)?.upperBound }
+    }
+    let (spanStart, spanEnd) = (inWindow(span.lowerBound), inWindow(span.upperBound))
+
+    var lower = window.startIndex
+    while let end = firstEnd(in: lower..<spanStart) { lower = end }
     // From the span's last character, as that may be the full stop that ends the sentence.
-    let last = span.isEmpty ? span.upperBound : content.index(before: span.upperBound)
-    if let hit = content.range(of: boundary, options: .regularExpression, range: last..<windowEnd) {
-        // Keep the closing punctuation; the whitespace is trimmed below.
-        upper = hit.upperBound
-    }
+    // That stays; the whitespace after it is trimmed below.
+    let last = span.isEmpty ? spanEnd : window.index(before: spanEnd)
+    var upper = firstEnd(in: last..<window.endIndex) ?? window.endIndex
 
-    var cutStart = lower == windowStart && windowStart != content.startIndex
-    var cutEnd = upper == windowEnd && windowEnd != content.endIndex
-    if content.distance(from: lower, to: upper) > limit {
-        let spare = max(limit - content.distance(from: span.lowerBound, to: span.upperBound), 0) / 2
-        let near = content.index(span.lowerBound, offsetBy: -spare, limitedBy: lower) ?? lower
-        let far = content.index(span.upperBound, offsetBy: spare, limitedBy: upper) ?? upper
+    var cutStart = lower == window.startIndex && windowStart != content.startIndex
+    var cutEnd = upper == window.endIndex && windowEnd != content.endIndex
+    if window.distance(from: lower, to: upper) > limit {
+        let spare = max(limit - window.distance(from: spanStart, to: spanEnd), 0) / 2
+        let near = window.index(spanStart, offsetBy: -spare, limitedBy: lower) ?? lower
+        let far = window.index(spanEnd, offsetBy: spare, limitedBy: upper) ?? upper
         cutStart = cutStart || near != lower
         cutEnd = cutEnd || far != upper
         lower = near
         upper = far
     }
-    let words = content[lower..<upper].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    let words = window[lower..<upper].split(whereSeparator: \.isWhitespace).joined(separator: " ")
     let sentence = (cutStart ? "…" : "") + words + (cutEnd ? "…" : "")
 
     var page: Int? = nil
