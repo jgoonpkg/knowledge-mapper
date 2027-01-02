@@ -11,7 +11,7 @@ public func stripTOCLines(_ pageText: String) -> String? {
     for line in lines {
         let hasDotLeader = line.contains("...") || line.contains("…")
         let parts = line.split(separator: " ")
-        let endsWithPageNum = parts.count >= 2 && parts.last!.allSatisfy(\.isNumber)
+        let endsWithPageNum = parts.count >= 2 && parts.last?.allSatisfy(\.isNumber) == true
         if hasDotLeader || endsWithPageNum {
             tocLike += 1
         }

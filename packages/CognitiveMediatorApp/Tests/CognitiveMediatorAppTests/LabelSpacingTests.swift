@@ -3,19 +3,19 @@ import XCTest
 @testable import CognitiveMediatorLogic
 
 final class LabelSpacingTests: XCTestCase {
-    private func rect(_ box: LabelBox, _ positions: [String: CGPoint]) -> CGRect {
-        let p = positions[box.id]!
+    private func rect(_ box: LabelBox, _ positions: [String: CGPoint]) throws -> CGRect {
+        let p = try XCTUnwrap(positions[box.id])
         return CGRect(x: p.x - box.size.width / 2, y: p.y - box.size.height / 2, width: box.size.width, height: box.size.height)
     }
 
-    func testAManualSizedGraphHasNoOverlaps() {
+    func testAManualSizedGraphHasNoOverlaps() throws {
         let boxes = (0..<1600).map { i in
             LabelBox(
                 id: "n\(i)", wanted: CGPoint(x: 400 + (i % 7) * 20, y: 300 + (i % 5) * 10),
                 size: CGSize(width: 40 + (i % 9) * 14, height: 28))
         }
         let positions = spacedOut(boxes)
-        let rects = boxes.map { rect($0, positions) }
+        let rects = try boxes.map { try rect($0, positions) }
         var overlaps = 0
         for i in rects.indices {
             for j in (i + 1)..<rects.count where rects[i].intersects(rects[j]) { overlaps += 1 }
@@ -24,34 +24,34 @@ final class LabelSpacingTests: XCTestCase {
         XCTAssertEqual(positions.count, 1600)
     }
 
-    func testNodesYouPlacedStayPutAndOthersMoveAside() {
+    func testNodesYouPlacedStayPutAndOthersMoveAside() throws {
         let size = CGSize(width: 80, height: 28)
         let boxes = [LabelBox(id: "mine", wanted: .zero, size: size), LabelBox(id: "new", wanted: CGPoint(x: 100, y: 100), size: size)]
         let positions = spacedOut(boxes, fixed: ["mine": CGPoint(x: 100, y: 100)])
         XCTAssertEqual(positions["mine"], CGPoint(x: 100, y: 100))
-        XCTAssertFalse(rect(boxes[0], positions).intersects(rect(boxes[1], positions)))
+        XCTAssertFalse(try rect(boxes[0], positions).intersects(rect(boxes[1], positions)))
     }
 
-    func testDotsCoverWhateverIsInViewWithoutPilingUp() {
+    func testDotsCoverWhateverIsInViewWithoutPilingUp() throws {
         for (view, scale) in [
             (CGRect(x: -9000, y: 4000, width: 1000, height: 700), CGFloat(1)),
             (CGRect(x: -3000, y: -2000, width: 7000, height: 5000), CGFloat(0.15)),
         ] {
             let dots = dotGrid(in: view, scale: scale)
-            XCTAssertLessThanOrEqual(dots.map(\.x).min()!, view.minX)
-            XCTAssertGreaterThanOrEqual(dots.map(\.x).max()!, view.maxX)
-            XCTAssertLessThanOrEqual(dots.map(\.y).min()!, view.minY)
-            XCTAssertGreaterThanOrEqual(dots.map(\.y).max()!, view.maxY)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(dots.map(\.x).min()), view.minX)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(dots.map(\.x).max()), view.maxX)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(dots.map(\.y).min()), view.minY)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(dots.map(\.y).max()), view.maxY)
             XCTAssertLessThan(dots.count, 6000)
         }
     }
 
-    func testLinkedNodesSettleCloserThanUnlinkedOnes() {
+    func testLinkedNodesSettleCloserThanUnlinkedOnes() throws {
         // Two groups whose members start scattered among each other.
         let links = [(0, 2), (0, 4), (0, 6), (1, 3), (1, 5), (1, 7)]
         let points = clustered(spreadSeeds(count: 8, around: .zero), links: links, around: .zero)
         func distance(_ a: Int, _ b: Int) -> CGFloat { hypot(points[a].x - points[b].x, points[a].y - points[b].y) }
-        let linked = links.map { distance($0.0, $0.1) }.max()!
+        let linked = try XCTUnwrap(links.map { distance($0.0, $0.1) }.max())
         let across = [2, 4, 6].flatMap { a in [3, 5, 7].map { distance(a, $0) } }
         XCTAssertLessThan(linked, across.reduce(0, +) / CGFloat(across.count))
         XCTAssertGreaterThan(distance(2, 4), 40)

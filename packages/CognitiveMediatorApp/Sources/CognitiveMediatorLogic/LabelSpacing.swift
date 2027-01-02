@@ -128,8 +128,10 @@ public func spacedOut(_ boxes: [LabelBox], fixed: [String: CGPoint] = [:]) -> [S
             if placed == nil { ring += 1 }
         }
         reached[area] = ring
-        result[box.id] = placed
-        take(rect(box, at: placed!))
+        if let placed {
+            result[box.id] = placed
+            take(rect(box, at: placed))
+        }
     }
     return result
 }

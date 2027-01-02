@@ -55,10 +55,10 @@ final class AppStateTests: XCTestCase {
         return url
     }
 
-    private func pdf(_ name: String, pages: Int) -> URL {
+    private func pdf(_ name: String, pages: Int) throws -> URL {
         let url = directory.appendingPathComponent(name)
         var box = CGRect(x: 0, y: 0, width: 612, height: 792)
-        let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+        let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, nil))
         for page in 1...pages {
             context.beginPDFPage(nil)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
@@ -75,7 +75,7 @@ final class AppStateTests: XCTestCase {
 
     func testSeveralFilesAtOnceAreAllImported() async throws {
         let state = await makeState()
-        for i in 1...3 { state.ingestFile(url: pdf("f\(i).pdf", pages: 80)) }
+        for i in 1...3 { state.ingestFile(url: try pdf("f\(i).pdf", pages: 80)) }
 
         await wait { state.loadedDocuments.count == 3 && !state.isIngesting }
         XCTAssertEqual(state.loadedDocuments.map(\.title).sorted(), ["f1", "f2", "f3"])
@@ -238,7 +238,7 @@ final class AppStateTests: XCTestCase {
         defer { watcher.cancel() }
         state.frame(.nodes([ids[0], ids[1]]))
         for id in ids.prefix(2) {
-            let at = state.nodePositions[id]!
+            let at = try XCTUnwrap(state.nodePositions[id])
             let x = 500 + state.canvasOffset.width + (at.x - 500) * state.canvasScale
             XCTAssertTrue((0...1000).contains(x), "\(x)")
         }
