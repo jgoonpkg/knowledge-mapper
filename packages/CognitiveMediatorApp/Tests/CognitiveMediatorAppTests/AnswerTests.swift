@@ -18,8 +18,11 @@ private final class StubServer: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
+    private func fail() { client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)) }
+
     override func startLoading() {
-        let path = request.url!.path
+        guard let url = request.url else { return fail() }
+        let path = url.path
         var body = Data()
         if let stream = request.httpBodyStream {
             stream.open()
@@ -48,8 +51,9 @@ private final class StubServer: URLProtocol {
             delay = Self.chatDelay
             reply = status == 200 ? ["choices": [["message": ["content": Self.chatReply]]]] : ["error": "context too long"]
         }
-        let data = try! JSONSerialization.data(withJSONObject: reply)
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        guard let data = try? JSONSerialization.data(withJSONObject: reply),
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+        else { return fail() }
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
             self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             self.client?.urlProtocol(self, didLoad: data)
