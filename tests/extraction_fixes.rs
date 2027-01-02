@@ -311,3 +311,78 @@ fn supplies_as_a_noun_and_repaired_as_an_adjective_make_no_relation() {
         }
     }
 }
+
+#[test]
+fn plain_facts_with_names_plurals_and_ing_words_are_read() {
+    for (text, from, rel, to) in [
+        (
+            "Hollis Reed supplies flanges.",
+            "Hollis Reed",
+            "SUPPLIES",
+            "flanges",
+        ),
+        (
+            "Hollis Reed supplies flanges to Lantern House.",
+            "Hollis Reed",
+            "SUPPLIES",
+            "flanges",
+        ),
+        ("Grommets contain copper.", "Grommets", "CONTAINS", "copper"),
+        (
+            "The brass hinges require oil.",
+            "brass hinges",
+            "REQUIRES",
+            "oil",
+        ),
+        (
+            "The rigging kit includes grommets.",
+            "rigging kit",
+            "INCLUDES",
+            "grommets",
+        ),
+    ] {
+        let found = labels(&extract_graph_data_with_doc(text, "d", 1));
+        let want = (from.to_string(), rel.to_string(), to.to_string());
+        assert!(found.contains(&want), "{text}: {found:?}");
+    }
+}
+
+#[test]
+fn look_alikes_of_those_facts_make_no_relation() {
+    for text in [
+        "Red Cross supplies arrived.",
+        "Red Cross supplies fell.",
+        "Harbour Office supplies arrived late.",
+        "Grommets do not contain copper.",
+        "Grommets never contain copper.",
+        "No grommets contain copper.",
+        "Few grommets contain copper.",
+        "Grommets contain no copper.",
+        "Do grommets contain copper?",
+        "Ada says grommets contain copper.",
+        "Let users include files.",
+        "losing game includes grommets.",
+    ] {
+        let found = labels(&extract_graph_data_with_doc(text, "d", 1));
+        assert!(found.is_empty(), "{text}: {found:?}");
+    }
+}
+
+#[test]
+fn handling_notices_are_not_names_but_their_neighbours_are() {
+    for text in [
+        "Confidential - Do Not Distribute",
+        "Acme Internal Use Only",
+        "Not For Distribution",
+    ] {
+        let data = extract_graph_data_with_doc(text, "d", 1);
+        assert!(data.entities.is_empty(), "{text}: {:?}", data.entities);
+    }
+    let data = extract_graph_data_with_doc(
+        "Confidential - Do Not Distribute\n\nWren Halloway wrote the Mooring Manual.",
+        "d",
+        1,
+    );
+    let names: Vec<_> = data.entities.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Wren Halloway", "Mooring Manual"]);
+}

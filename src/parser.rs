@@ -972,7 +972,11 @@ fn extract_graph_data_diagnosed_inner(
     }
 
     // Fallback for short fragments with no extracted relations or proper nouns.
-    if entities.is_empty() && !chunk.trim().is_empty() && legal.is_empty() {
+    if entities.is_empty()
+        && !chunk.trim().is_empty()
+        && legal.is_empty()
+        && !has_handling_notice(chunk)
+    {
         let name = chunk
             .split_whitespace()
             .take(4)
@@ -1956,6 +1960,22 @@ pub(crate) fn is_legal_notice(sentence: &str) -> bool {
     MARKERS.iter().any(|m| flat.contains(m))
 }
 
+/// "Confidential - Do Not Distribute" and the like: page footers, not names.
+fn has_handling_notice(text: &str) -> bool {
+    const NOTICES: &[&str] = &[
+        "do not distribute",
+        "do not copy",
+        "do not duplicate",
+        "do not circulate",
+        "do not reproduce",
+        "not for distribution",
+        "internal use only",
+        "strictly confidential",
+    ];
+    let lower = text.to_ascii_lowercase();
+    NOTICES.iter().any(|n| lower.contains(n))
+}
+
 /// The byte ranges of legal notices. A notice may wrap over several lines, so this reads
 /// whole sentences: up to a full stop or a blank line.
 fn legal_ranges(text: &str) -> Vec<Range<usize>> {
@@ -2402,7 +2422,7 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
     {
         if let Some(first_word) = s.split_whitespace().next() {
             let first_clean = first_word.trim_matches(|c: char| !c.is_alphanumeric());
-            if first_clean.len() > 4 && first_clean.ends_with("ing") {
+            if first_clean.len() > 4 && first_clean.ends_with("ing") && !is_ing_compound(&s) {
                 return true;
             }
         }
@@ -2424,6 +2444,19 @@ pub fn is_invalid_entity_fragment(name: &str) -> bool {
         }
     }
     !s.chars().any(|c| c.is_alphanumeric())
+}
+
+/// "rigging kit", "mixing desk": a lone singular thing after an "-ing" word names an object.
+/// As an action it would need an article ("rigging the kit").
+fn is_ing_compound(lower: &str) -> bool {
+    const HEADS: &[&str] = &[
+        "area", "board", "desk", "engine", "guide", "kit", "line", "machine", "manual", "plant",
+        "room", "station", "system", "table", "tool",
+    ];
+    let mut words = lower.split_whitespace();
+    words.next().is_some()
+        && words.next().is_some_and(|w| HEADS.contains(&w))
+        && words.next().is_none()
 }
 
 /// Truncates a candidate noun phrase at the boundary before auxiliary/modal verbs,
@@ -2770,8 +2803,76 @@ const UPKEEP_ADVERBS: &[&str] = &[
     "newly", "recently", "freshly", "partly", "fully", "poorly", "badly", "hastily",
 ];
 
+/// Verbs as they follow a plural, with the form the relation is stored under, so "grommets
+/// contain" and "the kit contains" agree. Words that are as often nouns stay out.
+const PLURAL_VERBS: &[(&str, &str)] = &[
+    ("contain", "contains"),
+    ("create", "creates"),
+    ("describe", "describes"),
+    ("enable", "enables"),
+    ("generate", "generates"),
+    ("improve", "improves"),
+    ("include", "includes"),
+    ("prevent", "prevents"),
+    ("produce", "produces"),
+    ("protect", "protects"),
+    ("provide", "provides"),
+    ("receive", "receives"),
+    ("reduce", "reduces"),
+    ("require", "requires"),
+];
+
+/// The stored form of a plural verb at `idx`, when a plain plural of one or two words opens the
+/// clause before it. Anything longer may hide another verb ("Ada says boxes contain ...") or a
+/// negation, and a quantifier ("few boxes contain ...") would change the fact.
+fn plural_verb(words: &[(usize, usize, &str)], idx: usize) -> Option<&'static str> {
+    const NOT_A_SUBJECT: &[&str] = &[
+        "all", "any", "both", "can", "could", "did", "do", "does", "ensure", "few", "fewer",
+        "help", "helps", "her", "his", "if", "its", "lets", "let", "make", "makes", "many", "may",
+        "might", "most", "must", "my", "no", "not", "other", "our", "should", "some", "such",
+        "their", "these", "those", "to", "what", "when", "where", "which", "will", "would", "your",
+    ];
+    const NOT_PLURAL: &[&str] = &[
+        "across",
+        "always",
+        "as",
+        "besides",
+        "has",
+        "is",
+        "perhaps",
+        "sometimes",
+        "this",
+        "thus",
+        "towards",
+        "unless",
+        "us",
+        "was",
+        "yes",
+    ];
+    let stored = PLURAL_VERBS
+        .iter()
+        .find(|(plural, _)| *plural == words[idx].2)?
+        .1;
+    let lower = |i: usize| words[i].2.to_ascii_lowercase();
+    let first = usize::from(["a", "an", "the"].contains(&lower(0).as_str()));
+    let noun = lower(idx - 1);
+    let object = lower(idx + 1);
+    let plain = (first..idx).all(|i| {
+        let w = lower(i);
+        w.chars().all(|c| c.is_alphanumeric() || c == '-') && !NOT_A_SUBJECT.contains(&w.as_str())
+    });
+    (first < idx
+        && idx - first <= 2
+        && plain
+        && noun.ends_with('s')
+        && !noun.ends_with("ss")
+        && !NOT_PLURAL.contains(&noun.as_str())
+        && !["no", "not", "neither", "nothing", "none"].contains(&object.as_str()))
+    .then_some(stored)
+}
+
 /// "supplies" is as often a noun. It is read as a verb between two names, or after a subject that
-/// opens with an article: before another article, or as "the mill supplies flour".
+/// opens with an article or is a full name: before another article, or as "the mill supplies flour".
 fn supplies_reads_as_verb(words: &[(usize, usize, &str)], idx: usize) -> bool {
     const ARTICLES: &[&str] = &["a", "an", "the"];
     const AUXILIARIES: &[&str] = &["is", "are", "was", "were", "has", "have", "had"];
@@ -2795,7 +2896,10 @@ fn supplies_reads_as_verb(words: &[(usize, usize, &str)], idx: usize) -> bool {
     const NOT_AN_OBJECT: &[&str] = &[
         "about", "after", "again", "and", "as", "at", "before", "but", "can", "for", "from",
         "here", "in", "may", "might", "must", "of", "on", "or", "so", "than", "that", "there",
-        "to", "today", "tomorrow", "will", "with", "would",
+        "to", "today", "tomorrow", "will", "with",
+        "would", // Past forms not in `COMMON_VERBS`.
+        "came", "cost", "fell", "got", "grew", "kept", "lay", "left", "sat", "sold", "stood",
+        "went",
     ];
     let lower: Vec<String> = words
         .iter()
@@ -2814,7 +2918,11 @@ fn supplies_reads_as_verb(words: &[(usize, usize, &str)], idx: usize) -> bool {
     }
     let (prev, next) = (lower[idx - 1].as_str(), lower[idx + 1].as_str());
     let verb = |w: &str| COMMON_VERBS.contains(&w) || (w.ends_with("ed") && !w.ends_with("eed"));
-    if idx < 2 || !ARTICLES.contains(&lower[0].as_str()) || verb(prev) || prev == "bought" {
+    let plural_verb = |w: &str| PLURAL_VERBS.iter().any(|(p, _)| *p == w);
+    let article = ARTICLES.contains(&lower[0].as_str());
+    // "Hollis Reed supplies flanges": two or three capitalised words.
+    let full_name = (2..=3).contains(&idx) && words[..idx].iter().all(|w| capitalised(w.2));
+    if idx < 2 || !(article || full_name) || verb(prev) || prev == "bought" {
         return false;
     }
     if object > idx + 1 {
@@ -2826,10 +2934,11 @@ fn supplies_reads_as_verb(words: &[(usize, usize, &str)], idx: usize) -> bool {
     let ends_there = lower
         .get(idx + 2)
         .is_none_or(|w| ["for", "from", "in", "to", "with", "daily"].contains(&w.as_str()));
-    idx == 2
+    (idx == 2 || full_name)
         && ends_there
         && !MODIFIERS.contains(&prev)
         && !verb(next)
+        && !plural_verb(next)
         && !next.ends_with("ly")
         && !AUXILIARIES.contains(&next)
         && !NOT_AN_OBJECT.contains(&next)
@@ -2850,7 +2959,10 @@ fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
         // rules out possessives and contractions, straight or curly.
         let starts_lower = w.chars().next().is_some_and(|c| c.is_ascii_lowercase());
         let supplies = w_lower == "supplies" && supplies_reads_as_verb(&words, idx);
-        if !starts_lower || !(COMMON_VERBS.contains(&w_lower.as_str()) || supplies) {
+        let plural = plural_verb(&words, idx);
+        if !starts_lower
+            || !(COMMON_VERBS.contains(&w_lower.as_str()) || supplies || plural.is_some())
+        {
             continue;
         }
         let prev = words[idx - 1].2.to_ascii_lowercase();
@@ -2876,7 +2988,7 @@ fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
             }
         }
         let subj_end = words[subj_words - 1].1;
-        let mut verb_tokens = vec![w_lower.as_str()];
+        let mut verb_tokens = vec![plural.unwrap_or(w_lower.as_str())];
         let mut obj_word_idx = idx + 1;
 
         if obj_word_idx + 1 < words.len() {
@@ -2892,7 +3004,11 @@ fn extract_generic_svo(clause: &str) -> Option<(&str, String, &str)> {
         }
         let obj_start = words[obj_word_idx].0;
         let subj = clause[..subj_end].trim();
-        let obj = clause[obj_start..].trim();
+        let mut obj = clause[obj_start..].trim();
+        // "supplies flanges to Lantern House": the thing supplied, not who gets it.
+        if w_lower.starts_with("suppl") {
+            obj = obj.split(" to ").next().unwrap_or(obj);
+        }
         if !subj.is_empty() && !obj.is_empty() && subj.split_whitespace().count() <= 5 {
             return Some((subj, verb_tokens.join("_"), obj));
         }
@@ -3654,6 +3770,9 @@ fn is_noisy_entity(name: &str, profile: NoiseProfile) -> bool {
         || lower.starts_with("and ")
         || lower.starts_with("or ")
     {
+        return true;
+    }
+    if has_handling_notice(&lower) {
         return true;
     }
     // Hard rule: Markdown/fragment rules shared with is_invalid_entity_fragment
