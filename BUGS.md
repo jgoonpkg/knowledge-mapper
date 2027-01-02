@@ -14,20 +14,20 @@ Bugs that exist in the code right now. Newest first. Remove a bug once its fix i
 
 -->
 
-## Footer text becomes a name
-- Found: 2026-12-29
-- What happens: "Do Not Distribute" is stored as an entity.
-- How to make it happen: Import a document whose pages say "Confidential - Do Not Distribute".
-- Where: `extract_salient_entities` in `src/parser.rs`; eval case `noise-distribute`
-- Likely cause: any run of capitalised words counts as a name
+## Big libraries pause the window after each question
+- Found: 2027-01-02
+- What happens: With five manuals (about 3,800 pages) the window stops for about 1.5 seconds after Return. It was four seconds before the sentence lookup was fixed.
+- How to make it happen: Load several large PDFs and ask a question.
+- Where: `reframe` and `arrangeNodes` in the Mac app
+- Likely cause: the dot map is laid out and redrawn on the main thread for every answer
 - Related bugs: none known
 
-## Some plain facts are not read
-- Found: 2026-12-29
-- What happens: "Hollis Reed supplies flanges", "Grommets contain copper" and "The rigging kit includes grommets" make no relationship.
-- How to make it happen: Import any of these sentences.
-- Where: `RELATION_PATTERNS` in `src/parser.rs`; eval cases `plural-supplied`, `plural-bare-verb`
-- Likely cause: "supplies" is guarded because it is also a noun; verbs after a plural ("contain") have no pattern; a subject with an "-ing" word seems to be refused (guess)
+## Some PDFs lose "fi" and "fl"
+- Found: 2027-01-02
+- What happens: "files" becomes "les" and "flexibility" becomes "exibility", so searching for those exact words misses them.
+- How to make it happen: Add a PDF whose font draws "fi" and "fl" as one sign, such as the Live 8 manual.
+- Where: `readFile` in `AppState.swift`
+- Likely cause: PDFKit gives no text for those signs (guess)
 - Related bugs: none known
 
 ## Only the first of several dropped files is imported

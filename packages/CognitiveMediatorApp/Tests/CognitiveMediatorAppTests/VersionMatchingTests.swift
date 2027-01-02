@@ -52,6 +52,19 @@ final class VersionMatchingTests: XCTestCase {
         XCTAssertTrue(matchVersionedDocuments(question: "new in Python 3.11", docs: pythons).isEmpty)
     }
 
+    func testTheVersionIsLeftOutOfTheSearchOnceItPickedTheDocument() {
+        func rest(_ question: String, _ docs: [StoredDocument]) -> String { withoutVersions(question, docs: docs) }
+        XCTAssertEqual(rest("how do I set the tempo in Live 12?", manuals), "how do I set the tempo ?")
+        XCTAssertEqual(rest("tempo live8", manuals), "tempo")
+        XCTAssertEqual(rest("Ableton version 9 tempo", manuals), "tempo")
+        XCTAssertEqual(rest("warping in Live 8 and 12", manuals), "warping")
+        XCTAssertEqual(rest("print in Python 2.7", pythons), "print")
+        // Nothing was picked, or nothing else would be left to look for.
+        XCTAssertEqual(rest("set the tempo in a live set to 120", manuals), "set the tempo in a live set to 120")
+        XCTAssertEqual(rest("tempo in Live 10", manuals), "tempo in Live 10")
+        XCTAssertEqual(rest("Live 12", manuals), "Live 12")
+    }
+
     func testPlainNumbersAndMissingVersionsMatchNothing() {
         for question in ["set tempo to 120", "arm track 8", "set the tempo in a live set", "new in Live 10", "page 9"] {
             XCTAssertTrue(matchVersionedDocuments(question: question, docs: manuals).isEmpty, question)

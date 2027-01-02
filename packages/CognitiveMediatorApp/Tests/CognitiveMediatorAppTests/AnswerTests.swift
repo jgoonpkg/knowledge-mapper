@@ -256,6 +256,47 @@ final class AnswerTests: XCTestCase {
         XCTAssertTrue(state.latestSemanticExcerpts.contains { $0.text.contains("Globex") })
     }
 
+    func testPassagesAreFoundWithoutAnyAI() async throws {
+        let state = try await makeState(["garden": "Water the seedlings every morning before the sun is high."])
+        state.useAIExtract = false
+        ask("when should seedlings get water", state)
+        await wait { !state.latestSemanticExcerpts.isEmpty }
+
+        XCTAssertEqual(state.latestSemanticExcerpts.first?.docTitle, "garden")
+        XCTAssertFalse(state.isQuerying)
+        XCTAssertEqual(state.chatMessages.last?.sources?.excerpts.count, 1)
+        XCTAssertEqual(state.chatMessages.last?.text, "Water the seedlings every morning before the sun is high.")
+    }
+
+    func testTheGraphAnswersWhatOnlyItCanConnect() async throws {
+        let state = try await makeState(["a": alice, "b": "Acme Corporation acquired Globex Industries."])
+        state.useAIExtract = false
+        ask("How is Alice Johnson connected to Globex Industries?", state)
+        await wait { !state.latestSemanticExcerpts.isEmpty }
+
+        let answer = state.chatMessages.last?.text ?? ""
+        XCTAssertTrue(answer.contains("Alice Johnson") && answer.contains("Globex Industries"), answer)
+    }
+
+    func testAnOffTopicQuestionWithoutAIShowsNothing() async throws {
+        let state = try await makeState(["garden": "Water the seedlings every morning before the sun is high."])
+        state.useAIExtract = false
+        ask("treaty of versailles terms", state)
+        await wait { !state.isQuerying }
+
+        XCTAssertEqual(state.chatMessages.last?.text, "Nothing in your documents matches that.")
+        XCTAssertTrue(state.latestSemanticExcerpts.isEmpty)
+    }
+
+    func testAIGetsPassagesWithoutAnEmbeddingServer() async throws {
+        let state = try await makeState(["garden": "Water the seedlings every morning before the sun is high."])
+        ask("when should seedlings get water", state)
+        await wait { !state.isQuerying }
+
+        XCTAssertTrue(StubServer.lastPrompt.contains("every morning"), StubServer.lastPrompt)
+        XCTAssertEqual(state.latestSemanticExcerpts.count, 1)
+    }
+
     func testTraceReportsTheThresholdActuallyUsed() async throws {
         StubServer.hasEmbedder = true
         let state = try await makeState(["alice": alice])

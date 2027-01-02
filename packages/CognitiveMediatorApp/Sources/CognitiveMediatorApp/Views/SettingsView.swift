@@ -40,7 +40,7 @@ struct SettingsView: View {
             Section {
                 Toggle(isOn: $state.useAIExtract) {
                     Text("Answer with local AI")
-                    Text("When off, answers come only from the graph.")
+                    Text("When off, you only see the facts and passages that match.")
                 }
             }
             Section {
