@@ -7,6 +7,7 @@ struct LibrarySidebar: View {
 
     private enum Item: Hashable {
         case everything
+        case memory
         case document(String)
         case search(UUID)
     }
@@ -14,12 +15,14 @@ struct LibrarySidebar: View {
     private var selection: Binding<Item?> {
         Binding(
             get: {
+                if state.showsMemory { return .memory }
                 if let id = state.activeChatId { return .search(id) }
                 return state.selectedDocId.map(Item.document) ?? .everything
             },
             set: { item in
                 switch item {
                 case .everything: state.showDocument(nil)
+                case .memory: state.showMemory()
                 case .document(let id): state.showDocument(id)
                 case .search(let id): state.selectChat(id: id)
                 case nil: break
@@ -32,6 +35,8 @@ struct LibrarySidebar: View {
         List(selection: selection) {
             Label("All Documents", systemImage: "square.stack")
                 .tag(Item.everything)
+            Label("Claude's Memory", systemImage: "brain")
+                .tag(Item.memory)
 
             if !state.loadedDocuments.isEmpty {
                 Section("Documents") {

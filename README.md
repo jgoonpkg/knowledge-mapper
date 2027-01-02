@@ -58,7 +58,7 @@ open target/release/CognitiveMediator.app
 
 The `knowledge-mapper` binary includes a standalone MCP stdio server with zero external dependencies. Its tools are `query_graph`, `ingest_document`, `list_documents`, `remove_document` and `verify_graph`.
 
-The server and the app share `~/.knowledge_mapper/graph.json`. The app merges its own documents into that file and keeps the ones added through MCP, although they do not appear in the app. For a document both have loaded, the app's copy wins.
+The server and the app share `~/.knowledge_mapper/graph.json`. The app merges its own documents into that file and keeps the ones added through MCP, which you can read under **Claude's Memory** in the sidebar. For a document both have loaded, the app's copy wins.
 
 Open **Settings → Connections** and click **Copy** to copy a ready-to-paste configuration pointing to your detected binary (falling back to `"knowledge-mapper"` if not found in standard paths). Paste it into any MCP client:
 

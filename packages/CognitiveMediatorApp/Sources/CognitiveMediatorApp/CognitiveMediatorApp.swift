@@ -65,7 +65,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .textEditing) {
             Button("Search") { state.searchFocusRequests += 1 }
                 .keyboardShortcut("f")
-                .disabled(state.loadedDocuments.isEmpty)
+                .disabled(state.loadedDocuments.isEmpty || state.showsMemory)
         }
         SidebarCommands()
         InspectorCommands()

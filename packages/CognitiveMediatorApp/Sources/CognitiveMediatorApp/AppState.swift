@@ -151,6 +151,8 @@ public final class AppState: ObservableObject {
     @Published var isChoosingFiles = false
     @Published var isAddingText = false
     @Published var pendingClear: PendingClear?
+    /// True while Claude's memory is on screen instead of the graph.
+    @Published private(set) var showsMemory = false
     /// Counts up each time the search bar should take the keyboard.
     @Published var searchFocusRequests = 0
     let canvasCommands = PassthroughSubject<CanvasCommand, Never>()
@@ -608,12 +610,33 @@ public final class AppState: ObservableObject {
     /// Shows one document's part of the graph, or all of it, and puts away any open answer.
     @MainActor
     func showDocument(_ docId: String?) {
+        showsMemory = false
         clearChat()
         latestTrace = nil
         selectedNode = nil
         showInspector = false
         selectedDocId = docId
         frameScope()
+    }
+
+    /// Shows what Claude has saved, and puts away any open answer.
+    @MainActor
+    func showMemory() {
+        clearChat()
+        latestTrace = nil
+        selectedNode = nil
+        showInspector = false
+        showsMemory = true
+    }
+
+    /// Read fresh each time: Claude writes this file while the app is open.
+    func readMemory() throws -> [MemoryNote] {
+        try memoryNotes(in: paths.mcpGraphURL, excluding: Set(loadedDocuments.map(\.id)))
+    }
+
+    /// When the shared file last changed. Nil if it is not there.
+    var memoryChanged: Date? {
+        try? FileManager.default.attributesOfItem(atPath: paths.mcpGraphURL.path)[.modificationDate] as? Date
     }
 
     /// Shows the chosen document's part of the graph, or all of it.
@@ -981,6 +1004,7 @@ public final class AppState: ObservableObject {
 
     @MainActor
     public func selectChat(id: UUID) {
+        showsMemory = false
         guard let session = self.chatSessions.first(where: { $0.id == id }) else { return }
         self.selectedNode = nil
         self.showInspector = true
@@ -1856,6 +1880,7 @@ public final class AppState: ObservableObject {
     /// Back to the bare graph, ready to type.
     @MainActor
     public func startNewQuery() {
+        showsMemory = false
         clearChat()
         latestTrace = nil
         selectedNode = nil

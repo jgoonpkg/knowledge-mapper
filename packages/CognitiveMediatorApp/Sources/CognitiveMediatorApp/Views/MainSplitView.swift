@@ -17,11 +17,18 @@ struct MainSplitView: View {
             LibrarySidebar(state: state)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 340)
         } detail: {
-            GraphCanvasView(state: state)
-                .navigationTitle(scopeTitle ?? "Cognitive Mediator")
-                .toolbar { toolbar }
-                // The graph runs up behind the toolbar's own glass.
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            Group {
+                if state.showsMemory {
+                    MemoryView(state: state)
+                        .navigationTitle("Claude's Memory")
+                } else {
+                    GraphCanvasView(state: state)
+                        .navigationTitle(scopeTitle ?? "Cognitive Mediator")
+                        // The graph runs up behind the toolbar's own glass.
+                        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                }
+            }
+            .toolbar { toolbar }
         }
         .inspector(isPresented: $state.showInspector) {
             DetailsPane(state: state)
